@@ -23,6 +23,12 @@ interface SymbolAccumulator {
   sourceSnippet: string | null
 }
 
+const TEST_FILE_PATTERN =
+  /(?:^|\/)(?:__tests__|tests?|spec)(?:\/|$)|\.(?:test|spec)\.[cm]?[jt]sx?$/i
+
+export const isTestFilePath = (filePath: string): boolean =>
+  TEST_FILE_PATTERN.test(filePath.replaceAll("\\", "/"))
+
 export const computeBlastRadiusScore = (violations: number, inboundCallerCount: number): number =>
   violations * Math.max(1, inboundCallerCount)
 
@@ -31,6 +37,7 @@ export const buildSlopReport = (params: {
   readonly indexSummary: IndexSummary
   readonly hydratedDiagnostics: ReadonlyArray<HydratedDiagnostic>
   readonly symbolSnippets?: ReadonlyMap<string, string> | undefined
+  readonly includeTestCallers?: boolean | undefined
 }): SlopReport => {
   const buckets = new Map<string, SymbolAccumulator>()
 
@@ -93,9 +100,11 @@ export const buildSlopReport = (params: {
   }
 
   const unsorted = Array.from(buckets.values()).map((acc) => {
-    const callers = Array.from(acc.callersByKey.values()).sort((a, b) =>
+    const allCallers = Array.from(acc.callersByKey.values()).sort((a, b) =>
       `${a.filePath}:${a.startLine}`.localeCompare(`${b.filePath}:${b.startLine}`),
     )
+    const callers = allCallers.filter((caller) => !isTestFilePath(caller.filePath))
+    const testCallers = allCallers.filter((caller) => isTestFilePath(caller.filePath))
     const callees = Array.from(acc.calleesByKey.values()).sort((a, b) =>
       `${a.filePath}:${a.startLine}`.localeCompare(`${b.filePath}:${b.startLine}`),
     )
@@ -108,7 +117,11 @@ export const buildSlopReport = (params: {
     })
     const violations = sortedDiagnostics.length
     const inboundCallerCount = callers.length
-    const blastRadiusScore = computeBlastRadiusScore(violations, inboundCallerCount)
+    const testCallerCount = testCallers.length
+    const effectiveCallers = params.includeTestCallers
+      ? inboundCallerCount + testCallerCount
+      : inboundCallerCount
+    const blastRadiusScore = computeBlastRadiusScore(violations, effectiveCallers)
 
     return {
       filePath: acc.filePath,
@@ -119,9 +132,11 @@ export const buildSlopReport = (params: {
       signature: acc.signature,
       violations,
       inboundCallerCount,
+      testCallerCount,
       blastRadiusScore,
       rules: Array.from(acc.rules).sort(),
       callers,
+      testCallers,
       callees,
       nearbySchemas,
       sourceSnippet: acc.sourceSnippet,
@@ -170,6 +185,7 @@ export interface SlopFilterOptions {
   readonly rule?: string | undefined
   readonly minCallers?: number | undefined
   readonly file?: string | undefined
+  readonly includeTestCallers?: boolean | undefined
 }
 
 const matchesRuleFilter = (ruleId: string, filter: string): boolean => {
@@ -182,8 +198,14 @@ export const filterSlopReport = (report: SlopReport, options: SlopFilterOptions)
   const ruleFilter = options.rule
   const minCallers = options.minCallers
   const fileFilter = options.file?.replaceAll("\\", "/")
+  const includeTestCallers = options.includeTestCallers ?? false
 
-  if (ruleFilter === undefined && minCallers === undefined && fileFilter === undefined) {
+  if (
+    ruleFilter === undefined &&
+    minCallers === undefined &&
+    fileFilter === undefined &&
+    !includeTestCallers
+  ) {
     return report
   }
 
@@ -193,7 +215,10 @@ export const filterSlopReport = (report: SlopReport, options: SlopFilterOptions)
     if (fileFilter !== undefined && !packet.filePath.includes(fileFilter)) {
       continue
     }
-    if (minCallers !== undefined && packet.inboundCallerCount < minCallers) {
+    const effectiveCallers = includeTestCallers
+      ? packet.inboundCallerCount + packet.testCallerCount
+      : packet.inboundCallerCount
+    if (minCallers !== undefined && effectiveCallers < minCallers) {
       continue
     }
 
@@ -208,7 +233,7 @@ export const filterSlopReport = (report: SlopReport, options: SlopFilterOptions)
 
     const violations = diagnostics.length
     const rules = Array.from(new Set(diagnostics.map((d) => d.diagnostic.ruleId))).sort()
-    const blastRadiusScore = computeBlastRadiusScore(violations, packet.inboundCallerCount)
+    const blastRadiusScore = computeBlastRadiusScore(violations, effectiveCallers)
 
     matched.push(
       new RankedSymbolPacket({

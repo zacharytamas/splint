@@ -13,6 +13,13 @@ const padLeft = (value: string, width: number): string =>
 const formatRulesShort = (rules: ReadonlyArray<string>): string =>
   rules.map((rule) => rule.replace(/^(?:anti-slop|biome)\//, "")).join(", ")
 
+const formatCallerCell = (prodCount: number, testCount: number, compact: boolean): string => {
+  if (testCount === 0) {
+    return String(prodCount)
+  }
+  return compact ? `${prodCount} (+${testCount}t)` : `${prodCount} (+${testCount} test)`
+}
+
 const renderLeaderboard = (report: SlopReport, limit?: number): string => {
   const lines: Array<string> = []
   lines.push("SLOP-GRAPH BLAST-RADIUS LEADERBOARD")
@@ -40,7 +47,7 @@ const renderLeaderboard = (report: SlopReport, limit?: number): string => {
     rank: `#${packet.rank}`,
     score: String(packet.blastRadiusScore),
     violations: String(packet.violations),
-    callers: String(packet.inboundCallerCount),
+    callers: formatCallerCell(packet.inboundCallerCount, packet.testCallerCount, true),
     symbol: `${packet.symbolName}`,
     location: `${packet.filePath}:${packet.startLine}`,
     rules: formatRulesShort(packet.rules),
@@ -81,7 +88,7 @@ const renderLeaderboard = (report: SlopReport, limit?: number): string => {
   }
 
   lines.push("")
-  lines.push("Score formula: blastRadiusScore = violations * max(1, inboundCallerCount)")
+  lines.push("Score formula: blastRadiusScore = violations * max(1, prodInboundCallers)")
   lines.push(
     `Next step: run \`slop-graph check ${report.targetDir} --format agent-md\` for graph-hydrated repair packets.`,
   )
@@ -98,8 +105,12 @@ const renderPacketMarkdown = (packet: RankedSymbolPacket): string => {
   lines.push(
     `- **Location:** \`${packet.filePath}:${packet.startLine}-${packet.endLine}\`${sigText}`,
   )
+  const testNote =
+    packet.testCallerCount > 0
+      ? ` (+${packet.testCallerCount} test caller(s) excluded by default)`
+      : ""
   lines.push(
-    `- **Blast Radius Math:** \`${packet.violations} violation${packet.violations === 1 ? "" : "s"} × max(1, ${packet.inboundCallerCount} inbound caller${packet.inboundCallerCount === 1 ? "" : "s"}) = ${packet.blastRadiusScore}\``,
+    `- **Blast Radius Math:** \`${packet.violations} violation${packet.violations === 1 ? "" : "s"} × max(1, ${packet.inboundCallerCount} prod caller${packet.inboundCallerCount === 1 ? "" : "s"}) = ${packet.blastRadiusScore}\`${testNote}`,
   )
   lines.push(`- **Rules Triggered:** ${packet.rules.map((r) => `\`${r}\``).join(", ")}`)
   lines.push("")
@@ -121,9 +132,11 @@ const renderPacketMarkdown = (packet: RankedSymbolPacket): string => {
     lines.push("")
   }
 
-  lines.push(`### 1-Hop Inbound Callers (${packet.callers.length})`)
+  lines.push(`### 1-Hop Production Callers (${packet.callers.length})`)
   if (packet.callers.length === 0) {
-    lines.push("- None (leaf symbol — 0 indexed inbound callers; safe to tighten locally).")
+    lines.push(
+      "- None (0 indexed production callers; safe to tighten locally without breaking production call sites).",
+    )
   } else {
     for (const caller of packet.callers) {
       const callLineText =
@@ -132,6 +145,17 @@ const renderPacketMarkdown = (packet: RankedSymbolPacket): string => {
         `- \`${caller.symbolName}\` (${caller.kind}) in \`${caller.filePath}:${caller.startLine}\`${callLineText}`,
       )
     }
+  }
+  if (packet.testCallers.length > 0) {
+    const testFiles = Array.from(new Set(packet.testCallers.map((c) => c.filePath)))
+    const listedFiles = testFiles
+      .slice(0, 5)
+      .map((filePath) => `\`${filePath}\``)
+      .join(", ")
+    const remainder = testFiles.length > 5 ? ` (+${testFiles.length - 5} more)` : ""
+    lines.push(
+      `- *Test callers (${packet.testCallerCount} across ${testFiles.length} test file${testFiles.length === 1 ? "" : "s"}):* ${listedFiles}${remainder}`,
+    )
   }
   lines.push("")
 
@@ -148,12 +172,15 @@ const renderPacketMarkdown = (packet: RankedSymbolPacket): string => {
   }
   lines.push("")
 
-  lines.push(`### Nearby Schemas & Domain Types (${packet.nearbySchemas.length})`)
+  lines.push(`### Candidate Nearby Types & Schemas (${packet.nearbySchemas.length})`)
   if (packet.nearbySchemas.length === 0) {
     lines.push(
-      "- No nearby schemas/types indexed. Define a named Effect `Schema.Class` or domain interface at the boundary.",
+      "- None indexed. Inspect called modules or define a focused domain contract if appropriate.",
     )
   } else {
+    lines.push(
+      "*Heuristic candidates from the same file, imports, or nearby contract modules — verify relevance before reusing.*",
+    )
     for (const schema of packet.nearbySchemas) {
       lines.push(
         `- \`${schema.name}\` (${schema.kind}, **${schema.proximity}**) in \`${schema.filePath}:${schema.startLine}\``,
@@ -163,33 +190,56 @@ const renderPacketMarkdown = (packet: RankedSymbolPacket): string => {
   lines.push("")
 
   lines.push("### First-Try Repair Checklist")
+  let stepNum = 1
+  if (packet.callees.length > 0) {
+    const topCallees = packet.callees
+      .slice(0, 4)
+      .map((c) => `\`${c.symbolName}\` (\`${c.filePath}\`)`)
+      .join(", ")
+    lines.push(
+      `${stepNum}. Inspect 1-hop outbound callees (${topCallees}) first — if a called boundary helper returns a broad or untagged union, tightening that shared helper often fixes this symbol and sibling callers together.`,
+    )
+    stepNum += 1
+  }
   if (packet.nearbySchemas.length > 0) {
     const topSchemas = packet.nearbySchemas
       .slice(0, 3)
       .map((s) => `\`${s.name}\``)
       .join(", ")
     lines.push(
-      `1. Reuse or align with nearby domain contracts (${topSchemas}) at the I/O boundary.`,
+      `${stepNum}. Check whether any candidate nearby types (${topSchemas}) genuinely model this boundary; otherwise introduce a focused domain contract where appropriate.`,
     )
+    stepNum += 1
   } else {
     lines.push(
-      "1. Introduce an explicit Effect `Schema` or domain type at the parsing boundary instead of widening or casting.",
+      `${stepNum}. Tighten the boundary contract with a focused domain type or decoder instead of widening or casting.`,
     )
+    stepNum += 1
   }
   if (packet.callers.length > 0) {
     const callerFiles = Array.from(new Set(packet.callers.map((c) => `\`${c.filePath}\``))).join(
       ", ",
     )
+    const testVerify =
+      packet.testCallerCount > 0
+        ? ` (and verify the ${packet.testCallerCount} test call site(s))`
+        : ""
     lines.push(
-      `2. Update the signature of \`${packet.symbolName}\` and verify all ${packet.callers.length} inbound caller(s) in ${callerFiles}.`,
+      `${stepNum}. Update \`${packet.symbolName}\` and check all ${packet.callers.length} production caller(s) in ${callerFiles}${testVerify}.`,
     )
+    stepNum += 1
   } else {
+    const testVerify =
+      packet.testCallerCount > 0
+        ? ` (verify the ${packet.testCallerCount} test call site(s) stay green)`
+        : ""
     lines.push(
-      `2. Tighten \`${packet.symbolName}\` locally without breaking external callers (0 inbound callers).`,
+      `${stepNum}. Tighten \`${packet.symbolName}\` locally (0 production callers)${testVerify}.`,
     )
+    stepNum += 1
   }
   lines.push(
-    "3. Re-run `slop-graph check` and your TypeScript typechecker to confirm zero regressions.",
+    `${stepNum}. Re-run \`slop-graph check\` and your TypeScript typechecker to confirm zero regressions.`,
   )
 
   return lines.join("\n")
@@ -251,11 +301,12 @@ const renderAgentMarkdown = (report: SlopReport, limit?: number): string => {
 
   lines.push("## Priority Leaderboard")
   lines.push("")
-  lines.push("| Rank | Score | Violations | Inbound Callers | Symbol | Location | Rules |")
+  lines.push("| Rank | Score | Violations | Prod Callers | Symbol | Location | Rules |")
   lines.push("| ---: | ---: | ---: | ---: | --- | --- | --- |")
   for (const packet of visible) {
+    const callerCol = formatCallerCell(packet.inboundCallerCount, packet.testCallerCount, false)
     lines.push(
-      `| #${packet.rank} | **${packet.blastRadiusScore}** | ${packet.violations} | ${packet.inboundCallerCount} | \`${packet.symbolName}\` | \`${packet.filePath}:${packet.startLine}\` | ${formatRulesShort(packet.rules)} |`,
+      `| #${packet.rank} | **${packet.blastRadiusScore}** | ${packet.violations} | ${callerCol} | \`${packet.symbolName}\` | \`${packet.filePath}:${packet.startLine}\` | ${formatRulesShort(packet.rules)} |`,
     )
   }
   lines.push("")

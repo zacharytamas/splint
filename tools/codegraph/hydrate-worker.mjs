@@ -3,6 +3,8 @@ import { createRequire } from "node:module"
 import path from "node:path"
 
 const SCHEMA_NAME_PATTERN = /(Schema|Codec|Decoder|Contract|Model|Dto|Entity)$/i
+const CONTRACT_FILE_PATTERN =
+  /(?:^|\/)(?:schemas?|types?|models?|domains?|contracts?|dtos?|entities|json)\.[cm]?tsx?$/i
 const PROXIMITY_ORDER = new Map([
   ["same-file", 0],
   ["imported", 1],
@@ -149,7 +151,7 @@ function rankNearbySchemas(filePath, enclosingSymbol, importedFiles, schemaNodes
       proximity = "same-file"
     } else if (importedFiles.has(node.filePath)) {
       proximity = "imported"
-    } else if (nodeDir === fileDir) {
+    } else if (nodeDir === fileDir && (overlap > 0 || CONTRACT_FILE_PATTERN.test(node.filePath))) {
       proximity = "sibling"
     } else if (overlap > 0) {
       proximity = "repo"

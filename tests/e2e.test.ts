@@ -87,7 +87,9 @@ describe("end-to-end analysis on fixtures/sample-app", () => {
         const path = yield* Path.Path
         const extDir = yield* fs.makeTempDirectoryScoped({ prefix: "slop-graph-ext-e2e-" })
         const srcDir = path.join(extDir, "src")
+        const testDir = path.join(extDir, "test")
         yield* fs.makeDirectory(srcDir, { recursive: true })
+        yield* fs.makeDirectory(testDir, { recursive: true })
 
         yield* fs.writeFileString(path.join(extDir, ".gitignore"), "dist/\n.codegraph/\n")
         yield* fs.writeFileString(
@@ -97,6 +99,10 @@ describe("end-to-end analysis on fixtures/sample-app", () => {
         yield* fs.writeFileString(
           path.join(srcDir, "types.ts"),
           "export interface Order {\n  readonly id: string\n}\n",
+        )
+        yield* fs.writeFileString(
+          path.join(srcDir, "step.ts"),
+          "export interface ExecutionEvent {\n  readonly kind: string\n}\n",
         )
         yield* fs.writeFileString(
           path.join(srcDir, "parser.ts"),
@@ -117,6 +123,15 @@ describe("end-to-end analysis on fixtures/sample-app", () => {
             "}",
           ].join("\n"),
         )
+        yield* fs.writeFileString(
+          path.join(testDir, "parser.test.ts"),
+          [
+            'import { parseOrder } from "../src/parser.js"',
+            "export function testParseOrder(): string {",
+            '  return String(parseOrder("{}"))',
+            "}",
+          ].join("\n"),
+        )
 
         const report = yield* analyzeRepository(extDir)
 
@@ -124,8 +139,13 @@ describe("end-to-end analysis on fixtures/sample-app", () => {
         assert.strictEqual(report.totalSymbols, 1)
         assert.strictEqual(report.packets[0]?.symbolName, "parseOrder")
         assert.strictEqual(report.packets[0]?.inboundCallerCount, 1)
+        assert.strictEqual(report.packets[0]?.testCallerCount, 1)
         assert.strictEqual(report.packets[0]?.callers[0]?.symbolName, "handleOrder")
+        assert.strictEqual(report.packets[0]?.testCallers[0]?.symbolName, "testParseOrder")
         assert.isTrue(report.packets[0]?.nearbySchemas.some((s) => s.name === "Order") ?? false)
+        assert.isFalse(
+          report.packets[0]?.nearbySchemas.some((s) => s.name === "ExecutionEvent") ?? true,
+        )
       }),
     ).pipe(Effect.provide(LiveLayer)),
   )

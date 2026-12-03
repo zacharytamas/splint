@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
 import {
   AntiSlopDiagnostic,
+  CalleeEdge,
   CallerEdge,
   HydratedDiagnostic,
   IndexSummary,
@@ -16,6 +17,7 @@ import {
   computeBlastRadiusScore,
   extractLineSnippet,
   filterSlopReport,
+  isTestFilePath,
 } from "../src/scoring.js"
 import { ReportFormatter } from "../src/services/ReportFormatter.js"
 
@@ -238,5 +240,119 @@ describe("scoring and rule classification", () => {
         ["  1 | line1", "> 2 | line2", "  3 | line3", "  4 | line4"].join("\n"),
       )
     }),
+  )
+
+  it.effect(
+    "excludes test callers from blast-radius score by default and elevates callees in checklist",
+    () =>
+      Effect.gen(function* () {
+        assert.isTrue(isTestFilePath("test/execution/thread.test.ts"))
+        assert.isTrue(isTestFilePath("packages/runtime/tests/foo.ts"))
+        assert.isTrue(isTestFilePath("src/__tests__/helper.ts"))
+        assert.isTrue(isTestFilePath("src/parser.spec.ts"))
+        assert.isFalse(isTestFilePath("src/contest.ts"))
+        assert.isFalse(isTestFilePath("src/routes/billing.ts"))
+
+        const diag = new HydratedDiagnostic({
+          diagnostic: new AntiSlopDiagnostic({
+            filePath: "src/trigger.ts",
+            absolutePath: "/repo/src/trigger.ts",
+            line: 33,
+            column: 5,
+            endLine: 33,
+            endColumn: 25,
+            ruleId: "anti-slop/no-runtime-typeof",
+            category: "plugin",
+            severity: "error",
+            message: "A `typeof` check narrows a representation without establishing its contract.",
+          }),
+          context: new SymbolContext({
+            enclosingSymbol: new SymbolRef({
+              id: "fn:createThread",
+              name: "createThread",
+              qualifiedName: "createThread",
+              kind: "function",
+              filePath: "src/trigger.ts",
+              startLine: 25,
+              endLine: 40,
+              signature: "(agent: string): Thread",
+            }),
+            callers: [
+              new CallerEdge({
+                symbolName: "runChat",
+                kind: "function",
+                filePath: "src/cli/chat.ts",
+                startLine: 100,
+                callLines: [106],
+                relationships: ["calls"],
+              }),
+              new CallerEdge({
+                symbolName: "testThreadA",
+                kind: "function",
+                filePath: "test/execution/thread-a.test.ts",
+                startLine: 10,
+                callLines: [12],
+                relationships: ["calls"],
+              }),
+              new CallerEdge({
+                symbolName: "testThreadB",
+                kind: "function",
+                filePath: "test/execution/thread-b.test.ts",
+                startLine: 20,
+                callLines: [22],
+                relationships: ["calls"],
+              }),
+            ],
+            callees: [
+              new CalleeEdge({
+                symbolName: "toJson",
+                kind: "function",
+                filePath: "src/store/json.ts",
+                startLine: 10,
+                callLines: [32],
+                relationships: ["calls"],
+              }),
+            ],
+            nearbySchemas: [],
+          }),
+          sourceSnippet: "> 33 | if (typeof encoded !== 'string') return",
+          remediationHint: "Fix boundary contract.",
+        })
+
+        const defaultReport = buildSlopReport({
+          targetDir: "/repo",
+          indexSummary: new IndexSummary({
+            action: "mock",
+            fileCount: 4,
+            nodeCount: 10,
+            edgeCount: 8,
+          }),
+          hydratedDiagnostics: [diag],
+        })
+
+        assert.strictEqual(defaultReport.packets[0]?.inboundCallerCount, 1)
+        assert.strictEqual(defaultReport.packets[0]?.testCallerCount, 2)
+        assert.strictEqual(defaultReport.packets[0]?.blastRadiusScore, 1)
+
+        const withTests = buildSlopReport({
+          targetDir: "/repo",
+          indexSummary: defaultReport.indexSummary,
+          hydratedDiagnostics: [diag],
+          includeTestCallers: true,
+        })
+        assert.strictEqual(withTests.packets[0]?.blastRadiusScore, 3)
+
+        const formatter = yield* ReportFormatter
+        const md = formatter.formatAgentMarkdown(defaultReport)
+        assert.isTrue(md.includes("### 1-Hop Production Callers (1)"))
+        assert.isTrue(md.includes("Test callers (2 across 2 test files)"))
+        assert.isTrue(
+          md.includes("Inspect 1-hop outbound callees (`toJson` (`src/store/json.ts`))"),
+        )
+        assert.isTrue(md.includes("### Candidate Nearby Types & Schemas (0)"))
+
+        const leaderboard = formatter.formatLeaderboard(defaultReport)
+        assert.isTrue(leaderboard.includes("1 (+2t)"))
+      }).pipe(Effect.provide(ReportFormatter.layer)),
   )
 })

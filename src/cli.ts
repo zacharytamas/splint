@@ -39,6 +39,11 @@ const fileFlag = Flag.String("file").pipe(
   Flag.optional,
 )
 
+const includeTestCallersFlag = Flag.Boolean("include-test-callers").pipe(
+  Flag.withDescription("Include test-file callers in blast-radius scoring (excluded by default)"),
+  Flag.withDefault(false),
+)
+
 const failOnViolationsFlag = Flag.Boolean("fail-on-violations").pipe(
   Flag.withDescription(
     "Exit with code 1 when anti-slop violations are found (useful for hooks/CI)",
@@ -61,6 +66,7 @@ const rankCommand = Command.make(
     rule: ruleFlag,
     minCallers: minCallersFlag,
     file: fileFlag,
+    includeTestCallers: includeTestCallersFlag,
     json: Flag.Boolean("json").pipe(
       Flag.withDescription("Emit machine-readable JSON instead of the terminal table"),
       Flag.withDefault(false),
@@ -74,17 +80,20 @@ const rankCommand = Command.make(
     rule,
     minCallers,
     file,
+    includeTestCallers,
     json,
     failOnViolations,
   }) {
     const formatter = yield* ReportFormatter
     const rawReport = yield* analyzeRepository(dir, {
       configPath: Option.getOrUndefined(config),
+      includeTestCallers,
     })
     const report = filterSlopReport(rawReport, {
       rule: Option.getOrUndefined(rule),
       minCallers: Option.getOrUndefined(minCallers),
       file: Option.getOrUndefined(file),
+      includeTestCallers,
     })
 
     const maxSymbols = Option.getOrUndefined(limit)
@@ -125,6 +134,7 @@ const checkCommand = Command.make(
     rule: ruleFlag,
     minCallers: minCallersFlag,
     file: fileFlag,
+    includeTestCallers: includeTestCallersFlag,
     format: Flag.Literals("format", ["agent-md", "json"]).pipe(
       Flag.withAlias("f"),
       Flag.withDescription("Output format for graph-hydrated repair packets"),
@@ -139,17 +149,20 @@ const checkCommand = Command.make(
     rule,
     minCallers,
     file,
+    includeTestCallers,
     format,
     failOnViolations,
   }) {
     const formatter = yield* ReportFormatter
     const rawReport = yield* analyzeRepository(dir, {
       configPath: Option.getOrUndefined(config),
+      includeTestCallers,
     })
     const report = filterSlopReport(rawReport, {
       rule: Option.getOrUndefined(rule),
       minCallers: Option.getOrUndefined(minCallers),
       file: Option.getOrUndefined(file),
+      includeTestCallers,
     })
 
     const maxSymbols = Option.getOrUndefined(limit)

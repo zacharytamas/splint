@@ -16,6 +16,7 @@ import { CodeGraphService } from "./services/CodeGraphService.js"
 
 export interface AnalyzeOptions {
   readonly configPath?: string | undefined
+  readonly includeTestCallers?: boolean | undefined
 }
 
 const emptyContext = new SymbolContext({
@@ -158,5 +159,6 @@ export const analyzeRepository = Effect.fn("slop-graph.analyzeRepository")(funct
     indexSummary,
     hydratedDiagnostics,
     symbolSnippets,
+    includeTestCallers: options?.includeTestCallers,
   })
 })
