@@ -1,3 +1,4 @@
+export * from "./config.js"
 export * from "./domain.js"
 export * from "./pipeline.js"
 export * from "./rulesCatalog.js"

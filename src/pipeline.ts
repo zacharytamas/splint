@@ -1,7 +1,9 @@
 import { Effect, FileSystem, Path } from "effect"
+import { filterDiagnosticsByConfig, loadSlopGraphConfig, parseExcludePatterns } from "./config.js"
 import {
   type BiomeError,
   type CodeGraphError,
+  type ConfigError,
   DiagnosticLocation,
   HydratedDiagnostic,
   IndexSummary,
@@ -17,6 +19,7 @@ import { CodeGraphService } from "./services/CodeGraphService.js"
 export interface AnalyzeOptions {
   readonly configPath?: string | undefined
   readonly includeTestCallers?: boolean | undefined
+  readonly exclude?: ReadonlyArray<string> | undefined
 }
 
 const emptyContext = new SymbolContext({
@@ -31,7 +34,7 @@ export const analyzeRepository = Effect.fn("slop-graph.analyzeRepository")(funct
   options?: AnalyzeOptions,
 ): Effect.fn.Return<
   SlopReport,
-  BiomeError | CodeGraphError,
+  BiomeError | CodeGraphError | ConfigError,
   BiomeService | CodeGraphService | FileSystem.FileSystem | Path.Path
 > {
   const biome = yield* BiomeService
@@ -40,8 +43,19 @@ export const analyzeRepository = Effect.fn("slop-graph.analyzeRepository")(funct
   const path = yield* Path.Path
 
   const resolvedTarget = path.resolve(targetDir)
+  const fileConfig = yield* loadSlopGraphConfig(resolvedTarget)
+  const cliExcludes = parseExcludePatterns(options?.exclude ?? [])
+  const mergedConfig = {
+    exclude: [...fileConfig.exclude, ...cliExcludes],
+    exemptions: fileConfig.exemptions,
+  }
 
-  const diagnostics = yield* biome.check(resolvedTarget, options)
+  const rawDiagnostics = yield* biome.check(resolvedTarget, options)
+  const {
+    kept: diagnostics,
+    excludedCount,
+    exemptedCount,
+  } = filterDiagnosticsByConfig(rawDiagnostics, mergedConfig)
 
   if (diagnostics.length === 0) {
     return buildSlopReport({
@@ -53,6 +67,8 @@ export const analyzeRepository = Effect.fn("slop-graph.analyzeRepository")(funct
         edgeCount: 0,
       }),
       hydratedDiagnostics: [],
+      excludedDiagnostics: excludedCount,
+      exemptedDiagnostics: exemptedCount,
     })
   }
 
@@ -160,5 +176,7 @@ export const analyzeRepository = Effect.fn("slop-graph.analyzeRepository")(funct
     hydratedDiagnostics,
     symbolSnippets,
     includeTestCallers: options?.includeTestCallers,
+    excludedDiagnostics: excludedCount,
+    exemptedDiagnostics: exemptedCount,
   })
 })

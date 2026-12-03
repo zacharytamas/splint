@@ -9,7 +9,7 @@
 
 For every anti-slop diagnostic, `slop-graph` resolves the enclosing symbol, its 1-hop inbound callers, outbound callees, and nearby schema/type contracts, then emits:
 
-- A **Blast-Radius Slop Leaderboard** (`slop-graph rank`) scored by `violations × max(1, inboundCallerCount)` so load-bearing boundary slop surfaces ahead of isolated leaf-node casts.
+- A **Blast-Radius Slop Leaderboard** (`slop-graph rank`) scored by severity-weighted violations with diminishing per-rule repeats × caller reach × symbol kind so load-bearing runtime type lies surface ahead of passive types and isolated leaf-node casts.
 - **Graph-Hydrated Repair Packets** (`slop-graph check --format agent-md | json`) ready to pipe into a coding agent, post-edit hook, or CI check so low-evidence types can be fixed accurately on the first try.
 
 ---
@@ -45,31 +45,33 @@ pnpm dev check fixtures/sample-app --format agent-md
 
 Scans `[dir]` (defaults to `.`) with Biome anti-slop rules, ensures the target's `codegraph` index is initialized/up to date, and prints a blast-radius leaderboard.
 
-| Flag                     | Description                                               | Default                                    |
-| ------------------------ | --------------------------------------------------------- | ------------------------------------------ |
-| `-l, --limit <n>`        | Maximum number of top-ranked symbols to display           | all                                        |
-| `--rule <rule>`          | Filter diagnostics by rule ID or short name               | all rules                                  |
-| `--min-callers <n>`      | Only include symbols with at least `n` production callers | `0`                                        |
-| `--file <substring>`     | Only include files whose path contains `<substring>`      | all files                                  |
-| `--include-test-callers` | Include test-file callers in blast-radius scoring         | `false`                                    |
-| `--json`                 | Emit machine-readable JSON instead of a table             | `false`                                    |
-| `--config <path>`        | Override the Biome configuration file                     | bundled `tools/biome/anti-slop/biome.json` |
-| `--fail-on-violations`   | Exit with code `1` when violations are found              | `false`                                    |
+| Flag                     | Description                                                             | Default                                    |
+| ------------------------ | ----------------------------------------------------------------------- | ------------------------------------------ |
+| `-l, --limit <n>`        | Maximum number of top-ranked symbols to display                         | all                                        |
+| `--rule <rule>`          | Filter diagnostics by rule ID or short name                             | all rules                                  |
+| `--min-callers <n>`      | Only include symbols with at least `n` production callers               | `0`                                        |
+| `--file <substring>`     | Only include files whose path contains `<substring>`                    | all files                                  |
+| `--exclude <pattern>`    | Exclude files by path substring or glob (comma-separated or repeatable) | none (plus `.slopgraph.json`)              |
+| `--include-test-callers` | Include test-file callers in blast-radius scoring                       | `false`                                    |
+| `--json`                 | Emit machine-readable JSON instead of a table                           | `false`                                    |
+| `--config <path>`        | Override the Biome configuration file                                   | bundled `tools/biome/anti-slop/biome.json` |
+| `--fail-on-violations`   | Exit with code `1` when violations are found                            | `false`                                    |
 
 ### `slop-graph check [dir]`
 
 Emits graph-hydrated repair packets ordered from highest blast radius to lowest.
 
-| Flag                            | Description                                               | Default                                    |
-| ------------------------------- | --------------------------------------------------------- | ------------------------------------------ |
-| `-f, --format <agent-md\|json>` | Output format (`agent-md` or `json`)                      | `agent-md`                                 |
-| `-l, --limit <n>`               | Maximum number of top-ranked repair packets to emit       | all                                        |
-| `--rule <rule>`                 | Filter diagnostics by rule ID or short name               | all rules                                  |
-| `--min-callers <n>`             | Only include symbols with at least `n` production callers | `0`                                        |
-| `--file <substring>`            | Only include files whose path contains `<substring>`      | all files                                  |
-| `--include-test-callers`        | Include test-file callers in blast-radius scoring         | `false`                                    |
-| `--config <path>`               | Override the Biome configuration file                     | bundled `tools/biome/anti-slop/biome.json` |
-| `--fail-on-violations`          | Exit with code `1` when violations are found              | `false`                                    |
+| Flag                            | Description                                                             | Default                                    |
+| ------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------ |
+| `-f, --format <agent-md\|json>` | Output format (`agent-md` or `json`)                                    | `agent-md`                                 |
+| `-l, --limit <n>`               | Maximum number of top-ranked repair packets to emit                     | all                                        |
+| `--rule <rule>`                 | Filter diagnostics by rule ID or short name                             | all rules                                  |
+| `--min-callers <n>`             | Only include symbols with at least `n` production callers               | `0`                                        |
+| `--file <substring>`            | Only include files whose path contains `<substring>`                    | all files                                  |
+| `--exclude <pattern>`           | Exclude files by path substring or glob (comma-separated or repeatable) | none (plus `.slopgraph.json`)              |
+| `--include-test-callers`        | Include test-file callers in blast-radius scoring                       | `false`                                    |
+| `--config <path>`               | Override the Biome configuration file                                   | bundled `tools/biome/anti-slop/biome.json` |
+| `--fail-on-violations`          | Exit with code `1` when violations are found                            | `false`                                    |
 
 ### Post-Edit Hook / Pre-Commit Usage
 
@@ -80,6 +82,44 @@ Because `check --fail-on-violations` keeps `stdout` pure Markdown or JSON while 
 slop-graph check ./src --format agent-md --fail-on-violations
 ```
 
+### Configuration (`.slopgraph.json`)
+
+Place an optional `.slopgraph.json` file at the target repository root to exclude non-production paths (scripts, conformance harnesses, generated code) or document intentional boundary exemptions:
+
+```json
+{
+  "exclude": ["**/scripts/**", "packages/conformance/src/scenarios/**"],
+  "exemptions": [
+    {
+      "file": "packages/runtime/src/untrusted.ts",
+      "rules": ["anti-slop/no-runtime-typeof", "anti-slop/no-reflect-get"],
+      "reason": "Designated unknown-throw boundary"
+    }
+  ]
+}
+```
+
+- `exclude`: array of path substrings or glob patterns (`*`, `**`) whose diagnostics are excluded before graph hydration. Additional patterns can be passed at the CLI via `--exclude a,b` or repeated `--exclude a --exclude b`.
+- `exemptions`: array of `{ file, rules?, reason }` entries. Omit `rules` to exempt all rules in that file; specify canonical IDs or short rule names (e.g. `no-runtime-typeof`) to exempt specific rules.
+
+---
+
+## Weighted Blast-Radius Scoring
+
+Each symbol's score is computed as:
+
+```text
+blastRadiusScore = max(1, round(weightedViolations * callerFactor * kindFactor))
+```
+
+- **Tiered rule weights (`severityWeight`):**
+  - **High (`3`):** Runtime type lies & unvalidated boundaries (`biome/noUnsafeTypeAssertion`, `anti-slop/no-chained-type-assertions`, `anti-slop/no-json-parse-assertion`, `anti-slop/no-unknown-returns`, `biome/noExplicitAny`, `anti-slop/no-try-catch-in-effect-gen`, `biome/noNonNullAssertion`, `biome/noMisleadingReturnType`, `anti-slop/no-reflect-apply`, `anti-slop/no-reflect-get`).
+  - **Medium (`1`):** Broad contracts & ad-hoc narrowing (`anti-slop/no-runtime-typeof`, `anti-slop/no-unsafe-dictionary-type`, `anti-slop/no-known-value-widening`, `anti-slop/no-object-parameters`, `anti-slop/no-unknown-type-aliases`, `anti-slop/no-module-mocking`, `anti-slop/no-conditional-empty-object-spread`, `biome/noBannedTypes`, `biome/noUselessTypeConstraint`, `biome/useReduceTypeParameter`, `biome/useAsConstAssertion`).
+  - **Low (`0.5`):** Pure naming/style lint (`anti-slop/no-shape-in-symbol-names`).
+- **Diminishing per-rule repeats:** Within a single symbol, repeated hits of the _same_ rule count as `1.0 × weight` (1st hit), `0.5 × weight` (2nd hit), and `0.25 × weight` (3rd+ hit), preventing functions with many repetitive `typeof` checks from drowning out high-severity boundary lies.
+- **Caller reach factor (`callerFactor`):** `prodCallers + 1` when called by production code, or `0.5` for uncalled leaf symbols (`0` production callers). Test callers are excluded by default unless `--include-test-callers` is passed.
+- **Symbol kind factor (`kindFactor`):** `0.5` for passive compile-time type declarations (`interface`, `type_alias`), `1.0` for executable code (`function`, `method`, `class`, etc.).
+
 ---
 
 ## Sample Output
@@ -89,28 +129,30 @@ slop-graph check ./src --format agent-md --fail-on-violations
 ```text
 SLOP-GRAPH BLAST-RADIUS LEADERBOARD
 Target: fixtures/sample-app
-Graph:  6 files, 33 symbols, 51 edges (initialized)
-Totals: 9 anti-slop violations across 4 symbols (cumulative blast radius: 17)
+Graph:  6 files, 33 symbols, 51 edges (already-fresh)
+Totals: 9 anti-slop violations across 4 symbols (cumulative blast radius: 48)
 
 RANK  SCORE  VIOLS  CALLERS  SYMBOL                LOCATION                       RULES
 ---------------------------------------------------------------------------------------------------------
-#1        9      3        3  parseInvoicePayload   src/invoiceParser.ts:3         no-json-parse-assertion, no-unknown-returns, noUnsafeTypeAssertion
-#2        4      2        2  extractInvoiceAmount  src/invoiceParser.ts:11        no-runtime-typeof, no-unsafe-dictionary-type
-#3        3      3        0  formatDebugSnapshot   src/debugLeaf.ts:1             no-chained-type-assertions, noUnsafeTypeAssertion
-#4        1      1        0  syncBillingEffect     src/routes/billingRoute.ts:18  no-try-catch-in-effect-gen
+#1       36      3        3  parseInvoicePayload   src/invoiceParser.ts:3         no-json-parse-assertion, no-unknown-returns, noUnsafeTypeAssertion
+#2        6      2        2  extractInvoiceAmount  src/invoiceParser.ts:11        no-runtime-typeof, no-unsafe-dictionary-type
+#3        4      3        0  formatDebugSnapshot   src/debugLeaf.ts:1             no-chained-type-assertions, noUnsafeTypeAssertion
+#4        2      1        0  syncBillingEffect     src/routes/billingRoute.ts:18  no-try-catch-in-effect-gen
 
-Score formula: blastRadiusScore = violations * max(1, inboundCallerCount)
+Score formula: blastRadiusScore = round(weightedViolations * callerFactor * kindFactor)
+  weightedViolations = sum per rule of severityWeight * (1st: 1.0, 2nd: 0.5, 3rd+: 0.25)
+  callerFactor = prodCallers > 0 ? prodCallers + 1 : 0.5; kindFactor = 0.5 for interface/type_alias else 1
 ```
 
-Notice that `extractInvoiceAmount` (2 violations × 2 callers = **4**) outranks `formatDebugSnapshot` (3 violations × 0 callers = **3**) despite having fewer raw lint errors.
+Notice that `extractInvoiceAmount` (2 weighted × 3 caller reach = **6**) outranks `formatDebugSnapshot` (7.5 weighted × 0.5 leaf factor = **4**) despite having fewer raw lint errors and lower per-rule weight.
 
 ### Graph-Hydrated Repair Packet Excerpt (`slop-graph check fixtures/sample-app --format agent-md`)
 
 ````markdown
-## #1 `parseInvoicePayload` (function) — Blast Radius: 9
+## #1 `parseInvoicePayload` (function) — Blast Radius: 36
 
 - **Location:** `src/invoiceParser.ts:3-9` `(raw: string): unknown`
-- **Blast Radius Math:** `3 violations × max(1, 3 inbound callers) = 9`
+- **Blast Radius Math:** `9 weighted (3 violations) × 4 (3 prod callers + 1) = 36`
 - **Rules Triggered:** `anti-slop/no-json-parse-assertion`, `anti-slop/no-unknown-returns`, `biome/noUnsafeTypeAssertion`
 
 ### Offending Source

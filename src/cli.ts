@@ -2,6 +2,7 @@
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Console, Effect, Layer, Option } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
+import { parseExcludePatterns } from "./config.js"
 import { analyzeRepository } from "./pipeline.js"
 import { filterSlopReport } from "./scoring.js"
 import { BiomeService } from "./services/BiomeService.js"
@@ -39,6 +40,13 @@ const fileFlag = Flag.String("file").pipe(
   Flag.optional,
 )
 
+const excludeFlag = Flag.String("exclude").pipe(
+  Flag.withDescription(
+    "Exclude files matching path substring or glob pattern (comma-separated or repeatable)",
+  ),
+  Flag.atLeast(0),
+)
+
 const includeTestCallersFlag = Flag.Boolean("include-test-callers").pipe(
   Flag.withDescription("Include test-file callers in blast-radius scoring (excluded by default)"),
   Flag.withDefault(false),
@@ -66,6 +74,7 @@ const rankCommand = Command.make(
     rule: ruleFlag,
     minCallers: minCallersFlag,
     file: fileFlag,
+    exclude: excludeFlag,
     includeTestCallers: includeTestCallersFlag,
     json: Flag.Boolean("json").pipe(
       Flag.withDescription("Emit machine-readable JSON instead of the terminal table"),
@@ -80,6 +89,7 @@ const rankCommand = Command.make(
     rule,
     minCallers,
     file,
+    exclude,
     includeTestCallers,
     json,
     failOnViolations,
@@ -88,6 +98,7 @@ const rankCommand = Command.make(
     const rawReport = yield* analyzeRepository(dir, {
       configPath: Option.getOrUndefined(config),
       includeTestCallers,
+      exclude: parseExcludePatterns(exclude),
     })
     const report = filterSlopReport(rawReport, {
       rule: Option.getOrUndefined(rule),
@@ -111,7 +122,7 @@ const rankCommand = Command.make(
   }),
 ).pipe(
   Command.withDescription(
-    "Rank files and symbols by blast-radius score = violations * max(1, inboundCallerCount)",
+    "Rank files and symbols by weighted blast-radius score (severity-weighted, diminishing repeats × caller reach × symbol kind)",
   ),
   Command.withExamples([
     {
@@ -134,6 +145,7 @@ const checkCommand = Command.make(
     rule: ruleFlag,
     minCallers: minCallersFlag,
     file: fileFlag,
+    exclude: excludeFlag,
     includeTestCallers: includeTestCallersFlag,
     format: Flag.Literals("format", ["agent-md", "json"]).pipe(
       Flag.withAlias("f"),
@@ -149,6 +161,7 @@ const checkCommand = Command.make(
     rule,
     minCallers,
     file,
+    exclude,
     includeTestCallers,
     format,
     failOnViolations,
@@ -157,6 +170,7 @@ const checkCommand = Command.make(
     const rawReport = yield* analyzeRepository(dir, {
       configPath: Option.getOrUndefined(config),
       includeTestCallers,
+      exclude: parseExcludePatterns(exclude),
     })
     const report = filterSlopReport(rawReport, {
       rule: Option.getOrUndefined(rule),

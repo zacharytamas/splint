@@ -154,11 +154,11 @@ describe("analyzeRepository pipeline with MockCodeGraphLayer", () => {
         assert.strictEqual(report.packets[0]?.symbolName, "parseInvoicePayload")
         assert.strictEqual(report.packets[0]?.violations, 2)
         assert.strictEqual(report.packets[0]?.inboundCallerCount, 3)
-        assert.strictEqual(report.packets[0]?.blastRadiusScore, 6)
+        assert.strictEqual(report.packets[0]?.blastRadiusScore, 24)
         assert.strictEqual(report.packets[0]?.nearbySchemas[0]?.name, "InvoiceSchema")
         assert.strictEqual(report.packets[1]?.symbolName, "formatDebugSnapshot")
         assert.strictEqual(report.packets[1]?.inboundCallerCount, 0)
-        assert.strictEqual(report.packets[1]?.blastRadiusScore, 1)
+        assert.strictEqual(report.packets[1]?.blastRadiusScore, 2)
       }),
   )
 

@@ -36,7 +36,7 @@ describe("end-to-end analysis on fixtures/sample-app", () => {
 
       assert.strictEqual(first.symbolName, "parseInvoicePayload")
       assert.strictEqual(first.inboundCallerCount, 3)
-      assert.strictEqual(first.blastRadiusScore, 9)
+      assert.strictEqual(first.blastRadiusScore, 36)
       assert.deepStrictEqual(
         first.callers.map((c) => c.symbolName),
         ["handleAuditLog", "handleBillingWebhook", "handleExportCsv"],
@@ -46,7 +46,7 @@ describe("end-to-end analysis on fixtures/sample-app", () => {
 
       assert.strictEqual(second.symbolName, "extractInvoiceAmount")
       assert.strictEqual(second.inboundCallerCount, 2)
-      assert.strictEqual(second.blastRadiusScore, 4)
+      assert.strictEqual(second.blastRadiusScore, 6)
       assert.deepStrictEqual(
         second.callers.map((c) => c.symbolName),
         ["handleBillingWebhook", "handleExportCsv"],
@@ -57,11 +57,13 @@ describe("end-to-end analysis on fixtures/sample-app", () => {
 
       assert.strictEqual(third.symbolName, "formatDebugSnapshot")
       assert.strictEqual(third.inboundCallerCount, 0)
-      assert.strictEqual(third.blastRadiusScore, 3)
+      assert.strictEqual(third.blastRadiusScore, 4)
       assert.isTrue(first.blastRadiusScore > third.blastRadiusScore)
       assert.isTrue(second.blastRadiusScore > third.blastRadiusScore)
 
       assert.strictEqual(fourth.symbolName, "syncBillingEffect")
+      assert.strictEqual(fourth.blastRadiusScore, 2)
+      assert.isTrue(third.blastRadiusScore > fourth.blastRadiusScore)
       assert.isTrue(fourth.rules.includes("anti-slop/no-try-catch-in-effect-gen"))
 
       const leaderboard = formatter.formatLeaderboard(report)
