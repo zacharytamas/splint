@@ -1,0 +1,902 @@
+import fs from "node:fs"
+import path from "node:path"
+import { Option, Predicate, Schema } from "effect"
+import {
+  CalleeEdge,
+  CallerEdge,
+  DEFAULT_NEARBY_TYPE_SCOPES,
+  SchemaCandidate,
+  type SchemaProximity,
+  SymbolContext,
+  SymbolRef,
+} from "./domain.js"
+import { isTestFilePath } from "./scoring.js"
+
+export const MAX_CALLER_SNIPPETS = 6
+
+const PASCAL_SCHEMA_NAME_PATTERN = /^[A-Z][A-Za-z0-9]*(?:Schema|Codec|Decoder|Contract|Dto)$/
+const PASSIVE_TYPE_KINDS: ReadonlySet<string> = new Set(["interface", "type_alias"])
+const PROXIMITY_ORDER: ReadonlyMap<SchemaProximity, number> = new Map([
+  ["caller-type", 0],
+  ["same-file", 1],
+  ["imported", 2],
+  ["sibling", 3],
+  ["repo", 4],
+])
+const MEMBER_NAME_IGNORE: ReadonlySet<string> = new Set([
+  "export",
+  "readonly",
+  "public",
+  "private",
+  "protected",
+  "type",
+  "interface",
+  "class",
+  "function",
+  "const",
+  "let",
+  "var",
+  "return",
+  "if",
+  "else",
+  "for",
+  "while",
+  "switch",
+  "case",
+  "default",
+  "extends",
+  "implements",
+  "import",
+  "from",
+])
+
+export const RawGraphNodeSchema = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  qualifiedName: Schema.String,
+  kind: Schema.String,
+  filePath: Schema.String,
+  startLine: Schema.Int,
+  endLine: Schema.Int,
+  signature: Schema.optional(Schema.NullOr(Schema.String)),
+  isExported: Schema.optional(Schema.Boolean),
+})
+export type RawGraphNode = (typeof RawGraphNodeSchema)["Type"]
+
+export const RawCallEdgeSchema = Schema.Struct({
+  kind: Schema.String,
+  line: Schema.optional(Schema.NullOr(Schema.Int)),
+})
+
+export const RawCallSiteRowSchema = Schema.Struct({
+  node: RawGraphNodeSchema,
+  edges: Schema.Array(RawCallEdgeSchema),
+})
+export type RawCallSiteRow = (typeof RawCallSiteRowSchema)["Type"]
+
+export type FileLineReader = (relPath: string) => ReadonlyArray<string> | null
+export interface PackageImportsEntry {
+  readonly packageDirRel: string
+  readonly imports: ReadonlyMap<string, ReadonlyArray<string>>
+}
+
+export type PackageImportsReader = (relFilePath: string) => PackageImportsEntry | null
+
+const PackageJsonImportsSchema = Schema.Struct({
+  imports: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+})
+const decodePackageJsonImports = Schema.decodeUnknownOption(
+  Schema.fromJsonString(PackageJsonImportsSchema),
+)
+
+const collectImportTargets = (value: unknown, out: Array<string>): void => {
+  if (Predicate.isString(value)) {
+    out.push(value)
+    return
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectImportTargets(item, out)
+    }
+    return
+  }
+  if (Predicate.isObject(value)) {
+    for (const child of Object.values(value)) {
+      collectImportTargets(child, out)
+    }
+  }
+}
+
+export const stripScriptExtension = (filePath: string): string =>
+  filePath.replace(/\.(?:[cm]?tsx?|[cm]?jsx?)$/, "")
+
+export const dirnamePosix = (filePath: string): string => {
+  const idx = filePath.lastIndexOf("/")
+  return idx === -1 ? "" : filePath.slice(0, idx)
+}
+
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+const tokenizeIdentifier = (input: string): ReadonlySet<string> => {
+  const parts = input
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token.length >= 3)
+  return new Set(parts)
+}
+
+export const createFileLineReader = (targetDir: string): FileLineReader => {
+  const cache = new Map<string, ReadonlyArray<string> | null>()
+  return (relPath: string) => {
+    const cached = cache.get(relPath)
+    if (cached !== undefined) {
+      return cached
+    }
+    try {
+      const absPath = path.join(targetDir, relPath)
+      const lines = fs.readFileSync(absPath, "utf8").split(/\r?\n/)
+      cache.set(relPath, lines)
+      return lines
+    } catch {
+      cache.set(relPath, null)
+      return null
+    }
+  }
+}
+
+export const createPackageImportsReader = (targetDir: string): PackageImportsReader => {
+  const resolvedRoot = path.resolve(targetDir)
+  const dirCache = new Map<string, PackageImportsEntry | null>()
+
+  const readForDir = (dirRel: string): PackageImportsEntry | null => {
+    const cached = dirCache.get(dirRel)
+    if (cached !== undefined) {
+      return cached
+    }
+    const absDir = dirRel.length > 0 ? path.join(resolvedRoot, dirRel) : resolvedRoot
+    const pkgJsonPath = path.join(absDir, "package.json")
+    try {
+      if (fs.existsSync(pkgJsonPath)) {
+        const raw = fs.readFileSync(pkgJsonPath, "utf8")
+        const decoded = decodePackageJsonImports(raw)
+        if (Option.isSome(decoded) && decoded.value.imports !== undefined) {
+          const parsedImports = new Map<string, ReadonlyArray<string>>()
+          for (const [key, value] of Object.entries(decoded.value.imports)) {
+            const targets: Array<string> = []
+            collectImportTargets(value, targets)
+            if (targets.length > 0) {
+              parsedImports.set(key, targets)
+            }
+          }
+          const entry: PackageImportsEntry = {
+            packageDirRel: dirRel,
+            imports: parsedImports,
+          }
+          dirCache.set(dirRel, entry)
+          return entry
+        }
+      }
+    } catch {
+      // Ignore unreadable package.json and continue walking up.
+    }
+
+    if (dirRel.length === 0) {
+      dirCache.set(dirRel, null)
+      return null
+    }
+    const parentRel = dirnamePosix(dirRel)
+    const parentResult = readForDir(parentRel)
+    dirCache.set(dirRel, parentResult)
+    return parentResult
+  }
+
+  return (relFilePath: string) => readForDir(dirnamePosix(relFilePath))
+}
+
+export const isSchemaOrTypeNode = (node: RawGraphNode, readFileLines?: FileLineReader): boolean => {
+  if (node.kind === "interface" || node.kind === "type_alias") {
+    return true
+  }
+  const sig = node.signature ?? ""
+  if (node.kind === "class") {
+    if (sig.includes("Schema.")) {
+      return true
+    }
+    if (readFileLines !== undefined) {
+      const lines = readFileLines(node.filePath)
+      const header = lines
+        ?.slice(Math.max(0, node.startLine - 1), Math.min(lines.length, node.startLine + 3))
+        .join(" ")
+      if (
+        header !== undefined &&
+        /extends\s+(?:Schema\.(?:Class|TaggedError|Error)|TaggedError)/.test(header)
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+  if (node.kind !== "constant" && node.kind !== "variable") {
+    return false
+  }
+  if (!/^[A-Z]/.test(node.name)) {
+    return false
+  }
+  if (
+    sig.includes("Schema.is(") ||
+    sig.includes("Schema.decode") ||
+    sig.includes("Schema.encode")
+  ) {
+    return false
+  }
+  if (sig.includes("Schema.")) {
+    return true
+  }
+  return PASCAL_SCHEMA_NAME_PATTERN.test(node.name)
+}
+
+export const extractMemberNameFromLine = (lineText: string | undefined): string | null => {
+  if (lineText === undefined) {
+    return null
+  }
+  const trimmed = lineText.trim()
+  if (trimmed.length === 0 || trimmed.startsWith("//") || trimmed.startsWith("*")) {
+    return null
+  }
+  const match =
+    /^(?:readonly\s+|public\s+|private\s+|protected\s+|static\s+)*([A-Za-z_$][A-Za-z0-9_$]*)\s*\??\s*(?::|\()/.exec(
+      trimmed,
+    )
+  const candidate = match?.[1]
+  if (candidate === undefined || MEMBER_NAME_IGNORE.has(candidate)) {
+    return null
+  }
+  return candidate
+}
+
+const isNodeDeclaredExported = (
+  node: RawGraphNode,
+  fileLines: ReadonlyArray<string> | null,
+): boolean => {
+  if (node.isExported === true) {
+    return true
+  }
+  const startLineText = fileLines !== null ? (fileLines[node.startLine - 1] ?? "") : ""
+  return /^\s*export\b/.test(startLineText)
+}
+
+export const findEnclosingSymbol = (
+  nodesInFile: ReadonlyArray<RawGraphNode>,
+  line: number,
+  fileLines: ReadonlyArray<string> | null,
+): SymbolRef | null => {
+  let best: RawGraphNode | null = null
+  let bestSpan = Number.POSITIVE_INFINITY
+
+  for (const node of nodesInFile) {
+    if (node.kind === "import" || node.kind === "file" || node.kind === "property") {
+      continue
+    }
+    if (node.startLine <= line && line <= node.endLine) {
+      const span = node.endLine - node.startLine
+      const prefersFunction =
+        best !== null &&
+        span === bestSpan &&
+        (node.kind === "function" || node.kind === "method") &&
+        best.kind !== "function" &&
+        best.kind !== "method"
+
+      if (span < bestSpan || prefersFunction) {
+        best = node
+        bestSpan = span
+      }
+    }
+  }
+
+  if (best === null) {
+    return null
+  }
+
+  const enclosingNodes = nodesInFile.filter(
+    (other) =>
+      other.id !== best.id &&
+      other.kind !== "file" &&
+      other.kind !== "import" &&
+      other.startLine <= best.startLine &&
+      best.endLine <= other.endLine &&
+      (other.startLine < best.startLine || other.endLine > best.endLine),
+  )
+
+  const enclosingFunction = enclosingNodes.some(
+    (other) => other.kind === "function" || other.kind === "method",
+  )
+
+  // A method on an exported class or a function/method property inside an exported object literal
+  // inherits exported visibility from its enclosing container unless it is nested inside a function body.
+  const enclosingExportedContainer = enclosingNodes.some(
+    (other) =>
+      (other.kind === "class" || other.kind === "constant" || other.kind === "variable") &&
+      isNodeDeclaredExported(other, fileLines),
+  )
+
+  const isExported =
+    !enclosingFunction && (isNodeDeclaredExported(best, fileLines) || enclosingExportedContainer)
+
+  let memberName: string | null = null
+  if (PASSIVE_TYPE_KINDS.has(best.kind) && fileLines !== null) {
+    const diagLineText = fileLines[line - 1]
+    const extracted = extractMemberNameFromLine(diagLineText)
+    if (extracted !== null && extracted !== best.name) {
+      memberName = extracted
+    }
+  }
+
+  return new SymbolRef({
+    id: best.id,
+    name: best.name,
+    qualifiedName: best.qualifiedName,
+    kind: best.kind,
+    filePath: best.filePath,
+    startLine: best.startLine,
+    endLine: best.endLine,
+    signature: best.signature ?? null,
+    isExported,
+    memberName,
+  })
+}
+
+const normalizeRelativeJoin = (baseDir: string, relSpec: string): string => {
+  const segments = (baseDir.length > 0 ? `${baseDir}/${relSpec}` : relSpec).split("/")
+  const normalized: Array<string> = []
+  for (const seg of segments) {
+    if (seg === "" || seg === ".") {
+      continue
+    }
+    if (seg === "..") {
+      normalized.pop()
+    } else {
+      normalized.push(seg)
+    }
+  }
+  return normalized.join("/")
+}
+
+const resolveSubpathAliasTargets = (
+  spec: string,
+  importsMap: ReadonlyMap<string, ReadonlyArray<string>>,
+): ReadonlyArray<string> => {
+  const exact = importsMap.get(spec)
+  if (exact !== undefined) {
+    return exact
+  }
+
+  let bestMatch: { readonly prefixLen: number; readonly targets: ReadonlyArray<string> } | null =
+    null
+  for (const [pattern, rawTargets] of importsMap) {
+    const starIdx = pattern.indexOf("*")
+    if (starIdx === -1) {
+      continue
+    }
+    const prefix = pattern.slice(0, starIdx)
+    const suffix = pattern.slice(starIdx + 1)
+    if (
+      spec.startsWith(prefix) &&
+      spec.endsWith(suffix) &&
+      spec.length >= prefix.length + suffix.length
+    ) {
+      const captured = spec.slice(prefix.length, spec.length - suffix.length)
+      const expanded = rawTargets.map((t) => t.replaceAll("*", captured))
+      if (bestMatch === null || prefix.length > bestMatch.prefixLen) {
+        bestMatch = { prefixLen: prefix.length, targets: expanded }
+      }
+    }
+  }
+
+  return bestMatch?.targets ?? []
+}
+
+export const resolveImportedPaths = (
+  filePath: string,
+  importNodes: ReadonlyArray<RawGraphNode>,
+  knownFileStems: ReadonlyMap<string, string>,
+  readPackageImports?: PackageImportsReader,
+): ReadonlySet<string> => {
+  const imported = new Set<string>()
+  const baseDir = dirnamePosix(filePath)
+  const pkgInfo = readPackageImports !== undefined ? readPackageImports(filePath) : null
+
+  const matchRelativeTarget = (fromDir: string, relSpec: string): void => {
+    const joined = normalizeRelativeJoin(fromDir, relSpec)
+    const stem = stripScriptExtension(joined)
+    const match = knownFileStems.get(stem) ?? knownFileStems.get(`${stem}/index`)
+    if (match !== undefined) {
+      imported.add(match)
+    }
+  }
+
+  for (const imp of importNodes) {
+    if (imp.filePath !== filePath) {
+      continue
+    }
+    const spec = imp.name
+    if (spec.startsWith(".")) {
+      matchRelativeTarget(baseDir, spec)
+      continue
+    }
+    if (spec.startsWith("#") && pkgInfo !== null) {
+      const targets = resolveSubpathAliasTargets(spec, pkgInfo.imports)
+      // Prefer TypeScript source targets over dist JS targets when both are listed in conditions.
+      const sortedTargets = [...targets].sort((a, b) => {
+        const aTs = /\.[cm]?tsx?$/.test(a) ? 0 : 1
+        const bTs = /\.[cm]?tsx?$/.test(b) ? 0 : 1
+        return aTs - bTs
+      })
+      for (const target of sortedTargets) {
+        if (target.startsWith(".")) {
+          matchRelativeTarget(pkgInfo.packageDirRel, target)
+        }
+      }
+    }
+  }
+
+  return imported
+}
+
+export const callerUsesMember = (
+  callerNode: RawGraphNode,
+  memberName: string,
+  readFileLines: FileLineReader,
+): boolean => {
+  const lines = readFileLines(callerNode.filePath)
+  if (lines === null) {
+    return true
+  }
+  const start = Math.max(1, callerNode.startLine)
+  const end = Math.min(lines.length, Math.max(start, callerNode.endLine))
+  const escaped = escapeRegExp(memberName)
+  // Match property access (`obj.member`, `obj?.member`, `obj["member"]`) or destructuring bindings
+  // (`const { member } =`, `({ member }: Type)`), avoiding unrelated object literal keys (`{ member: val }`).
+  const propertyAccess = new RegExp(`(?:\\?\\.|\\.)${escaped}\\b|\\[["']${escaped}["']\\]`)
+  const destructureBinding = new RegExp(
+    `(?:(?:const|let|var)\\s+\\{[^}]*\\b${escaped}\\b[^}]*\\}\\s*=|\\(\\s*\\{[^}]*\\b${escaped}\\b[^}]*\\})`,
+  )
+  for (let i = start; i <= end; i += 1) {
+    const lineText = lines[i - 1] ?? ""
+    if (propertyAccess.test(lineText) || destructureBinding.test(lineText)) {
+      return true
+    }
+  }
+  return false
+}
+
+export const readCallerSnippet = (
+  relPath: string,
+  targetLine: number,
+  readFileLines: FileLineReader,
+): string | null => {
+  const lines = readFileLines(relPath)
+  if (lines === null || targetLine < 1 || targetLine > lines.length) {
+    return null
+  }
+  const from = Math.max(1, targetLine - 1)
+  const to = Math.min(lines.length, targetLine + 2)
+  const width = String(to).length
+  const out: Array<string> = []
+  for (let i = from; i <= to; i += 1) {
+    const marker = i === targetLine ? ">" : " "
+    out.push(`${marker} ${String(i).padStart(width, " ")} | ${lines[i - 1] ?? ""}`)
+  }
+  return out.join("\n")
+}
+
+export interface MappedCallersResult {
+  readonly callers: ReadonlyArray<CallerEdge>
+  readonly topProdCallerNodeIds: ReadonlyArray<string>
+  readonly totalProdCallers: number
+  readonly totalCrossFileCallers: number
+  readonly totalSameFileCallers: number
+  readonly totalTestCallers: number
+}
+
+interface InternalCallerRecord {
+  readonly nodeId: string
+  readonly symbolName: string
+  readonly kind: string
+  readonly filePath: string
+  readonly startLine: number
+  readonly callLines: ReadonlyArray<number>
+  readonly relationships: ReadonlyArray<string>
+  snippet: string | null
+}
+
+export const mapCallerRows = (params: {
+  readonly rows: ReadonlyArray<RawCallSiteRow>
+  readonly selfId: string
+  readonly targetFilePath: string
+  readonly memberName: string | null
+  readonly wantSnippets: boolean
+  readonly limit?: number | undefined
+  readonly readFileLines: FileLineReader
+}): MappedCallersResult => {
+  const prodCrossFile: Array<InternalCallerRecord> = []
+  const prodSameFile: Array<InternalCallerRecord> = []
+  const tests: Array<InternalCallerRecord> = []
+
+  for (const row of params.rows) {
+    if (row.node.id === params.selfId) {
+      continue
+    }
+    const rels = Array.from(new Set(row.edges.map((e) => e.kind)))
+    const relationships = rels.length > 0 ? rels : ["calls"]
+    if (row.node.kind === "file" && relationships.every((rel) => rel === "imports")) {
+      continue
+    }
+    if (
+      params.memberName !== null &&
+      !callerUsesMember(row.node, params.memberName, params.readFileLines)
+    ) {
+      continue
+    }
+
+    const callLines = Array.from(
+      new Set(
+        row.edges
+          .map((e) => e.line)
+          .filter((line): line is number => line !== undefined && line !== null),
+      ),
+    ).sort((a, b) => a - b)
+
+    const mapped: InternalCallerRecord = {
+      nodeId: row.node.id,
+      symbolName: row.node.name,
+      kind: row.node.kind,
+      filePath: row.node.filePath,
+      startLine: row.node.startLine,
+      callLines,
+      relationships,
+      snippet: null,
+    }
+    if (isTestFilePath(row.node.filePath)) {
+      tests.push(mapped)
+    } else if (row.node.filePath !== params.targetFilePath) {
+      prodCrossFile.push(mapped)
+    } else {
+      prodSameFile.push(mapped)
+    }
+  }
+
+  const sortByLoc = (a: InternalCallerRecord, b: InternalCallerRecord): number =>
+    a.filePath.localeCompare(b.filePath) ||
+    a.startLine - b.startLine ||
+    a.symbolName.localeCompare(b.symbolName)
+
+  prodCrossFile.sort(sortByLoc)
+  prodSameFile.sort(sortByLoc)
+  tests.sort(sortByLoc)
+
+  const allProd = [...prodCrossFile, ...prodSameFile]
+  const hasLimit = params.limit !== undefined && params.limit > 0
+  const limitedProd = hasLimit ? allProd.slice(0, params.limit) : allProd
+  const limitedTests = hasLimit ? tests.slice(0, params.limit) : tests
+
+  if (params.wantSnippets && limitedProd.length > 0) {
+    const queuesByFile = new Map<string, Array<InternalCallerRecord>>()
+    for (const caller of limitedProd) {
+      const queue = queuesByFile.get(caller.filePath)
+      if (queue !== undefined) {
+        queue.push(caller)
+      } else {
+        queuesByFile.set(caller.filePath, [caller])
+      }
+    }
+    const fileQueues = Array.from(queuesByFile.values())
+    let assigned = 0
+    let madeProgress = true
+    while (assigned < MAX_CALLER_SNIPPETS && madeProgress) {
+      madeProgress = false
+      for (const queue of fileQueues) {
+        if (assigned >= MAX_CALLER_SNIPPETS) {
+          break
+        }
+        const nextCaller = queue.shift()
+        if (nextCaller === undefined) {
+          continue
+        }
+        const focusLine = nextCaller.callLines[0] ?? nextCaller.startLine
+        nextCaller.snippet = readCallerSnippet(nextCaller.filePath, focusLine, params.readFileLines)
+        assigned += 1
+        madeProgress = true
+      }
+    }
+  }
+
+  const toCallerEdge = (record: InternalCallerRecord): CallerEdge =>
+    new CallerEdge({
+      symbolName: record.symbolName,
+      kind: record.kind,
+      filePath: record.filePath,
+      startLine: record.startLine,
+      callLines: [...record.callLines],
+      relationships: [...record.relationships],
+      snippet: record.snippet,
+    })
+
+  return {
+    callers: [...limitedProd.map(toCallerEdge), ...limitedTests.map(toCallerEdge)],
+    topProdCallerNodeIds: allProd.slice(0, MAX_CALLER_SNIPPETS).map((c) => c.nodeId),
+    totalProdCallers: allProd.length,
+    totalCrossFileCallers: prodCrossFile.length,
+    totalSameFileCallers: prodSameFile.length,
+    totalTestCallers: tests.length,
+  }
+}
+
+export const mapCalleeRows = (params: {
+  readonly rows: ReadonlyArray<RawCallSiteRow>
+  readonly selfId: string
+  readonly limit?: number | undefined
+  readonly includeSignatures?: boolean | undefined
+  readonly scopeToLine: number | null
+}): ReadonlyArray<CalleeEdge> => {
+  const out: Array<CalleeEdge> = []
+  for (const row of params.rows) {
+    if (row.node.id === params.selfId) {
+      continue
+    }
+    const rels = Array.from(new Set(row.edges.map((e) => e.kind)))
+    const relationships = rels.length > 0 ? rels : ["calls"]
+    const callLines = Array.from(
+      new Set(
+        row.edges
+          .map((e) => e.line)
+          .filter((line): line is number => line !== undefined && line !== null),
+      ),
+    ).sort((a, b) => a - b)
+
+    if (params.scopeToLine !== null) {
+      const targetLine = params.scopeToLine
+      const touchesLine = callLines.some((line) => Math.abs(line - targetLine) <= 1)
+      if (!touchesLine) {
+        continue
+      }
+    }
+
+    out.push(
+      new CalleeEdge({
+        symbolName: row.node.name,
+        kind: row.node.kind,
+        filePath: row.node.filePath,
+        startLine: row.node.startLine,
+        callLines,
+        relationships,
+        signature: params.includeSignatures === false ? null : (row.node.signature ?? null),
+      }),
+    )
+  }
+  return params.limit !== undefined && params.limit > 0 ? out.slice(0, params.limit) : out
+}
+
+export const rankNearbySchemas = (params: {
+  readonly filePath: string
+  readonly enclosingSymbol: SymbolRef | null
+  readonly importedFiles: ReadonlySet<string>
+  readonly baseSchemaNodes: ReadonlyArray<RawGraphNode>
+  readonly callerTypeNodes: ReadonlyArray<RawGraphNode>
+  readonly callerTypeCounts: ReadonlyMap<string, number>
+  readonly allowedScopes?: ReadonlyArray<SchemaProximity> | undefined
+  readonly limit?: number | undefined
+}): ReadonlyArray<SchemaCandidate> => {
+  const fileDir = dirnamePosix(params.filePath)
+  const scopeSet = new Set<SchemaProximity>(
+    params.allowedScopes !== undefined && params.allowedScopes.length > 0
+      ? params.allowedScopes
+      : DEFAULT_NEARBY_TYPE_SCOPES,
+  )
+  const focalTokens = new Set<string>([
+    ...tokenizeIdentifier(params.filePath),
+    ...(params.enclosingSymbol !== null ? tokenizeIdentifier(params.enclosingSymbol.name) : []),
+    ...(params.enclosingSymbol?.memberName !== undefined &&
+    params.enclosingSymbol.memberName !== null
+      ? tokenizeIdentifier(params.enclosingSymbol.memberName)
+      : []),
+  ])
+
+  const ranked: Array<{
+    readonly candidate: SchemaCandidate
+    readonly callerRefCount: number
+    readonly overlap: number
+  }> = []
+  const seenIds = new Set<string>()
+
+  const considerNode = (node: RawGraphNode, allowCallerType: boolean): void => {
+    if (params.enclosingSymbol !== null && node.id === params.enclosingSymbol.id) {
+      return
+    }
+    if (seenIds.has(node.id)) {
+      return
+    }
+
+    const callerRefCount = allowCallerType ? (params.callerTypeCounts.get(node.id) ?? 0) : 0
+    const nodeDir = dirnamePosix(node.filePath)
+    const nodeTokens = tokenizeIdentifier(node.name)
+    let overlap = 0
+    for (const tok of nodeTokens) {
+      if (focalTokens.has(tok)) {
+        overlap += 1
+      }
+    }
+
+    let proximity: SchemaProximity | null = null
+    if (callerRefCount > 0 && scopeSet.has("caller-type")) {
+      proximity = "caller-type"
+    } else if (node.filePath === params.filePath) {
+      proximity = "same-file"
+    } else if (params.importedFiles.has(node.filePath)) {
+      proximity = "imported"
+    } else if (nodeDir === fileDir && overlap > 0) {
+      proximity = "sibling"
+    } else if (overlap > 0) {
+      proximity = "repo"
+    }
+
+    if (proximity === null || !scopeSet.has(proximity)) {
+      return
+    }
+
+    seenIds.add(node.id)
+    ranked.push({
+      candidate: new SchemaCandidate({
+        name: node.name,
+        kind: node.kind,
+        filePath: node.filePath,
+        startLine: node.startLine,
+        signature: node.signature ?? null,
+        proximity,
+      }),
+      callerRefCount,
+      overlap,
+    })
+  }
+
+  for (const node of params.callerTypeNodes) {
+    considerNode(node, true)
+  }
+  for (const node of params.baseSchemaNodes) {
+    considerNode(node, true)
+  }
+
+  ranked.sort((a, b) => {
+    const proxA = PROXIMITY_ORDER.get(a.candidate.proximity) ?? 99
+    const proxB = PROXIMITY_ORDER.get(b.candidate.proximity) ?? 99
+    if (proxA !== proxB) {
+      return proxA - proxB
+    }
+    if (a.callerRefCount !== b.callerRefCount) {
+      return b.callerRefCount - a.callerRefCount
+    }
+    if (a.overlap !== b.overlap) {
+      return b.overlap - a.overlap
+    }
+    return a.candidate.name.localeCompare(b.candidate.name)
+  })
+
+  return ranked.slice(0, params.limit ?? 6).map((item) => item.candidate)
+}
+
+export const hydrateLocationContext = (params: {
+  readonly filePath: string
+  readonly line: number
+  readonly wantCallers: boolean
+  readonly wantCallerSnippets: boolean
+  readonly callerLimit?: number | undefined
+  readonly wantCallees: boolean
+  readonly wantCalleeSignatures: boolean
+  readonly calleeLimit?: number | undefined
+  readonly wantNearbyTypes: boolean
+  readonly nearbyTypeScopes?: ReadonlyArray<SchemaProximity> | undefined
+  readonly nearbyTypeLimit?: number | undefined
+  readonly fileNodes: ReadonlyArray<RawGraphNode>
+  readonly callerRows: ReadonlyArray<RawCallSiteRow>
+  readonly calleeRows: ReadonlyArray<RawCallSiteRow>
+  readonly callerCalleesByNodeId: ReadonlyMap<string, ReadonlyArray<RawCallSiteRow>>
+  readonly baseSchemaNodes: ReadonlyArray<RawGraphNode>
+  readonly importedFiles: ReadonlySet<string>
+  readonly readFileLines: FileLineReader
+}): SymbolContext => {
+  const fileLines = params.readFileLines(params.filePath)
+  const enclosingSymbol = findEnclosingSymbol(params.fileNodes, params.line, fileLines)
+
+  const scopes =
+    params.nearbyTypeScopes !== undefined && params.nearbyTypeScopes.length > 0
+      ? params.nearbyTypeScopes
+      : DEFAULT_NEARBY_TYPE_SCOPES
+  const wantsCallerTypes = params.wantNearbyTypes && scopes.includes("caller-type")
+
+  let callers: ReadonlyArray<CallerEdge> = []
+  let topProdCallerNodeIds: ReadonlyArray<string> = []
+  let totalProdCallers = 0
+  let totalCrossFileCallers = 0
+  let totalSameFileCallers = 0
+  let totalTestCallers = 0
+
+  if ((params.wantCallers || wantsCallerTypes) && enclosingSymbol !== null) {
+    const mapped = mapCallerRows({
+      rows: params.callerRows,
+      selfId: enclosingSymbol.id,
+      targetFilePath: params.filePath,
+      memberName: enclosingSymbol.memberName ?? null,
+      wantSnippets: params.wantCallers && params.wantCallerSnippets,
+      limit: params.wantCallers ? params.callerLimit : undefined,
+      readFileLines: params.readFileLines,
+    })
+    topProdCallerNodeIds = mapped.topProdCallerNodeIds
+    if (params.wantCallers) {
+      callers = mapped.callers
+      totalProdCallers = mapped.totalProdCallers
+      totalCrossFileCallers = mapped.totalCrossFileCallers
+      totalSameFileCallers = mapped.totalSameFileCallers
+      totalTestCallers = mapped.totalTestCallers
+    }
+  }
+
+  let callees: ReadonlyArray<CalleeEdge> = []
+  if (params.wantCallees && enclosingSymbol !== null) {
+    const scopeToLine = PASSIVE_TYPE_KINDS.has(enclosingSymbol.kind) ? params.line : null
+    callees = mapCalleeRows({
+      rows: params.calleeRows,
+      selfId: enclosingSymbol.id,
+      limit: params.calleeLimit,
+      includeSignatures: params.wantCalleeSignatures,
+      scopeToLine,
+    })
+  }
+
+  let nearbyTypes: ReadonlyArray<SchemaCandidate> = []
+  if (params.wantNearbyTypes) {
+    const callerTypeCounts = new Map<string, number>()
+    const callerTypeNodes: Array<RawGraphNode> = []
+    const seenCallerTypeIds = new Set<string>()
+
+    if (wantsCallerTypes) {
+      for (const callerNodeId of topProdCallerNodeIds) {
+        const rows = params.callerCalleesByNodeId.get(callerNodeId) ?? []
+        const seenInCaller = new Set<string>()
+        for (const row of rows) {
+          const target = row.node
+          if (seenInCaller.has(target.id) || !isSchemaOrTypeNode(target, params.readFileLines)) {
+            continue
+          }
+          seenInCaller.add(target.id)
+          callerTypeCounts.set(target.id, (callerTypeCounts.get(target.id) ?? 0) + 1)
+          if (!seenCallerTypeIds.has(target.id)) {
+            seenCallerTypeIds.add(target.id)
+            callerTypeNodes.push(target)
+          }
+        }
+      }
+    }
+
+    nearbyTypes = rankNearbySchemas({
+      filePath: params.filePath,
+      enclosingSymbol,
+      importedFiles: params.importedFiles,
+      baseSchemaNodes: params.baseSchemaNodes,
+      callerTypeNodes,
+      callerTypeCounts,
+      allowedScopes: scopes,
+      limit: params.nearbyTypeLimit,
+    })
+  }
+
+  return new SymbolContext({
+    enclosingSymbol,
+    callers: [...callers],
+    totalProdCallers,
+    totalCrossFileCallers,
+    totalSameFileCallers,
+    totalTestCallers,
+    callees: [...callees],
+    nearbyTypes: [...nearbyTypes],
+  })
+}

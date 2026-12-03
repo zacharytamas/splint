@@ -2,7 +2,7 @@ import { Context, Effect, Layer, Path } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { GitDiffError } from "../domain.js"
 import { normalizePath } from "../handlers.js"
-import { runCommandOutput } from "./ProcessRunner.js"
+import { formatCommandFailureMessage, runCommandOutput } from "./ProcessRunner.js"
 
 export interface LineRange {
   readonly startLine: number
@@ -178,18 +178,22 @@ export class GitDiffService extends Context.Service<
 
         if (diffOut.exitCode !== 0) {
           const stderr = diffOut.stderr.trim()
-          const detail = stderr.length > 0 ? ` ${stderr}` : ""
           return yield* new GitDiffError({
-            message: `git diff failed with exit code ${diffOut.exitCode}${baseRef !== undefined ? ` for base "${baseRef}"` : ""}.${detail}`,
+            message: formatCommandFailureMessage(
+              `git diff failed with exit code ${diffOut.exitCode}${baseRef !== undefined ? ` for base "${baseRef}"` : ""}.`,
+              stderr,
+            ),
             stderr,
           })
         }
 
         if (untrackedOut.exitCode !== 0) {
           const stderr = untrackedOut.stderr.trim()
-          const detail = stderr.length > 0 ? ` ${stderr}` : ""
           return yield* new GitDiffError({
-            message: `git ls-files failed with exit code ${untrackedOut.exitCode}.${detail}`,
+            message: formatCommandFailureMessage(
+              `git ls-files failed with exit code ${untrackedOut.exitCode}.`,
+              stderr,
+            ),
             stderr,
           })
         }

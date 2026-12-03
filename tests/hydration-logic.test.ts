@@ -1,0 +1,516 @@
+import { NodeServices } from "@effect/platform-node"
+import { assert, describe, it } from "@effect/vitest"
+import { Effect, FileSystem, Path } from "effect"
+import {
+  callerUsesMember,
+  createPackageImportsReader,
+  findEnclosingSymbol,
+  hydrateLocationContext,
+  isSchemaOrTypeNode,
+  mapCalleeRows,
+  mapCallerRows,
+  type RawCallSiteRow,
+  type RawGraphNode,
+  resolveImportedPaths,
+} from "../src/hydrationLogic.js"
+
+const node = (
+  overrides: Partial<RawGraphNode> & Pick<RawGraphNode, "id" | "name" | "kind" | "filePath">,
+): RawGraphNode => ({
+  qualifiedName: overrides.qualifiedName ?? overrides.name,
+  startLine: overrides.startLine ?? 1,
+  endLine: overrides.endLine ?? 5,
+  signature: overrides.signature ?? null,
+  isExported: overrides.isExported ?? false,
+  ...overrides,
+})
+
+describe("hydrationLogic unit tests", () => {
+  it.effect(
+    "detects exported class/object methods as exported and nested inner closures as private",
+    () =>
+      Effect.sync(() => {
+        const classLines = [
+          "export class Loader {",
+          "  load(): unknown {",
+          "    function innerWalk(): unknown {",
+          "      return 1",
+          "    }",
+          "    return innerWalk()",
+          "  }",
+          "}",
+        ]
+        const classNodes: ReadonlyArray<RawGraphNode> = [
+          node({
+            id: "cls:Loader",
+            name: "Loader",
+            kind: "class",
+            filePath: "src/loader.ts",
+            startLine: 1,
+            endLine: 8,
+            isExported: true,
+          }),
+          node({
+            id: "m:load",
+            name: "load",
+            kind: "method",
+            filePath: "src/loader.ts",
+            startLine: 2,
+            endLine: 7,
+            isExported: false,
+          }),
+          node({
+            id: "fn:innerWalk",
+            name: "innerWalk",
+            kind: "function",
+            filePath: "src/loader.ts",
+            startLine: 3,
+            endLine: 5,
+            isExported: true,
+          }),
+        ]
+
+        const methodSym = findEnclosingSymbol(classNodes, 6, classLines)
+        assert.strictEqual(methodSym?.name, "load")
+        assert.strictEqual(methodSym?.isExported, true)
+
+        const innerSym = findEnclosingSymbol(classNodes, 4, classLines)
+        assert.strictEqual(innerSym?.name, "innerWalk")
+        assert.strictEqual(innerSym?.isExported, false)
+
+        const objLines = [
+          "export const registry = {",
+          "  build: (): unknown => {",
+          "    return {}",
+          "  },",
+          "}",
+          "function topPrivate(): unknown { return 1 }",
+        ]
+        const objNodes: ReadonlyArray<RawGraphNode> = [
+          node({
+            id: "c:registry",
+            name: "registry",
+            kind: "constant",
+            filePath: "src/registry.ts",
+            startLine: 1,
+            endLine: 5,
+            isExported: true,
+          }),
+          node({
+            id: "fn:build",
+            name: "build",
+            kind: "function",
+            filePath: "src/registry.ts",
+            startLine: 2,
+            endLine: 4,
+            isExported: false,
+          }),
+          node({
+            id: "fn:topPrivate",
+            name: "topPrivate",
+            kind: "function",
+            filePath: "src/registry.ts",
+            startLine: 6,
+            endLine: 6,
+            isExported: false,
+          }),
+        ]
+
+        const objMethod = findEnclosingSymbol(objNodes, 3, objLines)
+        assert.strictEqual(objMethod?.name, "build")
+        assert.strictEqual(objMethod?.isExported, true)
+
+        const privateFn = findEnclosingSymbol(objNodes, 6, objLines)
+        assert.strictEqual(privateFn?.name, "topPrivate")
+        assert.strictEqual(privateFn?.isExported, false)
+      }),
+  )
+
+  it.effect(
+    "recognizes Schema.Class, Schema.TaggedError, and transform schemas while excluding predicates",
+    () =>
+      Effect.sync(() => {
+        const fakeLines = (rel: string) =>
+          rel === "src/domain.ts"
+            ? [
+                "export class Invoice extends Schema.Class<Invoice>('Invoice')({ id: Schema.String }) {}",
+              ]
+            : null
+
+        assert.isTrue(
+          isSchemaOrTypeNode(
+            node({
+              id: "cls:Invoice",
+              name: "Invoice",
+              kind: "class",
+              filePath: "src/domain.ts",
+              startLine: 1,
+              endLine: 1,
+            }),
+            fakeLines,
+          ),
+        )
+        assert.isTrue(
+          isSchemaOrTypeNode(
+            node({
+              id: "c:Filtered",
+              name: "NonEmptyEmail",
+              kind: "constant",
+              filePath: "src/schemas.ts",
+              signature: "Schema.String.pipe(Schema.filter((s) => s.includes('@')))",
+            }),
+          ),
+        )
+        assert.isFalse(
+          isSchemaOrTypeNode(
+            node({
+              id: "c:isNewFile",
+              name: "isNewFile",
+              kind: "constant",
+              filePath: "src/files.ts",
+              signature: "Schema.is(NewFileSchema)",
+            }),
+          ),
+        )
+        assert.isFalse(
+          isSchemaOrTypeNode(
+            node({
+              id: "c:callModel",
+              name: "callModel",
+              kind: "constant",
+              filePath: "src/model.ts",
+              signature: "(req: Req) => Promise<Res>",
+            }),
+          ),
+        )
+        assert.isFalse(
+          isSchemaOrTypeNode(
+            node({
+              id: "p:model",
+              name: "model",
+              kind: "property",
+              filePath: "src/model.ts",
+            }),
+          ),
+        )
+      }),
+  )
+
+  it.effect(
+    "resolves #alias imports strictly via package.json imports map and supports /index",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const path = yield* Path.Path
+          const root = yield* fs.makeTempDirectoryScoped({ prefix: "splint-pkg-imports-" })
+          const pkgDir = path.join(root, "packages", "runtime")
+          yield* fs.makeDirectory(path.join(pkgDir, "src", "execution"), { recursive: true })
+          yield* fs.writeFileString(
+            path.join(pkgDir, "package.json"),
+            JSON.stringify({
+              name: "runtime",
+              imports: {
+                "#platform": {
+                  "spindle-source": { default: "./src/platform/node.ts" },
+                  default: "./dist/platform/node.js",
+                },
+                "#runtime/*.ts": {
+                  "spindle-source": "./src/*.ts",
+                  default: "./dist/*.js",
+                },
+              },
+            }),
+          )
+
+          const knownFileStems = new Map<string, string>([
+            ["packages/runtime/src/types", "packages/runtime/src/types.ts"],
+            ["packages/other/src/types", "packages/other/src/types.ts"],
+            ["packages/runtime/src/platform/node", "packages/runtime/src/platform/node.ts"],
+            ["packages/runtime/src/helpers/index", "packages/runtime/src/helpers/index.ts"],
+          ])
+
+          const importNodes: ReadonlyArray<RawGraphNode> = [
+            node({
+              id: "i1",
+              name: "#runtime/types.ts",
+              kind: "import",
+              filePath: "packages/runtime/src/execution/turn.ts",
+            }),
+            node({
+              id: "i2",
+              name: "#platform",
+              kind: "import",
+              filePath: "packages/runtime/src/execution/turn.ts",
+            }),
+            node({
+              id: "i3",
+              name: "../helpers",
+              kind: "import",
+              filePath: "packages/runtime/src/execution/turn.ts",
+            }),
+          ]
+
+          const resolved = resolveImportedPaths(
+            "packages/runtime/src/execution/turn.ts",
+            importNodes,
+            knownFileStems,
+            createPackageImportsReader(root),
+          )
+
+          assert.isTrue(resolved.has("packages/runtime/src/types.ts"))
+          assert.isTrue(resolved.has("packages/runtime/src/platform/node.ts"))
+          assert.isTrue(resolved.has("packages/runtime/src/helpers/index.ts"))
+          assert.isFalse(resolved.has("packages/other/src/types.ts"))
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  )
+
+  it.effect(
+    "filters member callers across long functions without matching unrelated object literals",
+    () =>
+      Effect.sync(() => {
+        const longFileLines = [
+          "export function longConsumer(order: Order) {",
+          ...Array.from({ length: 150 }, () => "  const pad = 1"),
+          "  return order.meta",
+          "}",
+          "export function unrelatedObj(order: Order) {",
+          "  const x = { meta: 123 }",
+          "  return order.id",
+          "}",
+          "export function destructuredConsumer(order: Order) {",
+          "  const { meta } = order",
+          "  return meta",
+          "}",
+        ]
+        const reader = () => longFileLines
+
+        assert.isTrue(
+          callerUsesMember(
+            node({
+              id: "fn:long",
+              name: "longConsumer",
+              kind: "function",
+              filePath: "src/a.ts",
+              startLine: 1,
+              endLine: 153,
+            }),
+            "meta",
+            reader,
+          ),
+        )
+        assert.isFalse(
+          callerUsesMember(
+            node({
+              id: "fn:unrelated",
+              name: "unrelatedObj",
+              kind: "function",
+              filePath: "src/a.ts",
+              startLine: 154,
+              endLine: 157,
+            }),
+            "meta",
+            reader,
+          ),
+        )
+        assert.isTrue(
+          callerUsesMember(
+            node({
+              id: "fn:destr",
+              name: "destructuredConsumer",
+              kind: "function",
+              filePath: "src/a.ts",
+              startLine: 158,
+              endLine: 161,
+            }),
+            "meta",
+            reader,
+          ),
+        )
+      }),
+  )
+
+  it.effect(
+    "filters self-calls, round-robins snippets across files, and isolates caller-type state",
+    () =>
+      Effect.sync(() => {
+        const files = new Map<string, ReadonlyArray<string>>([
+          ["src/a.ts", ["line1", "callTarget()", "line3", "callTarget()"]],
+          ["src/b.ts", ["line1", "callTarget()"]],
+          ["src/c.ts", ["line1", "callTarget()"]],
+          ["src/d.ts", ["line1", "callTarget()"]],
+          ["src/e.ts", ["line1", "callTarget()"]],
+          ["src/f.ts", ["line1", "callTarget()"]],
+        ])
+        const reader = (rel: string) => files.get(rel) ?? null
+
+        const selfNode = node({
+          id: "fn:self",
+          name: "target",
+          kind: "function",
+          filePath: "src/target.ts",
+        })
+        const rows: ReadonlyArray<RawCallSiteRow> = [
+          { node: selfNode, edges: [{ kind: "calls", line: 3 }] },
+          {
+            node: node({
+              id: "a1",
+              name: "a1",
+              kind: "function",
+              filePath: "src/a.ts",
+              startLine: 1,
+            }),
+            edges: [{ kind: "calls", line: 2 }],
+          },
+          {
+            node: node({
+              id: "a2",
+              name: "a2",
+              kind: "function",
+              filePath: "src/a.ts",
+              startLine: 3,
+            }),
+            edges: [{ kind: "calls", line: 4 }],
+          },
+          {
+            node: node({
+              id: "b1",
+              name: "b1",
+              kind: "function",
+              filePath: "src/b.ts",
+              startLine: 1,
+            }),
+            edges: [{ kind: "calls", line: 2 }],
+          },
+          {
+            node: node({
+              id: "c1",
+              name: "c1",
+              kind: "function",
+              filePath: "src/c.ts",
+              startLine: 1,
+            }),
+            edges: [{ kind: "calls", line: 2 }],
+          },
+          {
+            node: node({
+              id: "d1",
+              name: "d1",
+              kind: "function",
+              filePath: "src/d.ts",
+              startLine: 1,
+            }),
+            edges: [{ kind: "calls", line: 2 }],
+          },
+          {
+            node: node({
+              id: "e1",
+              name: "e1",
+              kind: "function",
+              filePath: "src/e.ts",
+              startLine: 1,
+            }),
+            edges: [{ kind: "calls", line: 2 }],
+          },
+          {
+            node: node({
+              id: "f1",
+              name: "f1",
+              kind: "function",
+              filePath: "src/f.ts",
+              startLine: 1,
+            }),
+            edges: [{ kind: "calls", line: 2 }],
+          },
+        ]
+
+        const mapped = mapCallerRows({
+          rows,
+          selfId: "fn:self",
+          targetFilePath: "src/target.ts",
+          memberName: null,
+          wantSnippets: true,
+          readFileLines: reader,
+        })
+
+        // Self-call filtered out -> 7 callers total
+        assert.strictEqual(mapped.totalProdCallers, 7)
+        // Round-robin assigns 1 snippet per distinct file (a, b, c, d, e, f) so f.ts is NOT starved!
+        const snippetFiles = mapped.callers
+          .filter((c) => c.snippet !== null && c.snippet !== undefined)
+          .map((c) => c.filePath)
+          .sort()
+        assert.deepStrictEqual(snippetFiles, [
+          "src/a.ts",
+          "src/b.ts",
+          "src/c.ts",
+          "src/d.ts",
+          "src/e.ts",
+          "src/f.ts",
+        ])
+
+        const callees = mapCalleeRows({
+          rows: [
+            { node: selfNode, edges: [{ kind: "calls", line: 5 }] },
+            {
+              node: node({ id: "t1", name: "Related", kind: "interface", filePath: "src/t.ts" }),
+              edges: [{ kind: "references", line: 5 }],
+            },
+            {
+              node: node({
+                id: "t2",
+                name: "UnrelatedArm",
+                kind: "interface",
+                filePath: "src/t.ts",
+              }),
+              edges: [{ kind: "references", line: 20 }],
+            },
+          ],
+          selfId: "fn:self",
+          scopeToLine: 5,
+        })
+        assert.deepStrictEqual(
+          callees.map((c) => c.symbolName),
+          ["Related"],
+        )
+
+        // Verify caller-type works even when wantCallers=false AND does not mutate baseSchemaNodes
+        const baseSchemaNodes: Array<RawGraphNode> = []
+        const callerTypeTarget = node({
+          id: "ty:CallerType",
+          name: "CallerOnlyType",
+          kind: "interface",
+          filePath: "src/other.ts",
+        })
+        const callerRowA1 = rows[1]
+        assert.isDefined(callerRowA1)
+        const ctx1 = hydrateLocationContext({
+          filePath: "src/target.ts",
+          line: 2,
+          wantCallers: false,
+          wantCallerSnippets: false,
+          wantCallees: false,
+          wantCalleeSignatures: false,
+          wantNearbyTypes: true,
+          nearbyTypeScopes: ["caller-type", "same-file"],
+          fileNodes: [selfNode],
+          callerRows: [callerRowA1],
+          calleeRows: [],
+          callerCalleesByNodeId: new Map([
+            ["a1", [{ node: callerTypeTarget, edges: [{ kind: "references", line: 2 }] }]],
+          ]),
+          baseSchemaNodes,
+          importedFiles: new Set(),
+          readFileLines: reader,
+        })
+        assert.strictEqual(ctx1.callers.length, 0)
+        assert.deepStrictEqual(
+          ctx1.nearbyTypes.map((t) => [t.name, t.proximity]),
+          [["CallerOnlyType", "caller-type"]],
+        )
+        // Shared baseSchemaNodes array was NOT mutated!
+        assert.strictEqual(baseSchemaNodes.length, 0)
+      }),
+  )
+})

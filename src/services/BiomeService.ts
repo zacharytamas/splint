@@ -2,7 +2,11 @@ import { Context, Effect, FileSystem, Layer, Path, Schema } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { BiomeError, LintDiagnostic } from "../domain.js"
 import { normalizePath } from "../handlers.js"
-import { resolveLocalBinary, runCommandOutput } from "./ProcessRunner.js"
+import {
+  formatCommandFailureMessage,
+  resolveLocalBinary,
+  runCommandOutput,
+} from "./ProcessRunner.js"
 
 const BiomePositionSchema = Schema.Struct({
   line: Schema.Int,
@@ -213,23 +217,25 @@ export class BiomeService extends Context.Service<
           if (result.exitCode === 0) {
             return []
           }
-          const detail = trimmedStderr.length > 0 ? `\n${trimmedStderr}` : ""
           return yield* new BiomeError({
-            message: `Biome (${biomeBin}) produced no JSON output (exit code ${result.exitCode}).${detail}`,
+            message: formatCommandFailureMessage(
+              `Biome (${biomeBin}) produced no JSON output (exit code ${result.exitCode}).`,
+              trimmedStderr,
+            ),
             exitCode: result.exitCode,
             stderr: trimmedStderr,
           })
         }
 
         return yield* parseJson(trimmedStdout, resolvedTarget).pipe(
-          Effect.mapError((err) => {
-            const detail = trimmedStderr.length > 0 ? `\n${trimmedStderr}` : ""
-            return new BiomeError({
-              message: `${err.message}${detail}`,
-              exitCode: result.exitCode,
-              stderr: trimmedStderr,
-            })
-          }),
+          Effect.mapError(
+            (err) =>
+              new BiomeError({
+                message: formatCommandFailureMessage(err.message, trimmedStderr),
+                exitCode: result.exitCode,
+                stderr: trimmedStderr,
+              }),
+          ),
         )
       })
 

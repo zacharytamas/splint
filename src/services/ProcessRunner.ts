@@ -17,6 +17,20 @@ export const defaultAntiSlopConfigPath = (): string =>
 export const codeGraphWorkerScriptPath = (): string =>
   `${PACKAGE_ROOT_DIR}/tools/codegraph/hydrate-worker.mjs`
 
+export const formatCommandFailureMessage = (
+  summary: string,
+  stderr: string,
+  maxDetailChars = 1200,
+): string => {
+  const trimmed = stderr.trim()
+  if (trimmed.length === 0) {
+    return summary
+  }
+  const clipped =
+    trimmed.length > maxDetailChars ? `${trimmed.slice(0, maxDetailChars)}\n...truncated` : trimmed
+  return `${summary}\n${clipped}`
+}
+
 export const resolveLocalBinary = Effect.fn("ProcessRunner.resolveLocalBinary")(function* (
   binaryName: string,
 ) {

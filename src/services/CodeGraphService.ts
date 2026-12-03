@@ -9,14 +9,44 @@ import {
   SharedEvidence,
   SymbolContext,
 } from "../domain.js"
-import { codeGraphWorkerScriptPath, runCommandOutput } from "./ProcessRunner.js"
+import {
+  createFileLineReader,
+  createPackageImportsReader,
+  findEnclosingSymbol,
+  hydrateLocationContext,
+  isSchemaOrTypeNode,
+  RawCallSiteRowSchema,
+  type RawGraphNode,
+  RawGraphNodeSchema,
+  resolveImportedPaths,
+  stripScriptExtension,
+} from "../hydrationLogic.js"
+import {
+  codeGraphWorkerScriptPath,
+  formatCommandFailureMessage,
+  runCommandOutput,
+} from "./ProcessRunner.js"
 
 const WorkerResponseSchema = Schema.Struct({
   indexSummary: IndexSummary,
-  contexts: Schema.Array(
+  trackedFiles: Schema.Array(Schema.String),
+  diagnosticFileNodes: Schema.Array(
     Schema.Struct({
-      key: Schema.String,
-      context: SymbolContext,
+      filePath: Schema.String,
+      nodes: Schema.Array(RawGraphNodeSchema),
+    }),
+  ),
+  candidateSchemaNodes: Schema.Array(RawGraphNodeSchema),
+  callersBySymbolId: Schema.Array(
+    Schema.Struct({
+      symbolId: Schema.String,
+      rows: Schema.Array(RawCallSiteRowSchema),
+    }),
+  ),
+  calleesBySymbolId: Schema.Array(
+    Schema.Struct({
+      symbolId: Schema.String,
+      rows: Schema.Array(RawCallSiteRowSchema),
     }),
   ),
   sharedEvidence: SharedEvidence,
@@ -187,10 +217,13 @@ export class CodeGraphService extends Context.Service<
           )
 
           if (out.exitCode !== 0 || out.stdout.trim().length === 0) {
-            const stderr = out.stderr.trim() || out.stdout.trim()
-            const detail = stderr.length > 0 ? `\n${stderr}` : ""
+            const stderr = out.stderr.trim()
+            const summary =
+              out.exitCode === 0
+                ? "CodeGraph worker exited cleanly (code 0) but produced no JSON output."
+                : `CodeGraph worker failed with exit code ${out.exitCode}.`
             return yield* new CodeGraphError({
-              message: `CodeGraph worker failed with exit code ${out.exitCode}.${detail}`,
+              message: formatCommandFailureMessage(summary, stderr),
               command: `codegraph-worker ${resolvedDir}`,
               stderr,
             })
@@ -200,16 +233,84 @@ export class CodeGraphService extends Context.Service<
             Effect.mapError(
               (err) =>
                 new CodeGraphError({
-                  message: `Failed to decode CodeGraph worker response: ${err.message}`,
+                  message: formatCommandFailureMessage(
+                    `Failed to decode CodeGraph worker response: ${err.message}`,
+                    out.stderr.trim(),
+                  ),
                   command: `codegraph-worker ${resolvedDir}`,
                   stderr: out.stderr.trim(),
                 }),
             ),
           )
 
+          const readFileLines = createFileLineReader(resolvedDir)
+          const readPackageImports = createPackageImportsReader(resolvedDir)
+
+          const nodesByFile = new Map<string, ReadonlyArray<RawGraphNode>>()
+          const importNodes: Array<RawGraphNode> = []
+          for (const entry of decoded.diagnosticFileNodes) {
+            nodesByFile.set(entry.filePath, entry.nodes)
+            for (const node of entry.nodes) {
+              if (node.kind === "import") {
+                importNodes.push(node)
+              }
+            }
+          }
+
+          const callersBySym = new Map(
+            decoded.callersBySymbolId.map((entry) => [entry.symbolId, entry.rows] as const),
+          )
+          const calleesBySym = new Map(
+            decoded.calleesBySymbolId.map((entry) => [entry.symbolId, entry.rows] as const),
+          )
+
+          const knownFileStems = new Map<string, string>()
+          for (const trackedPath of decoded.trackedFiles) {
+            knownFileStems.set(stripScriptExtension(trackedPath), trackedPath)
+          }
+
+          const baseSchemaNodes = decoded.candidateSchemaNodes.filter((node) =>
+            isSchemaOrTypeNode(node, readFileLines),
+          )
+
+          const importedByFile = new Map<string, ReadonlySet<string>>()
+          for (const filePath of nodesByFile.keys()) {
+            importedByFile.set(
+              filePath,
+              resolveImportedPaths(filePath, importNodes, knownFileStems, readPackageImports),
+            )
+          }
+
           const contexts = new Map<string, SymbolContext>()
-          for (const entry of decoded.contexts) {
-            contexts.set(entry.key, entry.context)
+          for (const plan of request.locationPlans) {
+            const fileNodes = nodesByFile.get(plan.filePath) ?? []
+            const enclosing = findEnclosingSymbol(
+              fileNodes,
+              plan.line,
+              readFileLines(plan.filePath),
+            )
+            const symId = enclosing?.id ?? null
+            const context = hydrateLocationContext({
+              filePath: plan.filePath,
+              line: plan.line,
+              wantCallers: plan.wantCallers,
+              wantCallerSnippets: plan.wantCallerSnippets !== false,
+              callerLimit: plan.callerLimit,
+              wantCallees: plan.wantCallees,
+              wantCalleeSignatures: plan.wantCalleeSignatures !== false,
+              calleeLimit: plan.calleeLimit,
+              wantNearbyTypes: plan.wantNearbyTypes,
+              nearbyTypeScopes: plan.nearbyTypeScopes,
+              nearbyTypeLimit: plan.nearbyTypeLimit,
+              fileNodes,
+              callerRows: symId !== null ? (callersBySym.get(symId) ?? []) : [],
+              calleeRows: symId !== null ? (calleesBySym.get(symId) ?? []) : [],
+              callerCalleesByNodeId: calleesBySym,
+              baseSchemaNodes,
+              importedFiles: importedByFile.get(plan.filePath) ?? new Set<string>(),
+              readFileLines,
+            })
+            contexts.set(plan.key, context)
           }
 
           return {
