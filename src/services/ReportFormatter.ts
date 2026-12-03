@@ -1,5 +1,6 @@
 import { Context, Layer, Schema } from "effect"
 import { type RankedSymbolPacket, SlopReport } from "../domain.js"
+import { getRuleMetaById } from "../rulesCatalog.js"
 
 const encodeReportJson = Schema.encodeSync(Schema.fromJsonString(SlopReport, { space: 2 }))
 
@@ -194,6 +195,36 @@ const renderPacketMarkdown = (packet: RankedSymbolPacket): string => {
   return lines.join("\n")
 }
 
+const renderRuleGuideMarkdown = (packets: ReadonlyArray<RankedSymbolPacket>): string => {
+  const triggeredRuleIds = Array.from(new Set(packets.flatMap((packet) => packet.rules))).sort()
+
+  if (triggeredRuleIds.length === 0) {
+    return ""
+  }
+
+  const lines: Array<string> = []
+  lines.push("## Rule Guide (Why These Rules Failed)")
+  lines.push("")
+  lines.push(
+    "> **Core principle:** Parse untrusted data **once** at the I/O boundary into a named domain contract (interface/schema), then pass concrete types inward. Fix the root contract rather than adding `biome-ignore`, chained casts, or helper wrappers that just relocate the violation.",
+  )
+  lines.push("")
+
+  for (const ruleId of triggeredRuleIds) {
+    const meta = getRuleMetaById(ruleId)
+    if (meta === undefined) {
+      continue
+    }
+    lines.push(`### \`${meta.ruleId}\` — ${meta.title}`)
+    lines.push(`- **Intent:** ${meta.intent}`)
+    lines.push(`- **Avoid:** ${meta.avoid}`)
+    lines.push(`- **Preferred:** ${meta.preferredPattern}`)
+    lines.push("")
+  }
+
+  return lines.join("\n").trimEnd()
+}
+
 const renderAgentMarkdown = (report: SlopReport, limit?: number): string => {
   const lines: Array<string> = []
   const visible = limit !== undefined ? report.packets.slice(0, Math.max(0, limit)) : report.packets
@@ -228,6 +259,13 @@ const renderAgentMarkdown = (report: SlopReport, limit?: number): string => {
     )
   }
   lines.push("")
+
+  const ruleGuide = renderRuleGuideMarkdown(visible)
+  if (ruleGuide.length > 0) {
+    lines.push(ruleGuide)
+    lines.push("")
+  }
+
   lines.push("---")
   lines.push("")
 

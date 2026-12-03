@@ -202,6 +202,9 @@ describe("scoring and rule classification", () => {
 
       const limitedMd = formatter.formatAgentMarkdown(report, 1)
       assert.isTrue(limitedMd.includes("showing top 1 of 2"))
+      assert.isTrue(limitedMd.includes("## Rule Guide (Why These Rules Failed)"))
+      assert.isTrue(limitedMd.includes("### `anti-slop/no-unknown-returns`"))
+      assert.isFalse(limitedMd.includes("### `anti-slop/no-chained-type-assertions`"))
       assert.isTrue(limitedMd.includes("## #1 `parseOrder`"))
       assert.isFalse(limitedMd.includes("## #2 `debugLeaf`"))
 
