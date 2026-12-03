@@ -83,6 +83,9 @@ describe("end-to-end splint analysis", () => {
 
         assert.strictEqual(first.symbolName, "parseInvoicePayload")
         assert.strictEqual(first.inboundCallerCount, 3)
+        assert.strictEqual(first.crossFileCallerCount, 3)
+        assert.strictEqual(first.isExported, true)
+        assert.isTrue(first.callers.every((c) => c.snippet !== null && c.snippet !== undefined))
         assert.deepStrictEqual(
           first.callers.map((c) => c.symbolName),
           ["handleAuditLog", "handleBillingWebhook", "handleExportCsv"],
@@ -314,10 +317,28 @@ describe("end-to-end splint analysis", () => {
         ["hydrate", "fixtures/sample-app", "--limit", "1"],
         biomeOut.stdout,
       )
-      assert.strictEqual(result.exitCode, 0)
+      assert.strictEqual(result.exitCode, 1)
       assert.isTrue(result.stdout.includes("#1"))
       assert.isTrue(result.stdout.includes("parseInvoicePayload"))
       assert.isTrue(result.stdout.includes("## Shared Reference Evidence"))
+
+      const exitZeroResult = yield* runCliWithStdin(
+        ["hydrate", "fixtures/sample-app", "--limit", "1", "--exit-zero"],
+        biomeOut.stdout,
+      )
+      assert.strictEqual(exitZeroResult.exitCode, 0)
+
+      const checkFail = yield* runCliWithStdin(["check", "fixtures/sample-app", "--limit", "1"])
+      assert.strictEqual(checkFail.exitCode, 1)
+
+      const checkZero = yield* runCliWithStdin([
+        "check",
+        "fixtures/sample-app",
+        "--limit",
+        "1",
+        "--exit-zero",
+      ])
+      assert.strictEqual(checkZero.exitCode, 0)
     }).pipe(Effect.provide(LiveLayer)),
   )
 
@@ -375,6 +396,10 @@ describe("end-to-end splint analysis", () => {
             path.join(srcDir, "app.ts"),
             [
               "declare function legacyHelper(): string",
+              "export interface BagCarrier {",
+              "  readonly bag: Record<string, unknown>",
+              "  readonly other: string",
+              "}",
               "export function parseThing(raw: string): unknown {",
               "  void legacyHelper()",
               "  return JSON.parse(raw) as { id: string }",
@@ -382,7 +407,8 @@ describe("end-to-end splint analysis", () => {
             ].join("\n"),
           )
 
-          // Mode 1: extends ["splint/configs/anti-slop"] + repo overrides plugin
+          // Mode 1: core extends ["splint/configs/anti-slop"] + repo overrides plugin
+          // High-signal core rules fire; noisy strict-only rules (no-unsafe-dictionary-type) stay off.
           yield* fs.writeFileString(
             path.join(extDir, "biome.json"),
             JSON.stringify(
@@ -400,13 +426,15 @@ describe("end-to-end splint analysis", () => {
           assert.isTrue(extendsRules.includes("anti-slop/no-unknown-returns"))
           assert.isTrue(extendsRules.includes("anti-slop/no-json-parse-assertion"))
           assert.isTrue(extendsRules.includes("repo/no-legacy-helper"))
+          assert.isFalse(extendsRules.includes("anti-slop/no-unsafe-dictionary-type"))
           assert.isTrue(
             extendsReport.ruleGuide.some(
               (entry) => entry.ruleId === "anti-slop/no-unknown-returns",
             ),
           )
 
-          // Mode 2: scoped overrides using plugins: ["splint/presets/anti-slop", ...]
+          // Mode 2: scoped overrides using strict preset `splint/presets/anti-slop-strict`
+          // Also verifies member-level naming (`BagCarrier.bag`) on passive interfaces.
           yield* fs.writeFileString(
             path.join(extDir, "biome.json"),
             JSON.stringify(
@@ -415,7 +443,7 @@ describe("end-to-end splint analysis", () => {
                 overrides: [
                   {
                     includes: ["src/**"],
-                    plugins: ["splint/presets/anti-slop", "./lint/ban-legacy-helper.grit"],
+                    plugins: ["splint/presets/anti-slop-strict", "./lint/ban-legacy-helper.grit"],
                   },
                 ],
               },
@@ -426,7 +454,9 @@ describe("end-to-end splint analysis", () => {
           const pluginPresetReport = yield* analyzeRepository(extDir)
           const pluginPresetRules = pluginPresetReport.packets.flatMap((p) => p.rules)
           assert.isTrue(pluginPresetRules.includes("anti-slop/no-unknown-returns"))
+          assert.isTrue(pluginPresetRules.includes("anti-slop/no-unsafe-dictionary-type"))
           assert.isTrue(pluginPresetRules.includes("repo/no-legacy-helper"))
+          assert.isTrue(pluginPresetReport.packets.some((p) => p.symbolName === "BagCarrier.bag"))
         }),
       ).pipe(Effect.provide(LiveLayer)),
   )

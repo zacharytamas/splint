@@ -151,6 +151,11 @@ const failOnViolationsFlag = Flag.Boolean("fail-on-violations").pipe(
   Flag.withDefault(false),
 )
 
+const exitZeroFlag = Flag.Boolean("exit-zero").pipe(
+  Flag.withDescription("Exit with code 0 even when actionable diagnostics are found"),
+  Flag.withDefault(false),
+)
+
 const hookFlag = Flag.Literals("hook", ["claude"]).pipe(
   Flag.withDescription("Emit harness-specific Stop hook JSON output (e.g. --hook claude)"),
   Flag.optional,
@@ -274,7 +279,7 @@ const checkCommand = Command.make(
       Flag.withDefault("agent-md"),
     ),
     hook: hookFlag,
-    failOnViolations: failOnViolationsFlag,
+    exitZero: exitZeroFlag,
   },
   Effect.fn("splint.check")(function* ({
     dir,
@@ -292,7 +297,7 @@ const checkCommand = Command.make(
     includeTestCallers,
     format,
     hook,
-    failOnViolations,
+    exitZero,
   }) {
     const formatter = yield* ReportFormatter
     const hookMode = Option.getOrUndefined(hook)
@@ -368,7 +373,7 @@ const checkCommand = Command.make(
 
     yield* Console.log(output)
 
-    if (failOnViolations && report.totalDiagnostics > 0) {
+    if (!exitZero && report.totalDiagnostics > 0) {
       yield* Effect.sync(() => {
         process.exitCode = 1
       })
@@ -407,7 +412,7 @@ const hydrateCommand = Command.make(
       Flag.withDefault("agent-md"),
     ),
     hook: hookFlag,
-    failOnViolations: failOnViolationsFlag,
+    exitZero: exitZeroFlag,
   },
   Effect.fn("splint.hydrate")(function* ({
     dir,
@@ -420,7 +425,7 @@ const hydrateCommand = Command.make(
     includeTestCallers,
     format,
     hook,
-    failOnViolations,
+    exitZero,
   }) {
     const formatter = yield* ReportFormatter
     const rawJson = yield* readStdinText()
@@ -476,7 +481,7 @@ const hydrateCommand = Command.make(
 
     yield* Console.log(output)
 
-    if (failOnViolations && report.totalDiagnostics > 0) {
+    if (!exitZero && report.totalDiagnostics > 0) {
       yield* Effect.sync(() => {
         process.exitCode = 1
       })

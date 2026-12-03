@@ -110,11 +110,19 @@ If no `splint.config.ts` exists in a repo, `splint` defaults to `presets.typescr
 
 `splint` ships a native Biome 2.6 [`biome-manifest.json`](./biome-manifest.json) so your IDE, `biome check`, and `splint check` share the exact same rules with zero copied `.grit` files. Install `splint` as a devDependency (`pnpm add -D splint`), then enable its Biome rules in your `biome.json`:
 
-- **Full `anti-slop` preset (TypeScript boundary rules + all 14 GritQL plugins):**
+- **Core `anti-slop` preset (TypeScript boundary rules + 7 high-signal GritQL plugins — chained casts, `JSON.parse` casts, `unknown` returns, `try/catch` in `Effect.gen`, `Reflect.apply`/`get`, module mocking):**
 
   ```json
   {
     "extends": ["splint/configs/anti-slop"]
+  }
+  ```
+
+- **Strict `anti-slop-strict` preset (adds the 7 stricter syntax heuristics such as `no-unsafe-dictionary-type` and `no-runtime-typeof`):**
+
+  ```json
+  {
+    "extends": ["splint/configs/anti-slop-strict"]
   }
   ```
 
@@ -165,7 +173,7 @@ splint check . --changed --diff --hook claude --limit 5
 - **Violations remaining in touched symbols:** outputs Claude Code's `{ "decision": "block", "reason": "<hydrated Markdown repair packets>" }` JSON so the agent fixes them before ending the turn.
 - **Loop & error safety:** reads Claude Code's hook stdin payload and skips re-blocking when `stop_hook_active` is `true`; fails open with a visible `systemMessage` + `stderr` note if an internal git/Biome/CodeGraph error occurs.
 - **Local graph index:** on the first run with diagnostics, CodeGraph creates a local gitignored `.codegraph/` SQLite index in the target directory (subsequent runs reuse/sync it incrementally).
-- For other harnesses (Codex, Cursor, omp, pre-commit): use `splint check . --changed --diff --format agent-md --fail-on-violations`.
+- For other harnesses (Codex, Cursor, omp, pre-commit): use `splint check . --changed --diff --format agent-md` (exits `1` automatically when violations remain; pass `--exit-zero` to always exit `0`).
 
 ---
 
@@ -185,22 +193,23 @@ Reads `biome lint --reporter=json` from `stdin` and hydrates it with `splint.con
 
 ### Shared Flags
 
-| Flag                     | Description                                                                             | Default                    |
-| ------------------------ | --------------------------------------------------------------------------------------- | -------------------------- |
-| `--config <path>`        | Explicit path to `splint.config.ts/.mjs/.js`                                            | auto-discovered in `[dir]` |
-| `--biome-config <path>`  | Override the target repo's `biome.json` (`rank` / `check`)                              | repo's own `biome.json`    |
-| `--changed`              | Only scan git-modified and untracked files                                              | `false`                    |
-| `--diff`                 | Ratchet mode: only report enclosing symbols touched by `git diff` (implies `--changed`) | `false`                    |
-| `--base <ref>`           | Git base ref for `--changed` / `--diff`                                                 | working tree vs `HEAD`     |
-| `--files <csv>`          | Explicit comma-separated file list to lint                                              | all files                  |
-| `-l, --limit <n>`        | Cap output to top `n` ranked symbols                                                    | all                        |
-| `--rule <id>`            | Filter by handler ID or Biome category                                                  | all                        |
-| `--min-callers <n>`      | Require at least `n` production callers                                                 | `0`                        |
-| `--file <substring>`     | Only include files matching `<substring>`                                               | all                        |
-| `--exclude <patterns>`   | Comma-separated path globs/prefixes to exclude                                          | none                       |
-| `--include-test-callers` | Include test-file callers in blast-radius scoring                                       | `false`                    |
-| `--hook claude`          | Emit Claude Code `Stop` hook block JSON (`check` / `hydrate`)                           | off                        |
-| `--fail-on-violations`   | Exit with code `1` when actionable diagnostics remain                                   | `false`                    |
+| Flag                     | Description                                                                             | Default                         |
+| ------------------------ | --------------------------------------------------------------------------------------- | ------------------------------- |
+| `--config <path>`        | Explicit path to `splint.config.ts/.mjs/.js`                                            | auto-discovered in `[dir]`      |
+| `--biome-config <path>`  | Override the target repo's `biome.json` (`rank` / `check`)                              | repo's own `biome.json`         |
+| `--changed`              | Only scan git-modified and untracked files                                              | `false`                         |
+| `--diff`                 | Ratchet mode: only report enclosing symbols touched by `git diff` (implies `--changed`) | `false`                         |
+| `--base <ref>`           | Git base ref for `--changed` / `--diff`                                                 | working tree vs `HEAD`          |
+| `--files <csv>`          | Explicit comma-separated file list to lint                                              | all files                       |
+| `-l, --limit <n>`        | Cap output to top `n` ranked symbols                                                    | all                             |
+| `--rule <id>`            | Filter by handler ID or Biome category                                                  | all                             |
+| `--min-callers <n>`      | Require at least `n` production callers                                                 | `0`                             |
+| `--file <substring>`     | Only include files matching `<substring>`                                               | all                             |
+| `--exclude <patterns>`   | Comma-separated path globs/prefixes to exclude                                          | none                            |
+| `--include-test-callers` | Include test-file callers in blast-radius scoring                                       | `false`                         |
+| `--hook claude`          | Emit Claude Code `Stop` hook block JSON (`check` / `hydrate`)                           | off                             |
+| `--exit-zero`            | Exit with code `0` even when actionable diagnostics remain (`check` / `hydrate`)        | `false` (exits `1` on findings) |
+| `--fail-on-violations`   | Exit with code `1` when actionable diagnostics remain (`rank`)                          | `false`                         |
 
 ---
 
