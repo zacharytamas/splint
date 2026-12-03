@@ -1,9 +1,8 @@
 import { Schema } from "effect"
 
-export class AntiSlopDiagnostic extends Schema.Class<
-  AntiSlopDiagnostic,
-  { readonly brand: unique symbol }
->("slop-graph/domain/AntiSlopDiagnostic")({
+export class LintDiagnostic extends Schema.Class<LintDiagnostic, { readonly brand: unique symbol }>(
+  "splint/domain/LintDiagnostic",
+)({
   filePath: Schema.String,
   absolutePath: Schema.String,
   line: Schema.Int,
@@ -14,10 +13,11 @@ export class AntiSlopDiagnostic extends Schema.Class<
   category: Schema.String,
   severity: Schema.String,
   message: Schema.String,
+  sourceLine: Schema.NullOr(Schema.String),
 }) {}
 
 export class SymbolRef extends Schema.Class<SymbolRef, { readonly brand: unique symbol }>(
-  "slop-graph/domain/SymbolRef",
+  "splint/domain/SymbolRef",
 )({
   id: Schema.String,
   name: Schema.String,
@@ -30,7 +30,7 @@ export class SymbolRef extends Schema.Class<SymbolRef, { readonly brand: unique 
 }) {}
 
 export class CallerEdge extends Schema.Class<CallerEdge, { readonly brand: unique symbol }>(
-  "slop-graph/domain/CallerEdge",
+  "splint/domain/CallerEdge",
 )({
   symbolName: Schema.String,
   kind: Schema.String,
@@ -41,7 +41,7 @@ export class CallerEdge extends Schema.Class<CallerEdge, { readonly brand: uniqu
 }) {}
 
 export class CalleeEdge extends Schema.Class<CalleeEdge, { readonly brand: unique symbol }>(
-  "slop-graph/domain/CalleeEdge",
+  "splint/domain/CalleeEdge",
 )({
   symbolName: Schema.String,
   kind: Schema.String,
@@ -49,6 +49,7 @@ export class CalleeEdge extends Schema.Class<CalleeEdge, { readonly brand: uniqu
   startLine: Schema.Int,
   callLines: Schema.Array(Schema.Int),
   relationships: Schema.Array(Schema.String),
+  signature: Schema.NullOr(Schema.String),
 }) {}
 
 export const SchemaProximity = Schema.Literals(["same-file", "imported", "sibling", "repo"])
@@ -57,7 +58,7 @@ export type SchemaProximity = (typeof SchemaProximity)["Type"]
 export class SchemaCandidate extends Schema.Class<
   SchemaCandidate,
   { readonly brand: unique symbol }
->("slop-graph/domain/SchemaCandidate")({
+>("splint/domain/SchemaCandidate")({
   name: Schema.String,
   kind: Schema.String,
   filePath: Schema.String,
@@ -66,29 +67,107 @@ export class SchemaCandidate extends Schema.Class<
   proximity: SchemaProximity,
 }) {}
 
+export class ResolvedSymbolEvidence extends Schema.Class<
+  ResolvedSymbolEvidence,
+  { readonly brand: unique symbol }
+>("splint/domain/ResolvedSymbolEvidence")({
+  refKey: Schema.String,
+  filePath: Schema.String,
+  symbolName: Schema.String,
+  kind: Schema.String,
+  startLine: Schema.Int,
+  endLine: Schema.Int,
+  signature: Schema.NullOr(Schema.String),
+  docstring: Schema.NullOr(Schema.String),
+  source: Schema.NullOr(Schema.String),
+}) {}
+
+export class ExportedSymbolSummary extends Schema.Class<
+  ExportedSymbolSummary,
+  { readonly brand: unique symbol }
+>("splint/domain/ExportedSymbolSummary")({
+  name: Schema.String,
+  kind: Schema.String,
+  startLine: Schema.Int,
+  signature: Schema.NullOr(Schema.String),
+}) {}
+
+export class ResolvedModuleExportsEvidence extends Schema.Class<
+  ResolvedModuleExportsEvidence,
+  { readonly brand: unique symbol }
+>("splint/domain/ResolvedModuleExportsEvidence")({
+  refKey: Schema.String,
+  filePath: Schema.String,
+  exports: Schema.Array(ExportedSymbolSummary),
+}) {}
+
+export class ExampleImporterMatch extends Schema.Class<
+  ExampleImporterMatch,
+  { readonly brand: unique symbol }
+>("splint/domain/ExampleImporterMatch")({
+  filePath: Schema.String,
+  importLine: Schema.Int,
+  importStatement: Schema.String,
+  snippet: Schema.NullOr(Schema.String),
+}) {}
+
+export class ResolvedExampleImportersEvidence extends Schema.Class<
+  ResolvedExampleImportersEvidence,
+  { readonly brand: unique symbol }
+>("splint/domain/ResolvedExampleImportersEvidence")({
+  refKey: Schema.String,
+  specifier: Schema.String,
+  examples: Schema.Array(ExampleImporterMatch),
+}) {}
+
+export class SharedEvidence extends Schema.Class<SharedEvidence, { readonly brand: unique symbol }>(
+  "splint/domain/SharedEvidence",
+)({
+  symbols: Schema.Array(ResolvedSymbolEvidence),
+  moduleExports: Schema.Array(ResolvedModuleExportsEvidence),
+  exampleImporters: Schema.Array(ResolvedExampleImportersEvidence),
+}) {}
+
 export class SymbolContext extends Schema.Class<SymbolContext, { readonly brand: unique symbol }>(
-  "slop-graph/domain/SymbolContext",
+  "splint/domain/SymbolContext",
 )({
   enclosingSymbol: Schema.NullOr(SymbolRef),
   callers: Schema.Array(CallerEdge),
+  totalProdCallers: Schema.optional(Schema.Int),
+  totalTestCallers: Schema.optional(Schema.Int),
   callees: Schema.Array(CalleeEdge),
-  nearbySchemas: Schema.Array(SchemaCandidate),
+  nearbyTypes: Schema.Array(SchemaCandidate),
+}) {}
+
+export class RuleGuideEntry extends Schema.Class<RuleGuideEntry, { readonly brand: unique symbol }>(
+  "splint/domain/RuleGuideEntry",
+)({
+  ruleId: Schema.String,
+  title: Schema.String,
+  intent: Schema.String,
+  avoid: Schema.NullOr(Schema.String),
+  preferred: Schema.NullOr(Schema.String),
+  weight: Schema.Finite,
 }) {}
 
 export class HydratedDiagnostic extends Schema.Class<
   HydratedDiagnostic,
   { readonly brand: unique symbol }
->("slop-graph/domain/HydratedDiagnostic")({
-  diagnostic: AntiSlopDiagnostic,
+>("splint/domain/HydratedDiagnostic")({
+  diagnostic: LintDiagnostic,
+  handlerId: Schema.String,
+  ruleWeight: Schema.Finite,
   context: SymbolContext,
+  referenceKeys: Schema.Array(Schema.String),
   sourceSnippet: Schema.NullOr(Schema.String),
-  remediationHint: Schema.String,
+  remediationHint: Schema.NullOr(Schema.String),
+  checklist: Schema.Array(Schema.String),
 }) {}
 
 export class RankedSymbolPacket extends Schema.Class<
   RankedSymbolPacket,
   { readonly brand: unique symbol }
->("slop-graph/domain/RankedSymbolPacket")({
+>("splint/domain/RankedSymbolPacket")({
   rank: Schema.Int,
   filePath: Schema.String,
   symbolName: Schema.String,
@@ -105,13 +184,15 @@ export class RankedSymbolPacket extends Schema.Class<
   callers: Schema.Array(CallerEdge),
   testCallers: Schema.Array(CallerEdge),
   callees: Schema.Array(CalleeEdge),
-  nearbySchemas: Schema.Array(SchemaCandidate),
+  nearbyTypes: Schema.Array(SchemaCandidate),
+  referenceKeys: Schema.Array(Schema.String),
   sourceSnippet: Schema.NullOr(Schema.String),
+  checklist: Schema.Array(Schema.String),
   diagnostics: Schema.Array(HydratedDiagnostic),
 }) {}
 
 export class IndexSummary extends Schema.Class<IndexSummary, { readonly brand: unique symbol }>(
-  "slop-graph/domain/IndexSummary",
+  "splint/domain/IndexSummary",
 )({
   action: Schema.Literals([
     "already-fresh",
@@ -126,23 +207,27 @@ export class IndexSummary extends Schema.Class<IndexSummary, { readonly brand: u
   edgeCount: Schema.Int,
 }) {}
 
-export class SlopReport extends Schema.Class<SlopReport, { readonly brand: unique symbol }>(
-  "slop-graph/domain/SlopReport",
+export class SplintReport extends Schema.Class<SplintReport, { readonly brand: unique symbol }>(
+  "splint/domain/SplintReport",
 )({
   targetDir: Schema.String,
+  configSource: Schema.NullOr(Schema.String),
   indexSummary: IndexSummary,
   totalDiagnostics: Schema.Int,
   excludedDiagnostics: Schema.Int,
-  exemptedDiagnostics: Schema.Int,
+  diffFilteredDiagnostics: Schema.Int,
+  skippedDiagnostics: Schema.Int,
   totalSymbols: Schema.Int,
   totalBlastRadius: Schema.Int,
+  ruleGuide: Schema.Array(RuleGuideEntry),
+  sharedEvidence: SharedEvidence,
   packets: Schema.Array(RankedSymbolPacket),
 }) {}
 
 export class DiagnosticLocation extends Schema.Class<
   DiagnosticLocation,
   { readonly brand: unique symbol }
->("slop-graph/domain/DiagnosticLocation")({
+>("splint/domain/DiagnosticLocation")({
   filePath: Schema.String,
   line: Schema.Int,
 }) {}
@@ -173,6 +258,14 @@ export class ConfigError extends Schema.TaggedError<
   configPath: Schema.String,
 }) {}
 
+export class GitDiffError extends Schema.TaggedError<
+  GitDiffError,
+  { readonly brand: unique symbol }
+>()("GitDiffError", {
+  message: Schema.String,
+  stderr: Schema.String,
+}) {}
+
 export class ProcessExecutionError extends Schema.TaggedError<
   ProcessExecutionError,
   { readonly brand: unique symbol }
@@ -183,3 +276,8 @@ export class ProcessExecutionError extends Schema.TaggedError<
 }) {}
 
 export const locationKey = (filePath: string, line: number): string => `${filePath}:${line}`
+export const symbolRefKey = (filePath: string, symbolName: string): string =>
+  `symbol:${filePath.replaceAll("\\", "/")}::${symbolName}`
+export const moduleExportsRefKey = (filePath: string): string =>
+  `exports:${filePath.replaceAll("\\", "/")}`
+export const exampleImportersRefKey = (specifier: string): string => `importers:${specifier}`
