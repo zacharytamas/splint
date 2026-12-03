@@ -177,16 +177,20 @@ export class GitDiffService extends Context.Service<
         )
 
         if (diffOut.exitCode !== 0) {
+          const stderr = diffOut.stderr.trim()
+          const detail = stderr.length > 0 ? ` ${stderr}` : ""
           return yield* new GitDiffError({
-            message: `git diff failed with exit code ${diffOut.exitCode}${baseRef !== undefined ? ` for base "${baseRef}"` : ""}.`,
-            stderr: diffOut.stderr.trim(),
+            message: `git diff failed with exit code ${diffOut.exitCode}${baseRef !== undefined ? ` for base "${baseRef}"` : ""}.${detail}`,
+            stderr,
           })
         }
 
         if (untrackedOut.exitCode !== 0) {
+          const stderr = untrackedOut.stderr.trim()
+          const detail = stderr.length > 0 ? ` ${stderr}` : ""
           return yield* new GitDiffError({
-            message: `git ls-files failed with exit code ${untrackedOut.exitCode}.`,
-            stderr: untrackedOut.stderr.trim(),
+            message: `git ls-files failed with exit code ${untrackedOut.exitCode}.${detail}`,
+            stderr,
           })
         }
 

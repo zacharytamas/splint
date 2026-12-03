@@ -208,26 +208,28 @@ export class BiomeService extends Context.Service<
         )
 
         const trimmedStdout = result.stdout.trim()
+        const trimmedStderr = result.stderr.trim()
         if (trimmedStdout.length === 0) {
           if (result.exitCode === 0) {
             return []
           }
+          const detail = trimmedStderr.length > 0 ? `\n${trimmedStderr}` : ""
           return yield* new BiomeError({
-            message: `Biome produced no JSON output (exit code ${result.exitCode}).`,
+            message: `Biome (${biomeBin}) produced no JSON output (exit code ${result.exitCode}).${detail}`,
             exitCode: result.exitCode,
-            stderr: result.stderr.trim(),
+            stderr: trimmedStderr,
           })
         }
 
         return yield* parseJson(trimmedStdout, resolvedTarget).pipe(
-          Effect.mapError(
-            (err) =>
-              new BiomeError({
-                message: err.message,
-                exitCode: result.exitCode,
-                stderr: result.stderr.trim(),
-              }),
-          ),
+          Effect.mapError((err) => {
+            const detail = trimmedStderr.length > 0 ? `\n${trimmedStderr}` : ""
+            return new BiomeError({
+              message: `${err.message}${detail}`,
+              exitCode: result.exitCode,
+              stderr: trimmedStderr,
+            })
+          }),
         )
       })
 

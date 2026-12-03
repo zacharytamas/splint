@@ -186,10 +186,12 @@ export class CodeGraphService extends Context.Service<
           )
 
           if (out.exitCode !== 0 || out.stdout.trim().length === 0) {
+            const stderr = out.stderr.trim() || out.stdout.trim()
+            const detail = stderr.length > 0 ? `\n${stderr}` : ""
             return yield* new CodeGraphError({
-              message: `CodeGraph worker failed with exit code ${out.exitCode}`,
+              message: `CodeGraph worker failed with exit code ${out.exitCode}.${detail}`,
               command: `codegraph-worker ${resolvedDir}`,
-              stderr: out.stderr.trim() || out.stdout.trim(),
+              stderr,
             })
           }
 
