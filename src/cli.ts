@@ -1,21 +1,93 @@
 #!/usr/bin/env node
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
-import { Console, Effect, Layer, Option } from "effect"
+import { Console, Effect, Layer, Option, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
-import { parseExcludePatterns } from "./config.js"
-import { analyzeRepository } from "./pipeline.js"
-import { filterSlopReport } from "./scoring.js"
+import { parseExcludePatterns } from "./configLoader.js"
+import { analyzeRepository, hydrateFromBiomeJson } from "./pipeline.js"
+import { filterSplintReport } from "./scoring.js"
 import { BiomeService } from "./services/BiomeService.js"
 import { CodeGraphService } from "./services/CodeGraphService.js"
+import { GitDiffService } from "./services/GitDiffService.js"
 import { ReportFormatter } from "./services/ReportFormatter.js"
 
+class StdinReadError extends Schema.TaggedError<
+  StdinReadError,
+  { readonly brand: unique symbol }
+>()("StdinReadError", {
+  message: Schema.String,
+}) {}
+
+const ClaudeHookStdinSchema = Schema.Struct({
+  stop_hook_active: Schema.optional(Schema.Boolean),
+})
+
+const decodeClaudeHookStdin = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(ClaudeHookStdinSchema),
+)
+
+const readStdinText = (): Effect.Effect<string, StdinReadError> => {
+  if (process.stdin.isTTY) {
+    return Effect.succeed("")
+  }
+  return Effect.callback<string, StdinReadError>((resume) => {
+    const chunks: Array<Buffer> = []
+    const cleanup = () => {
+      process.stdin.off("data", onData)
+      process.stdin.off("end", onEnd)
+      process.stdin.off("error", onError)
+      process.stdin.pause()
+    }
+    const onData = (chunk: Buffer | string) => {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+    }
+    const onEnd = () => {
+      cleanup()
+      resume(Effect.succeed(Buffer.concat(chunks).toString("utf8")))
+    }
+    const onError = (cause: Error) => {
+      cleanup()
+      resume(
+        Effect.fail(
+          new StdinReadError({
+            message: `Failed reading stdin: ${cause.message}`,
+          }),
+        ),
+      )
+    }
+    process.stdin.on("data", onData)
+    process.stdin.on("end", onEnd)
+    process.stdin.on("error", onError)
+    process.stdin.resume()
+    return Effect.sync(cleanup)
+  })
+}
+
+const isClaudeStopHookAlreadyActive = (): Effect.Effect<boolean> =>
+  Effect.gen(function* () {
+    const rawOpt = yield* readStdinText().pipe(
+      Effect.timeoutOption("500 millis"),
+      Effect.orElseSucceed(() => Option.none<string>()),
+    )
+    const trimmed = Option.getOrElse(rawOpt, () => "").trim()
+    if (trimmed.length === 0) {
+      return false
+    }
+    const decoded = yield* decodeClaudeHookStdin(trimmed).pipe(Effect.orElseSucceed(() => null))
+    return decoded?.stop_hook_active === true
+  })
+
 const dirArg = Argument.String("dir").pipe(
-  Argument.withDescription("Target TypeScript directory to scan"),
+  Argument.withDescription("Target repository or directory"),
   Argument.withDefault("."),
 )
 
-const configFlag = Flag.String("config").pipe(
-  Flag.withDescription("Optional path to a custom Biome configuration file"),
+const splintConfigFlag = Flag.String("config").pipe(
+  Flag.withDescription("Optional path to a splint.config.ts/.mjs/.js file"),
+  Flag.optional,
+)
+
+const biomeConfigFlag = Flag.String("biome-config").pipe(
+  Flag.withDescription("Optional path to override the target repo's biome.json"),
   Flag.optional,
 )
 
@@ -26,25 +98,47 @@ const limitFlag = Flag.Int("limit").pipe(
 )
 
 const ruleFlag = Flag.String("rule").pipe(
-  Flag.withDescription("Filter diagnostics to a rule ID or short name (e.g. no-unknown-returns)"),
+  Flag.withDescription("Filter diagnostics by handler ID or Biome category"),
   Flag.optional,
 )
 
 const minCallersFlag = Flag.Int("min-callers").pipe(
-  Flag.withDescription("Only include symbols with at least N inbound callers"),
+  Flag.withDescription("Only include symbols with at least N production callers"),
   Flag.optional,
 )
 
 const fileFlag = Flag.String("file").pipe(
-  Flag.withDescription("Only include files whose path contains this substring (e.g. src/routes/)"),
+  Flag.withDescription("Only include files whose path contains this substring"),
   Flag.optional,
 )
 
 const excludeFlag = Flag.String("exclude").pipe(
+  Flag.withDescription("Comma-separated or repeatable path patterns/globs to exclude"),
+  Flag.withDefault(""),
+)
+
+const filesFlag = Flag.String("files").pipe(
   Flag.withDescription(
-    "Exclude files matching path substring or glob pattern (comma-separated or repeatable)",
+    "Comma-separated list of specific files to lint instead of the whole directory",
   ),
-  Flag.atLeast(0),
+  Flag.optional,
+)
+
+const changedFlag = Flag.Boolean("changed").pipe(
+  Flag.withDescription("Only scan git-modified and untracked files"),
+  Flag.withDefault(false),
+)
+
+const diffFlag = Flag.Boolean("diff").pipe(
+  Flag.withDescription(
+    "Ratchet mode: only report diagnostics in enclosing symbols touched by git diff (implies --changed)",
+  ),
+  Flag.withDefault(false),
+)
+
+const baseFlag = Flag.String("base").pipe(
+  Flag.withDescription("Git base ref for --changed / --diff (defaults to working tree vs HEAD)"),
+  Flag.optional,
 )
 
 const includeTestCallersFlag = Flag.Boolean("include-test-callers").pipe(
@@ -53,15 +147,18 @@ const includeTestCallersFlag = Flag.Boolean("include-test-callers").pipe(
 )
 
 const failOnViolationsFlag = Flag.Boolean("fail-on-violations").pipe(
-  Flag.withDescription(
-    "Exit with code 1 when anti-slop violations are found (useful for hooks/CI)",
-  ),
+  Flag.withDescription("Exit with code 1 when actionable diagnostics are found"),
   Flag.withDefault(false),
 )
 
-const rootCommand = Command.make("slop-graph").pipe(
+const hookFlag = Flag.Literals("hook", ["claude"]).pipe(
+  Flag.withDescription("Emit harness-specific Stop hook JSON output (e.g. --hook claude)"),
+  Flag.optional,
+)
+
+const rootCommand = Command.make("splint").pipe(
   Command.withDescription(
-    "Graph-Guided Anti-Slop Auto-Healer combining biome-anti-slop diagnostics with codegraph blast-radius context",
+    "Rule-aware Biome diagnostic hydration CLI backed by CodeGraph for coding agents",
   ),
 )
 
@@ -69,12 +166,17 @@ const rankCommand = Command.make(
   "rank",
   {
     dir: dirArg,
-    config: configFlag,
+    config: splintConfigFlag,
+    biomeConfig: biomeConfigFlag,
     limit: limitFlag,
     rule: ruleFlag,
     minCallers: minCallersFlag,
     file: fileFlag,
     exclude: excludeFlag,
+    files: filesFlag,
+    changed: changedFlag,
+    diff: diffFlag,
+    base: baseFlag,
     includeTestCallers: includeTestCallersFlag,
     json: Flag.Boolean("json").pipe(
       Flag.withDescription("Emit machine-readable JSON instead of the terminal table"),
@@ -82,25 +184,39 @@ const rankCommand = Command.make(
     ),
     failOnViolations: failOnViolationsFlag,
   },
-  Effect.fn("slop-graph.rank")(function* ({
+  Effect.fn("splint.rank")(function* ({
     dir,
     config,
+    biomeConfig,
     limit,
     rule,
     minCallers,
     file,
     exclude,
+    files,
+    changed,
+    diff,
+    base,
     includeTestCallers,
     json,
     failOnViolations,
   }) {
     const formatter = yield* ReportFormatter
+    const excludePatterns = parseExcludePatterns(exclude.length > 0 ? [exclude] : [])
+    const explicitFiles = Option.map(files, (raw) => parseExcludePatterns([raw]))
+
     const rawReport = yield* analyzeRepository(dir, {
-      configPath: Option.getOrUndefined(config),
+      splintConfigPath: Option.getOrUndefined(config),
+      biomeConfigPath: Option.getOrUndefined(biomeConfig),
+      files: Option.getOrUndefined(explicitFiles),
+      changed,
+      diff,
+      baseRef: Option.getOrUndefined(base),
+      exclude: excludePatterns,
       includeTestCallers,
-      exclude: parseExcludePatterns(exclude),
     })
-    const report = filterSlopReport(rawReport, {
+
+    const report = filterSplintReport(rawReport, {
       rule: Option.getOrUndefined(rule),
       minCallers: Option.getOrUndefined(minCallers),
       file: Option.getOrUndefined(file),
@@ -122,16 +238,16 @@ const rankCommand = Command.make(
   }),
 ).pipe(
   Command.withDescription(
-    "Rank files and symbols by weighted blast-radius score (severity-weighted, diminishing repeats × caller reach × symbol kind)",
+    "Rank symbols by weighted blast radius using the target repo's Biome config and splint.config.ts",
   ),
   Command.withExamples([
     {
-      command: "slop-graph rank fixtures/sample-app",
-      description: "Show the blast-radius slop leaderboard for a project",
+      command: "splint rank fixtures/sample-app",
+      description: "Show the blast-radius leaderboard for a project",
     },
     {
-      command: "slop-graph rank ./src --limit 10 --min-callers 1",
-      description: "Show the top 10 load-bearing slop hotspots with at least 1 caller",
+      command: "splint rank . --changed --diff --limit 10",
+      description: "Rank only diagnostics in symbols touched by your current git diff",
     },
   ]),
 )
@@ -140,39 +256,104 @@ const checkCommand = Command.make(
   "check",
   {
     dir: dirArg,
-    config: configFlag,
+    config: splintConfigFlag,
+    biomeConfig: biomeConfigFlag,
     limit: limitFlag,
     rule: ruleFlag,
     minCallers: minCallersFlag,
     file: fileFlag,
     exclude: excludeFlag,
+    files: filesFlag,
+    changed: changedFlag,
+    diff: diffFlag,
+    base: baseFlag,
     includeTestCallers: includeTestCallersFlag,
     format: Flag.Literals("format", ["agent-md", "json"]).pipe(
       Flag.withAlias("f"),
-      Flag.withDescription("Output format for graph-hydrated repair packets"),
+      Flag.withDescription("Output format for hydrated repair packets"),
       Flag.withDefault("agent-md"),
     ),
+    hook: hookFlag,
     failOnViolations: failOnViolationsFlag,
   },
-  Effect.fn("slop-graph.check")(function* ({
+  Effect.fn("splint.check")(function* ({
     dir,
     config,
+    biomeConfig,
     limit,
     rule,
     minCallers,
     file,
     exclude,
+    files,
+    changed,
+    diff,
+    base,
     includeTestCallers,
     format,
+    hook,
     failOnViolations,
   }) {
     const formatter = yield* ReportFormatter
-    const rawReport = yield* analyzeRepository(dir, {
-      configPath: Option.getOrUndefined(config),
+    const hookMode = Option.getOrUndefined(hook)
+
+    if (hookMode === "claude") {
+      const alreadyActive = yield* isClaudeStopHookAlreadyActive()
+      if (alreadyActive) {
+        yield* Console.log(
+          formatter.formatClaudeHookNotice(
+            "Splint Stop hook already ran once on this turn; allowing completion to avoid a hook loop.",
+          ),
+        )
+        return
+      }
+    }
+
+    const excludePatterns = parseExcludePatterns(exclude.length > 0 ? [exclude] : [])
+    const explicitFiles = Option.map(files, (raw) => parseExcludePatterns([raw]))
+
+    const runAnalysis = analyzeRepository(dir, {
+      splintConfigPath: Option.getOrUndefined(config),
+      biomeConfigPath: Option.getOrUndefined(biomeConfig),
+      files: Option.getOrUndefined(explicitFiles),
+      changed,
+      diff,
+      baseRef: Option.getOrUndefined(base),
+      exclude: excludePatterns,
       includeTestCallers,
-      exclude: parseExcludePatterns(exclude),
     })
-    const report = filterSlopReport(rawReport, {
+
+    if (hookMode === "claude") {
+      const maybeReport = yield* runAnalysis.pipe(
+        Effect.catch((err) =>
+          Effect.gen(function* () {
+            const summary = `Splint Stop hook skipped due to ${err._tag}: ${err.message}`
+            yield* Console.error(summary)
+            yield* Console.log(formatter.formatClaudeHookNotice(summary))
+            return null
+          }),
+        ),
+      )
+      if (maybeReport === null) {
+        return
+      }
+      const report = filterSplintReport(maybeReport, {
+        rule: Option.getOrUndefined(rule),
+        minCallers: Option.getOrUndefined(minCallers),
+        file: Option.getOrUndefined(file),
+        includeTestCallers,
+      })
+      const hookJson = formatter.formatClaudeHook(report, Option.getOrUndefined(limit), {
+        scopedToChanges: changed || diff,
+      })
+      if (hookJson.length > 0) {
+        yield* Console.log(hookJson)
+      }
+      return
+    }
+
+    const rawReport = yield* runAnalysis
+    const report = filterSplintReport(rawReport, {
       rule: Option.getOrUndefined(rule),
       minCallers: Option.getOrUndefined(minCallers),
       file: Option.getOrUndefined(file),
@@ -195,16 +376,120 @@ const checkCommand = Command.make(
   }),
 ).pipe(
   Command.withDescription(
-    "Emit graph-hydrated anti-slop repair packets for coding agents or post-edit hooks",
+    "Emit rule-hydrated repair packets for coding agents or end-of-turn Stop hooks",
   ),
   Command.withExamples([
     {
-      command: "slop-graph check fixtures/sample-app --format agent-md --limit 10",
-      description: "Generate Markdown repair packets for the top 10 blast-radius hotspots",
+      command: "splint check . --changed --diff --hook claude",
+      description: "Run as a Claude Code Stop hook blocking only on violations in touched symbols",
     },
     {
-      command: "slop-graph check ./src --rule no-unknown-returns --min-callers 1 --limit 5",
-      description: "Focus on the top 5 load-bearing unknown-return violations",
+      command: "splint check fixtures/sample-app --format agent-md --limit 5",
+      description: "Generate Markdown repair packets for the top 5 hotspots",
+    },
+  ]),
+)
+
+const hydrateCommand = Command.make(
+  "hydrate",
+  {
+    dir: dirArg,
+    config: splintConfigFlag,
+    limit: limitFlag,
+    rule: ruleFlag,
+    minCallers: minCallersFlag,
+    file: fileFlag,
+    exclude: excludeFlag,
+    includeTestCallers: includeTestCallersFlag,
+    format: Flag.Literals("format", ["agent-md", "json"]).pipe(
+      Flag.withAlias("f"),
+      Flag.withDescription("Output format for hydrated repair packets"),
+      Flag.withDefault("agent-md"),
+    ),
+    hook: hookFlag,
+    failOnViolations: failOnViolationsFlag,
+  },
+  Effect.fn("splint.hydrate")(function* ({
+    dir,
+    config,
+    limit,
+    rule,
+    minCallers,
+    file,
+    exclude,
+    includeTestCallers,
+    format,
+    hook,
+    failOnViolations,
+  }) {
+    const formatter = yield* ReportFormatter
+    const rawJson = yield* readStdinText()
+    const excludePatterns = parseExcludePatterns(exclude.length > 0 ? [exclude] : [])
+    const hookMode = Option.getOrUndefined(hook)
+
+    const runHydrate = hydrateFromBiomeJson(dir, rawJson, {
+      splintConfigPath: Option.getOrUndefined(config),
+      exclude: excludePatterns,
+      includeTestCallers,
+    })
+
+    if (hookMode === "claude") {
+      const maybeReport = yield* runHydrate.pipe(
+        Effect.catch((err) =>
+          Effect.gen(function* () {
+            const summary = `Splint hydrate hook skipped due to ${err._tag}: ${err.message}`
+            yield* Console.error(summary)
+            yield* Console.log(formatter.formatClaudeHookNotice(summary))
+            return null
+          }),
+        ),
+      )
+      if (maybeReport === null) {
+        return
+      }
+      const report = filterSplintReport(maybeReport, {
+        rule: Option.getOrUndefined(rule),
+        minCallers: Option.getOrUndefined(minCallers),
+        file: Option.getOrUndefined(file),
+        includeTestCallers,
+      })
+      const hookJson = formatter.formatClaudeHook(report, Option.getOrUndefined(limit))
+      if (hookJson.length > 0) {
+        yield* Console.log(hookJson)
+      }
+      return
+    }
+
+    const rawReport = yield* runHydrate
+    const report = filterSplintReport(rawReport, {
+      rule: Option.getOrUndefined(rule),
+      minCallers: Option.getOrUndefined(minCallers),
+      file: Option.getOrUndefined(file),
+      includeTestCallers,
+    })
+
+    const maxSymbols = Option.getOrUndefined(limit)
+    const output =
+      format === "json"
+        ? formatter.formatJson(report, maxSymbols)
+        : formatter.formatAgentMarkdown(report, maxSymbols)
+
+    yield* Console.log(output)
+
+    if (failOnViolations && report.totalDiagnostics > 0) {
+      yield* Effect.sync(() => {
+        process.exitCode = 1
+      })
+    }
+  }),
+).pipe(
+  Command.withDescription(
+    "Read `biome lint --reporter=json` from stdin and hydrate diagnostics into repair packets",
+  ),
+  Command.withExamples([
+    {
+      command: "biome lint --reporter=json --max-diagnostics=none . | splint hydrate .",
+      description: "Pipe Biome JSON diagnostics directly into Splint hydration",
     },
   ]),
 )
@@ -212,13 +497,14 @@ const checkCommand = Command.make(
 const AppLayer = Layer.mergeAll(
   BiomeService.layer,
   CodeGraphService.layer,
+  GitDiffService.layer,
   ReportFormatter.layer,
 ).pipe(Layer.provideMerge(NodeServices.layer))
 
 const cli = rootCommand.pipe(
-  Command.withSubcommands([rankCommand, checkCommand]),
+  Command.withSubcommands([rankCommand, checkCommand, hydrateCommand]),
   Command.run({
-    version: "0.1.0",
+    version: "0.2.0",
   }),
   Effect.provide(AppLayer),
 )
