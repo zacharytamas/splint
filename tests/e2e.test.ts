@@ -1,6 +1,6 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Layer, Schema } from "effect"
+import { Effect, FileSystem, Layer, Path, Schema } from "effect"
 import { SlopReport } from "../src/domain.js"
 import { analyzeRepository } from "../src/pipeline.js"
 import { BiomeService } from "../src/services/BiomeService.js"
@@ -78,5 +78,55 @@ describe("end-to-end analysis on fixtures/sample-app", () => {
       assert.strictEqual(parsed.totalDiagnostics, report.totalDiagnostics)
       assert.strictEqual(parsed.packets[0]?.symbolName, "parseInvoicePayload")
     }).pipe(Effect.provide(LiveLayer)),
+  )
+
+  it.live("scans external repos outside slop-graph even when they have their own biome.json", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const extDir = yield* fs.makeTempDirectoryScoped({ prefix: "slop-graph-ext-e2e-" })
+        const srcDir = path.join(extDir, "src")
+        yield* fs.makeDirectory(srcDir, { recursive: true })
+
+        yield* fs.writeFileString(path.join(extDir, ".gitignore"), "dist/\n.codegraph/\n")
+        yield* fs.writeFileString(
+          path.join(extDir, "biome.json"),
+          JSON.stringify({ linter: { enabled: true } }),
+        )
+        yield* fs.writeFileString(
+          path.join(srcDir, "types.ts"),
+          "export interface Order {\n  readonly id: string\n}\n",
+        )
+        yield* fs.writeFileString(
+          path.join(srcDir, "parser.ts"),
+          [
+            'import type { Order } from "./types.js"',
+            "export function parseOrder(raw: string): unknown {",
+            "  const parsed = JSON.parse(raw) as Order",
+            "  return parsed",
+            "}",
+          ].join("\n"),
+        )
+        yield* fs.writeFileString(
+          path.join(srcDir, "handler.ts"),
+          [
+            'import { parseOrder } from "./parser.js"',
+            "export function handleOrder(raw: string): string {",
+            "  return String(parseOrder(raw))",
+            "}",
+          ].join("\n"),
+        )
+
+        const report = yield* analyzeRepository(extDir)
+
+        assert.isTrue(report.totalDiagnostics >= 3)
+        assert.strictEqual(report.totalSymbols, 1)
+        assert.strictEqual(report.packets[0]?.symbolName, "parseOrder")
+        assert.strictEqual(report.packets[0]?.inboundCallerCount, 1)
+        assert.strictEqual(report.packets[0]?.callers[0]?.symbolName, "handleOrder")
+        assert.isTrue(report.packets[0]?.nearbySchemas.some((s) => s.name === "Order") ?? false)
+      }),
+    ).pipe(Effect.provide(LiveLayer)),
   )
 })

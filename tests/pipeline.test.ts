@@ -161,4 +161,19 @@ describe("analyzeRepository pipeline with MockCodeGraphLayer", () => {
         assert.strictEqual(report.packets[1]?.blastRadiusScore, 1)
       }),
   )
+
+  it.effect("short-circuits CodeGraph indexing when Biome reports zero violations", () =>
+    Effect.gen(function* () {
+      const TestLayer = Layer.mergeAll(
+        BiomeService.layerMock([]),
+        MockCodeGraphLayer({ contextsByLocation: new Map() }),
+      ).pipe(Layer.provideMerge(NodeServices.layer))
+
+      const report = yield* analyzeRepository("/virtual-clean").pipe(Effect.provide(TestLayer))
+
+      assert.strictEqual(report.indexSummary.action, "skipped")
+      assert.strictEqual(report.totalDiagnostics, 0)
+      assert.strictEqual(report.totalSymbols, 0)
+    }),
+  )
 })

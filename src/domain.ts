@@ -110,7 +110,14 @@ export class RankedSymbolPacket extends Schema.Class<
 export class IndexSummary extends Schema.Class<IndexSummary, { readonly brand: unique symbol }>(
   "slop-graph/domain/IndexSummary",
 )({
-  action: Schema.Literals(["already-fresh", "initialized", "synced", "reindexed", "mock"]),
+  action: Schema.Literals([
+    "already-fresh",
+    "initialized",
+    "synced",
+    "reindexed",
+    "skipped",
+    "mock",
+  ]),
   fileCount: Schema.Int,
   nodeCount: Schema.Int,
   edgeCount: Schema.Int,

@@ -4,6 +4,7 @@ import {
   type CodeGraphError,
   DiagnosticLocation,
   HydratedDiagnostic,
+  IndexSummary,
   locationKey,
   type SlopReport,
   SymbolContext,
@@ -39,10 +40,20 @@ export const analyzeRepository = Effect.fn("slop-graph.analyzeRepository")(funct
 
   const resolvedTarget = path.resolve(targetDir)
 
-  const [diagnostics, indexSummary] = yield* Effect.all(
-    [biome.check(resolvedTarget, options), codeGraph.ensureIndexed(resolvedTarget)],
-    { concurrency: 2 },
-  )
+  const diagnostics = yield* biome.check(resolvedTarget, options)
+
+  if (diagnostics.length === 0) {
+    return buildSlopReport({
+      targetDir,
+      indexSummary: new IndexSummary({
+        action: "skipped",
+        fileCount: 0,
+        nodeCount: 0,
+        edgeCount: 0,
+      }),
+      hydratedDiagnostics: [],
+    })
+  }
 
   const locations = diagnostics.map(
     (diag) =>
@@ -52,18 +63,24 @@ export const analyzeRepository = Effect.fn("slop-graph.analyzeRepository")(funct
       }),
   )
 
-  const contextsByLoc = yield* codeGraph.hydrateLocations(resolvedTarget, locations)
-
   const uniqueAbsolutePaths = Array.from(new Set(diagnostics.map((d) => d.absolutePath)))
-  const fileEntries = yield* Effect.forEach(
-    uniqueAbsolutePaths,
-    (absPath) =>
-      fs.readFileString(absPath).pipe(
-        Effect.map((content) => [absPath, content] as const),
-        Effect.orElseSucceed(() => [absPath, null] as const),
+
+  const [{ indexSummary, contexts: contextsByLoc }, fileEntries] = yield* Effect.all(
+    [
+      codeGraph.ensureIndexedAndHydrate(resolvedTarget, locations),
+      Effect.forEach(
+        uniqueAbsolutePaths,
+        (absPath) =>
+          fs.readFileString(absPath).pipe(
+            Effect.map((content) => [absPath, content] as const),
+            Effect.orElseSucceed(() => [absPath, null] as const),
+          ),
+        { concurrency: 8 },
       ),
-    { concurrency: 8 },
+    ],
+    { concurrency: 2 },
   )
+
   const fileContents = new Map<string, string | null>(fileEntries)
 
   const symbolLinesByGroup = new Map<
