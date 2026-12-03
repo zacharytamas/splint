@@ -1,0 +1,81 @@
+import { fileURLToPath } from "node:url"
+import { Effect, FileSystem, Path, Stream } from "effect"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { ProcessExecutionError } from "../domain.js"
+
+export interface CommandOutput {
+  readonly stdout: string
+  readonly stderr: string
+  readonly exitCode: number
+}
+
+const PACKAGE_ROOT_DIR = fileURLToPath(new URL("../..", import.meta.url))
+
+export const defaultAntiSlopConfigPath = (): string =>
+  `${PACKAGE_ROOT_DIR}/tools/biome/anti-slop/biome.json`
+
+export const resolveLocalBinary = Effect.fn("ProcessRunner.resolveLocalBinary")(function* (
+  binaryName: string,
+) {
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+
+  const candidate = path.join(PACKAGE_ROOT_DIR, "node_modules", ".bin", binaryName)
+  const exists = yield* fs.exists(candidate).pipe(Effect.orElseSucceed(() => false))
+  return exists ? candidate : binaryName
+})
+
+export const runCommandOutput = Effect.fn("ProcessRunner.runCommandOutput")(function* (
+  command: string,
+  args: ReadonlyArray<string>,
+  options?: {
+    readonly cwd?: string | undefined
+  },
+): Effect.fn.Return<CommandOutput, ProcessExecutionError, ChildProcessSpawner.ChildProcessSpawner> {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const displayCommand = [command, ...args].join(" ")
+
+  return yield* Effect.scoped(
+    Effect.gen(function* () {
+      const proc = ChildProcess.make(
+        command,
+        args,
+        options?.cwd !== undefined ? { cwd: options.cwd } : undefined,
+      )
+      const handle = yield* spawner.spawn(proc).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProcessExecutionError({
+              message: `Failed to spawn command: ${displayCommand}`,
+              command: displayCommand,
+              cause,
+            }),
+        ),
+      )
+
+      const [stdout, stderr, exitCode] = yield* Effect.all(
+        [
+          handle.stdout.pipe(Stream.decodeText(), Stream.mkString),
+          handle.stderr.pipe(Stream.decodeText(), Stream.mkString),
+          handle.exitCode,
+        ],
+        { concurrency: "unbounded" },
+      ).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProcessExecutionError({
+              message: `Failed while reading output for command: ${displayCommand}`,
+              command: displayCommand,
+              cause,
+            }),
+        ),
+      )
+
+      return {
+        stdout,
+        stderr,
+        exitCode: Number(exitCode),
+      }
+    }),
+  )
+})
