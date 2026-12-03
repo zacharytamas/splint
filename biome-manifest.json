@@ -33,7 +33,6 @@
         "no-json-parse-assertion",
         "no-module-mocking",
         "no-reflect-apply",
-        "no-reflect-get",
         "no-try-catch-in-effect-gen",
         "no-unknown-returns"
       ],

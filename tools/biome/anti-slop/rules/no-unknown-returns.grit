@@ -2,10 +2,15 @@ language js(typescript)
 
 or {
   JsFunctionDeclaration(return_type_annotation=TsReturnTypeAnnotation(ty=$ret)),
-  JsFunctionExpression(return_type_annotation=TsReturnTypeAnnotation(ty=$ret)),
-  JsArrowFunctionExpression(return_type_annotation=TsReturnTypeAnnotation(ty=$ret)),
   JsMethodClassMember(return_type_annotation=TsReturnTypeAnnotation(ty=$ret)),
-  JsMethodObjectMember(return_type_annotation=TsReturnTypeAnnotation(ty=$ret))
+  JsMethodObjectMember(return_type_annotation=TsReturnTypeAnnotation(ty=$ret)),
+  or {
+    JsFunctionExpression(return_type_annotation=TsReturnTypeAnnotation(ty=$ret)),
+    JsArrowFunctionExpression(return_type_annotation=TsReturnTypeAnnotation(ty=$ret))
+  } as $fn where {
+    not $fn <: within JsCallExpression(callee=or { `Effect.try`, `Effect.tryPromise` }, arguments=JsCallArguments(args=[$fn, ...])),
+    not $fn <: within JsCallExpression(callee=or { `Effect.try`, `Effect.tryPromise` }, arguments=JsCallArguments(args=[JsObjectExpression(members=contains JsPropertyObjectMember(name=`try`, value=$fn)), ...]))
+  }
 } as $function where {
   $ret <: or {
     `unknown`,

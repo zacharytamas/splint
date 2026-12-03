@@ -1,3 +1,4 @@
+import { DEFAULT_NEARBY_TYPE_SCOPES } from "../domain.js"
 import { type DiagnosticHandler, defineHandler, evidence, type SplintPreset } from "../handlers.js"
 
 const HIGH_WEIGHT = 3
@@ -8,7 +9,7 @@ const BOUNDARY_EVIDENCE = [
   evidence.enclosingSymbol(),
   evidence.callers({ includeTests: false, includeSnippets: true }),
   evidence.callees({ includeSignatures: true }),
-  evidence.nearbyTypes({ scopes: ["caller-type", "same-file", "imported"], limit: 6 }),
+  evidence.nearbyTypes({ scopes: DEFAULT_NEARBY_TYPE_SCOPES, limit: 6 }),
 ] as const
 
 const CALLER_CALLEE_EVIDENCE = [
@@ -233,11 +234,11 @@ const ANTI_SLOP_PLUGIN_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
   defineHandler({
     id: "anti-slop/no-reflect-get",
     match: { category: "plugin", message: "Replace `Reflect.get`" },
-    weight: HIGH_WEIGHT,
+    weight: MEDIUM_WEIGHT,
     plan: () => ({
-      title: "Avoid dynamic `Reflect.get` property reads",
+      title: "Avoid dynamic `Reflect.get` property reads on structured values",
       intent:
-        "`Reflect.get` returns untyped values and treats structured domain objects like untyped property bags.",
+        "`Reflect.get` returns untyped values and treats structured domain objects like untyped property bags. (For intentional cast-free probes on `unknown`/`object` boundaries such as cross-realm thenable checks, exempt that boundary in `splint.config.ts`.)",
       avoid: "Do not swap `Reflect.get(obj, key)` for `(obj as Record<string, unknown>)[key]`.",
       preferred:
         "Decode dynamic input into a named domain interface/schema at the boundary, then access typed properties directly.",
@@ -379,6 +380,19 @@ const ANTI_SLOP_PLUGIN_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
   }),
 ]
 
+const CORE_ANTI_SLOP_IDS: ReadonlySet<string> = new Set([
+  "anti-slop/no-chained-type-assertions",
+  "anti-slop/no-json-parse-assertion",
+  "anti-slop/no-module-mocking",
+  "anti-slop/no-reflect-apply",
+  "anti-slop/no-try-catch-in-effect-gen",
+  "anti-slop/no-unknown-returns",
+])
+
+const ANTI_SLOP_CORE_HANDLERS: ReadonlyArray<DiagnosticHandler> = ANTI_SLOP_PLUGIN_HANDLERS.filter(
+  (handler) => CORE_ANTI_SLOP_IDS.has(handler.id),
+)
+
 export const presets = {
   typescriptBoundary: (): SplintPreset => ({
     name: "typescript-boundary",
@@ -386,7 +400,7 @@ export const presets = {
   }),
   antiSlop: (): SplintPreset => ({
     name: "anti-slop",
-    handlers: [...TYPESCRIPT_BOUNDARY_HANDLERS, ...ANTI_SLOP_PLUGIN_HANDLERS],
+    handlers: [...TYPESCRIPT_BOUNDARY_HANDLERS, ...ANTI_SLOP_CORE_HANDLERS],
   }),
   antiSlopStrict: (): SplintPreset => ({
     name: "anti-slop-strict",

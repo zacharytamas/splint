@@ -1,7 +1,7 @@
 import { defineConfig, evidence, presets } from "../../src/index.js"
 
 export default defineConfig({
-  presets: [presets.antiSlop()],
+  presets: [presets.antiSlopStrict()],
   handlers: [
     {
       id: "sample-app/invoice-unknown-return",

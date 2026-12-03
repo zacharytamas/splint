@@ -112,6 +112,11 @@ describe("GritQL anti-slop rules", () => {
             "export const arrowAsync = async (): Promise<unknown> => 2",
             "export const loadEffect = (): Effect.Effect<unknown> => Effect.succeed(3)",
             "export class Loader { fetch(): unknown { return 4 } }",
+            "export const safeTry = (raw: string) => Effect.try({ try: (): unknown => JSON.parse(raw), catch: String })",
+            "export const safeTryGeneric = (raw: string) => Effect.try<unknown, string>({ try: (): unknown => JSON.parse(raw), catch: String })",
+            "export const leakyInnerTry = (raw: string) => Effect.try({ try: () => { const inner = (): unknown => JSON.parse(raw); return inner() }, catch: String })",
+            "export const safeJsonHardening = (raw: string) => JSON.parse(raw) as unknown",
+            "export const unsafeJsonCast = (raw: string) => JSON.parse(raw) as { id: string }",
           ].join("\n"),
         )
 
@@ -121,7 +126,14 @@ describe("GritQL anti-slop rules", () => {
           .map((d) => d.line)
           .sort((a, b) => a - b)
 
-        assert.deepStrictEqual(unknownReturnLines, [2, 3, 4, 5])
+        assert.deepStrictEqual(unknownReturnLines, [2, 3, 4, 5, 8])
+
+        const jsonParseLines = diagnostics
+          .filter((d) => d.message.includes("Avoid asserting `JSON.parse(...)` directly"))
+          .map((d) => d.line)
+          .sort((a, b) => a - b)
+
+        assert.deepStrictEqual(jsonParseLines, [10])
       }),
     ).pipe(Effect.provide(LiveBiomeLayer)),
   )
