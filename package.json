@@ -1,0 +1,32 @@
+{
+  "name": "slop-graph",
+  "version": "0.1.0",
+  "description": "Graph-Guided Anti-Slop Auto-Healer CLI combining biome-anti-slop and codegraph",
+  "type": "module",
+  "bin": {
+    "slop-graph": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "effect-tsgo tsc -p tsconfig.build.json",
+    "typecheck": "effect-tsgo tsc --noEmit",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "test": "vitest run",
+    "dev": "tsx src/cli.ts",
+    "prepare": "effect-tsgo patch --typescript --no-oxlint"
+  },
+  "dependencies": {
+    "@biomejs/biome": "^2.6.9",
+    "@colbymchenry/codegraph": "^1.6.7",
+    "@effect/platform-node": "^4.2.0",
+    "effect": "^4.2.0"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "0.74.3",
+    "@effect/vitest": "^4.2.0",
+    "@types/node": "^22.12.0",
+    "tsx": "^4.19.3",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
