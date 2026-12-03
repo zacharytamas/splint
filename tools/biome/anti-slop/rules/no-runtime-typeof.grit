@@ -1,5 +1,15 @@
 language js(typescript)
 
 `typeof $value` as $check where {
+  not $check <: within JsCatchClause(declaration=JsCatchDeclaration(binding=$err), body=$catchBody) where {
+    $value <: $err,
+    $check <: within $catchBody
+  },
+  not $check <: within or {
+    `typeof $value === "bigint"`,
+    `typeof $value !== "bigint"`,
+    `"bigint" === typeof $value`,
+    `"bigint" !== typeof $value`
+  },
   register_diagnostic(span=$check, message="A `typeof` check narrows a representation without establishing its contract. Parse input at its I/O boundary, then branch on the domain value.", severity="error")
 }

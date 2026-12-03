@@ -1,7 +1,10 @@
 language js(typescript)
 
-`($value as $inner) as $outer` where {
-  not $inner <: `const`,
-  not $outer <: `const`,
+or {
+  `($value as $inner) as $outer`,
+  `$value as $inner as $outer`
+} where {
+  not $inner <: r"^const$",
+  not $outer <: r"^const$",
   register_diagnostic(span=$outer, message="This assertion chain discards type evidence. Keep the original precise type, or parse untrusted input at its boundary before narrowing it.", severity="error")
 }
