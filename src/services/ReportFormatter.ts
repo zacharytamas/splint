@@ -1,9 +1,23 @@
 import { Context, Layer, Schema } from "effect"
-import { type RankedSymbolPacket, SlopReport } from "../domain.js"
-import { getRuleMetaById } from "../rulesCatalog.js"
-import { computeCallerFactor, computeSymbolKindFactor } from "../scoring.js"
+import {
+  type RankedSymbolPacket,
+  type RuleGuideEntry,
+  SharedEvidence,
+  SplintReport,
+} from "../domain.js"
 
-const encodeReportJson = Schema.encodeSync(Schema.fromJsonString(SlopReport, { space: 2 }))
+const encodeReportJson = Schema.encodeSync(Schema.fromJsonString(SplintReport, { space: 2 }))
+
+const ClaudeHookBlockSchema = Schema.Struct({
+  decision: Schema.Literal("block"),
+  reason: Schema.String,
+})
+const encodeClaudeHookBlock = Schema.encodeSync(Schema.fromJsonString(ClaudeHookBlockSchema))
+
+const ClaudeHookNoticeSchema = Schema.Struct({
+  systemMessage: Schema.String,
+})
+const encodeClaudeHookNotice = Schema.encodeSync(Schema.fromJsonString(ClaudeHookNoticeSchema))
 
 const padRight = (value: string, width: number): string =>
   value.length >= width ? value : `${value}${" ".repeat(width - value.length)}`
@@ -12,7 +26,7 @@ const padLeft = (value: string, width: number): string =>
   value.length >= width ? value : `${" ".repeat(width - value.length)}${value}`
 
 const formatRulesShort = (rules: ReadonlyArray<string>): string =>
-  rules.map((rule) => rule.replace(/^(?:anti-slop|biome)\//, "")).join(", ")
+  rules.map((rule) => rule.replace(/^(?:anti-slop|biome|lint\/[a-z]+)\//, "")).join(", ")
 
 const formatCallerCell = (prodCount: number, testCount: number, compact: boolean): string => {
   if (testCount === 0) {
@@ -21,32 +35,58 @@ const formatCallerCell = (prodCount: number, testCount: number, compact: boolean
   return compact ? `${prodCount} (+${testCount}t)` : `${prodCount} (+${testCount} test)`
 }
 
-const formatFilterCounts = (excludedCount: number, exemptedCount: number): string => {
+const formatFilterSummary = (report: SplintReport): string => {
   const parts: Array<string> = []
-  if (excludedCount > 0) {
-    parts.push(`${excludedCount} excluded`)
+  if (report.excludedDiagnostics > 0) {
+    parts.push(`${report.excludedDiagnostics} excluded`)
   }
-  if (exemptedCount > 0) {
-    parts.push(`${exemptedCount} exempted`)
+  if (report.diffFilteredDiagnostics > 0) {
+    parts.push(`${report.diffFilteredDiagnostics} outside diff`)
+  }
+  if (report.skippedDiagnostics > 0) {
+    parts.push(`${report.skippedDiagnostics} skipped by handler`)
   }
   return parts.length > 0 ? `; ${parts.join(", ")}` : ""
 }
 
-const renderLeaderboard = (report: SlopReport, limit?: number): string => {
+const sliceReport = (report: SplintReport, limit?: number): SplintReport => {
+  if (limit === undefined || limit >= report.packets.length) {
+    return report
+  }
+  const visible = report.packets.slice(0, Math.max(0, limit))
+  const activeRules = new Set(visible.flatMap((p) => p.rules))
+  const activeRefs = new Set(visible.flatMap((p) => p.referenceKeys))
+  return new SplintReport({
+    ...report,
+    ruleGuide: report.ruleGuide.filter((entry) => activeRules.has(entry.ruleId)),
+    sharedEvidence: new SharedEvidence({
+      symbols: report.sharedEvidence.symbols.filter((s) => activeRefs.has(s.refKey)),
+      moduleExports: report.sharedEvidence.moduleExports.filter((m) => activeRefs.has(m.refKey)),
+      exampleImporters: report.sharedEvidence.exampleImporters.filter((e) =>
+        activeRefs.has(e.refKey),
+      ),
+    }),
+    packets: visible,
+  })
+}
+
+const renderLeaderboard = (report: SplintReport, limit?: number): string => {
   const lines: Array<string> = []
-  lines.push("SLOP-GRAPH BLAST-RADIUS LEADERBOARD")
+  lines.push("SPLINT BLAST-RADIUS LEADERBOARD")
   lines.push(`Target: ${report.targetDir}`)
+  if (report.configSource !== null) {
+    lines.push(`Config: ${report.configSource}`)
+  }
   lines.push(
     `Graph:  ${report.indexSummary.fileCount} files, ${report.indexSummary.nodeCount} symbols, ${report.indexSummary.edgeCount} edges (${report.indexSummary.action})`,
   )
-  const filterSuffix = formatFilterCounts(report.excludedDiagnostics, report.exemptedDiagnostics)
   lines.push(
-    `Totals: ${report.totalDiagnostics} anti-slop violations across ${report.totalSymbols} symbols (cumulative blast radius: ${report.totalBlastRadius}${filterSuffix})`,
+    `Totals: ${report.totalDiagnostics} diagnostic(s) across ${report.totalSymbols} symbol(s) (cumulative blast radius: ${report.totalBlastRadius}${formatFilterSummary(report)})`,
   )
   lines.push("")
 
   if (report.packets.length === 0) {
-    lines.push("No anti-slop violations found. Clean boundary types across the target.")
+    lines.push("No actionable diagnostics found.")
     return lines.join("\n")
   }
 
@@ -61,7 +101,7 @@ const renderLeaderboard = (report: SlopReport, limit?: number): string => {
     score: String(packet.blastRadiusScore),
     violations: String(packet.violations),
     callers: formatCallerCell(packet.inboundCallerCount, packet.testCallerCount, true),
-    symbol: `${packet.symbolName}`,
+    symbol: packet.symbolName,
     location: `${packet.filePath}:${packet.startLine}`,
     rules: formatRulesShort(packet.rules),
   }))
@@ -102,18 +142,98 @@ const renderLeaderboard = (report: SlopReport, limit?: number): string => {
 
   lines.push("")
   lines.push(
-    "Score formula: blastRadiusScore = round(weightedViolations * callerFactor * kindFactor)",
+    "Score formula: max(1, round(weightedViolations * callerFactor * kindFactor)) [diminishing repeats per rule]",
   )
   lines.push(
-    "  weightedViolations = sum per rule of severityWeight * (1st: 1.0, 2nd: 0.5, 3rd+: 0.25)",
-  )
-  lines.push(
-    "  callerFactor = prodCallers > 0 ? prodCallers + 1 : 0.5; kindFactor = 0.5 for interface/type_alias else 1",
-  )
-  lines.push(
-    `Next step: run \`slop-graph check ${report.targetDir} --format agent-md\` for graph-hydrated repair packets.`,
+    `Next step: run \`splint check ${report.targetDir} --format agent-md --limit 10\` for hydrated repair packets.`,
   )
   return lines.join("\n")
+}
+
+const renderRuleGuideMarkdown = (entries: ReadonlyArray<RuleGuideEntry>): string => {
+  if (entries.length === 0) {
+    return ""
+  }
+
+  const lines: Array<string> = []
+  lines.push("## Rule Guide")
+  lines.push("")
+
+  for (const entry of entries) {
+    lines.push(`### \`${entry.ruleId}\` (weight ${entry.weight}) — ${entry.title}`)
+    lines.push(`- **Intent:** ${entry.intent}`)
+    if (entry.avoid !== null) {
+      lines.push(`- **Avoid:** ${entry.avoid}`)
+    }
+    if (entry.preferred !== null) {
+      lines.push(`- **Preferred:** ${entry.preferred}`)
+    }
+    lines.push("")
+  }
+
+  return lines.join("\n").trimEnd()
+}
+
+const renderSharedEvidenceMarkdown = (shared: SharedEvidence): string => {
+  const hasAny =
+    shared.symbols.length > 0 ||
+    shared.moduleExports.length > 0 ||
+    shared.exampleImporters.length > 0
+  if (!hasAny) {
+    return ""
+  }
+
+  const lines: Array<string> = []
+  lines.push("## Shared Reference Evidence")
+  lines.push("")
+
+  for (const sym of shared.symbols) {
+    const sig = sym.signature !== null ? ` \`${sym.signature}\`` : ""
+    lines.push(
+      `### Symbol \`${sym.symbolName}\` (${sym.kind}) — \`${sym.filePath}:${sym.startLine}-${sym.endLine}\`${sig}`,
+    )
+    if (sym.docstring !== null && sym.docstring.trim().length > 0) {
+      lines.push(`> ${sym.docstring.trim().replaceAll("\n", "\n> ")}`)
+    }
+    if (sym.source !== null) {
+      lines.push("```ts")
+      lines.push(sym.source)
+      lines.push("```")
+    }
+    lines.push("")
+  }
+
+  for (const mod of shared.moduleExports) {
+    lines.push(`### Module Exports — \`${mod.filePath}\` (${mod.exports.length})`)
+    if (mod.exports.length === 0) {
+      lines.push("- No exported symbols indexed.")
+    } else {
+      for (const exp of mod.exports) {
+        const sig = exp.signature !== null ? ` \`${exp.signature}\`` : ""
+        lines.push(`- \`${exp.name}\` (${exp.kind}, L${exp.startLine})${sig}`)
+      }
+    }
+    lines.push("")
+  }
+
+  for (const imp of shared.exampleImporters) {
+    lines.push(`### Example Usages of \`${imp.specifier}\` (${imp.examples.length})`)
+    if (imp.examples.length === 0) {
+      lines.push(`- No existing importers of \`${imp.specifier}\` indexed.`)
+    } else {
+      for (const ex of imp.examples) {
+        lines.push(`- \`${ex.filePath}:${ex.importLine}\` — \`${ex.importStatement}\``)
+        if (ex.snippet !== null) {
+          lines.push("```ts")
+          lines.push(ex.snippet)
+          lines.push("```")
+        }
+      }
+    }
+    lines.push("")
+  }
+
+  return lines.join("\n").trimEnd()
 }
 
 const renderPacketMarkdown = (packet: RankedSymbolPacket): string => {
@@ -126,29 +246,32 @@ const renderPacketMarkdown = (packet: RankedSymbolPacket): string => {
   lines.push(
     `- **Location:** \`${packet.filePath}:${packet.startLine}-${packet.endLine}\`${sigText}`,
   )
+  const callerFactor = packet.inboundCallerCount > 0 ? packet.inboundCallerCount + 1 : 0.5
+  const kindFactor =
+    packet.symbolKind === "interface" || packet.symbolKind === "type_alias" ? 0.5 : 1
   const testNote =
     packet.testCallerCount > 0
-      ? ` (+${packet.testCallerCount} test caller(s) excluded by default)`
+      ? ` (+${packet.testCallerCount} test caller(s) excluded from score)`
       : ""
-  const callerFactor = computeCallerFactor(packet.inboundCallerCount)
-  const callerText =
-    packet.inboundCallerCount > 0
-      ? `${callerFactor} (${packet.inboundCallerCount} prod caller${packet.inboundCallerCount === 1 ? "" : "s"} + 1)`
-      : `${callerFactor} (0 prod callers, leaf)`
-  const kindFactor = computeSymbolKindFactor(packet.symbolKind)
-  const kindText = kindFactor !== 1 ? ` × ${kindFactor} (${packet.symbolKind})` : ""
   lines.push(
-    `- **Blast Radius Math:** \`${packet.weightedViolations} weighted (${packet.violations} violation${packet.violations === 1 ? "" : "s"}) × ${callerText}${kindText} = ${packet.blastRadiusScore}\`${testNote}`,
+    `- **Score:** \`round(${packet.weightedViolations} weighted × ${callerFactor} callerFactor × ${kindFactor} kindFactor) = ${packet.blastRadiusScore}\`${testNote}`,
   )
-  lines.push(`- **Rules Triggered:** ${packet.rules.map((r) => `\`${r}\``).join(", ")}`)
+  lines.push(`- **Rules:** ${packet.rules.map((r) => `\`${r}\``).join(", ")}`)
+  if (packet.referenceKeys.length > 0) {
+    lines.push(
+      `- **References (see Shared Reference Evidence above):** ${packet.referenceKeys.map((k) => `\`${k}\``).join(", ")}`,
+    )
+  }
   lines.push("")
 
   lines.push("### Diagnostics")
   for (const item of packet.diagnostics) {
     lines.push(
-      `- \`${item.diagnostic.filePath}:${item.diagnostic.line}:${item.diagnostic.column}\` [\`${item.diagnostic.ruleId}\`] ${item.diagnostic.message}`,
+      `- \`${item.diagnostic.filePath}:${item.diagnostic.line}:${item.diagnostic.column}\` [\`${item.handlerId}\`] ${item.diagnostic.message}`,
     )
-    lines.push(`  - *Fix guidance:* ${item.remediationHint}`)
+    if (item.remediationHint !== null) {
+      lines.push(`  - *Fix guidance:* ${item.remediationHint}`)
+    }
   }
   lines.push("")
 
@@ -160,171 +283,115 @@ const renderPacketMarkdown = (packet: RankedSymbolPacket): string => {
     lines.push("")
   }
 
-  lines.push(`### 1-Hop Production Callers (${packet.callers.length})`)
-  if (packet.callers.length === 0) {
-    lines.push(
-      "- None (0 indexed production callers; safe to tighten locally without breaking production call sites).",
-    )
-  } else {
-    for (const caller of packet.callers) {
-      const callLineText =
-        caller.callLines.length > 0 ? ` (calls at L${caller.callLines.join(", L")})` : ""
+  if (packet.callers.length > 0 || packet.testCallers.length > 0) {
+    lines.push(`### 1-Hop Production Callers (${packet.callers.length})`)
+    if (packet.callers.length === 0) {
+      lines.push("- None (0 indexed production callers).")
+    } else {
+      for (const caller of packet.callers) {
+        const callLineText =
+          caller.callLines.length > 0 ? ` (calls at L${caller.callLines.join(", L")})` : ""
+        lines.push(
+          `- \`${caller.symbolName}\` (${caller.kind}) in \`${caller.filePath}:${caller.startLine}\`${callLineText}`,
+        )
+      }
+    }
+    if (packet.testCallers.length > 0) {
+      const testFiles = Array.from(new Set(packet.testCallers.map((c) => c.filePath)))
+      const listedFiles = testFiles
+        .slice(0, 5)
+        .map((filePath) => `\`${filePath}\``)
+        .join(", ")
+      const remainder = testFiles.length > 5 ? ` (+${testFiles.length - 5} more)` : ""
       lines.push(
-        `- \`${caller.symbolName}\` (${caller.kind}) in \`${caller.filePath}:${caller.startLine}\`${callLineText}`,
+        `- *Test callers (${packet.testCallerCount} across ${testFiles.length} test file${testFiles.length === 1 ? "" : "s"}):* ${listedFiles}${remainder}`,
       )
     }
+    lines.push("")
   }
-  if (packet.testCallers.length > 0) {
-    const testFiles = Array.from(new Set(packet.testCallers.map((c) => c.filePath)))
-    const listedFiles = testFiles
-      .slice(0, 5)
-      .map((filePath) => `\`${filePath}\``)
-      .join(", ")
-    const remainder = testFiles.length > 5 ? ` (+${testFiles.length - 5} more)` : ""
-    lines.push(
-      `- *Test callers (${packet.testCallerCount} across ${testFiles.length} test file${testFiles.length === 1 ? "" : "s"}):* ${listedFiles}${remainder}`,
-    )
-  }
-  lines.push("")
 
-  lines.push(`### 1-Hop Outbound Callees & References (${packet.callees.length})`)
-  if (packet.callees.length === 0) {
-    lines.push("- None indexed.")
-  } else {
+  if (packet.callees.length > 0) {
+    lines.push(`### 1-Hop Outbound Callees & References (${packet.callees.length})`)
     for (const callee of packet.callees) {
       const rel = callee.relationships.join("/")
+      const sig = callee.signature !== null ? ` — \`${callee.signature}\`` : ""
       lines.push(
-        `- \`${callee.symbolName}\` (${callee.kind}, ${rel}) in \`${callee.filePath}:${callee.startLine}\``,
+        `- \`${callee.symbolName}\` (${callee.kind}, ${rel}) in \`${callee.filePath}:${callee.startLine}\`${sig}`,
       )
     }
+    lines.push("")
   }
-  lines.push("")
 
-  lines.push(`### Candidate Nearby Types & Schemas (${packet.nearbySchemas.length})`)
-  if (packet.nearbySchemas.length === 0) {
-    lines.push(
-      "- None indexed. Inspect called modules or define a focused domain contract if appropriate.",
-    )
-  } else {
+  if (packet.nearbyTypes.length > 0) {
+    lines.push(`### Candidate Nearby Types & Schemas (${packet.nearbyTypes.length})`)
     lines.push(
       "*Heuristic candidates from the same file, imports, or nearby contract modules — verify relevance before reusing.*",
     )
-    for (const schema of packet.nearbySchemas) {
+    for (const candidate of packet.nearbyTypes) {
       lines.push(
-        `- \`${schema.name}\` (${schema.kind}, **${schema.proximity}**) in \`${schema.filePath}:${schema.startLine}\``,
+        `- \`${candidate.name}\` (${candidate.kind}, **${candidate.proximity}**) in \`${candidate.filePath}:${candidate.startLine}\``,
       )
     }
+    lines.push("")
   }
-  lines.push("")
 
-  lines.push("### First-Try Repair Checklist")
+  lines.push("### Repair Checklist")
   let stepNum = 1
-  if (packet.callees.length > 0) {
-    const topCallees = packet.callees
-      .slice(0, 4)
-      .map((c) => `\`${c.symbolName}\` (\`${c.filePath}\`)`)
-      .join(", ")
-    lines.push(
-      `${stepNum}. Inspect 1-hop outbound callees (${topCallees}) first — if a called boundary helper returns a broad or untagged union, tightening that shared helper often fixes this symbol and sibling callers together.`,
-    )
+  for (const customStep of packet.checklist) {
+    lines.push(`${stepNum}. ${customStep}`)
     stepNum += 1
   }
-  if (packet.nearbySchemas.length > 0) {
-    const topSchemas = packet.nearbySchemas
-      .slice(0, 3)
-      .map((s) => `\`${s.name}\``)
-      .join(", ")
-    lines.push(
-      `${stepNum}. Check whether any candidate nearby types (${topSchemas}) genuinely model this boundary; otherwise introduce a focused domain contract where appropriate.`,
-    )
-    stepNum += 1
-  } else {
-    lines.push(
-      `${stepNum}. Tighten the boundary contract with a focused domain type or decoder instead of widening or casting.`,
-    )
-    stepNum += 1
+  if (packet.checklist.length === 0) {
+    if (packet.callees.length > 0) {
+      const topCallees = packet.callees
+        .slice(0, 4)
+        .map((c) => `\`${c.symbolName}\` (\`${c.filePath}\`)`)
+        .join(", ")
+      lines.push(
+        `${stepNum}. Inspect 1-hop outbound callees (${topCallees}) first — tightening a shared helper contract often fixes this symbol and sibling callers together.`,
+      )
+      stepNum += 1
+    }
+    if (packet.callers.length > 0) {
+      const callerFiles = Array.from(new Set(packet.callers.map((c) => `\`${c.filePath}\``))).join(
+        ", ",
+      )
+      lines.push(
+        `${stepNum}. Update \`${packet.symbolName}\` and verify all ${packet.callers.length} production caller(s) in ${callerFiles}.`,
+      )
+      stepNum += 1
+    }
   }
-  if (packet.callers.length > 0) {
-    const callerFiles = Array.from(new Set(packet.callers.map((c) => `\`${c.filePath}\``))).join(
-      ", ",
-    )
-    const testVerify =
-      packet.testCallerCount > 0
-        ? ` (and verify the ${packet.testCallerCount} test call site(s))`
-        : ""
-    lines.push(
-      `${stepNum}. Update \`${packet.symbolName}\` and check all ${packet.callers.length} production caller(s) in ${callerFiles}${testVerify}.`,
-    )
-    stepNum += 1
-  } else {
-    const testVerify =
-      packet.testCallerCount > 0
-        ? ` (verify the ${packet.testCallerCount} test call site(s) stay green)`
-        : ""
-    lines.push(
-      `${stepNum}. Tighten \`${packet.symbolName}\` locally (0 production callers)${testVerify}.`,
-    )
-    stepNum += 1
-  }
-  lines.push(
-    `${stepNum}. Re-run \`slop-graph check\` and your TypeScript typechecker to confirm zero regressions.`,
-  )
+  lines.push(`${stepNum}. Re-run \`splint check\` and your typechecker to verify zero regressions.`)
 
   return lines.join("\n")
 }
 
-const renderRuleGuideMarkdown = (packets: ReadonlyArray<RankedSymbolPacket>): string => {
-  const triggeredRuleIds = Array.from(new Set(packets.flatMap((packet) => packet.rules))).sort()
-
-  if (triggeredRuleIds.length === 0) {
-    return ""
-  }
-
-  const lines: Array<string> = []
-  lines.push("## Rule Guide (Why These Rules Failed)")
-  lines.push("")
-  lines.push(
-    "> **Core principle:** Parse untrusted data **once** at the I/O boundary into a named domain contract (interface/schema), then pass concrete types inward. Fix the root contract rather than adding `biome-ignore`, chained casts, or helper wrappers that just relocate the violation.",
-  )
-  lines.push("")
-
-  for (const ruleId of triggeredRuleIds) {
-    const meta = getRuleMetaById(ruleId)
-    if (meta === undefined) {
-      continue
-    }
-    lines.push(`### \`${meta.ruleId}\` (weight ${meta.severityWeight}) — ${meta.title}`)
-    lines.push(`- **Intent:** ${meta.intent}`)
-    lines.push(`- **Avoid:** ${meta.avoid}`)
-    lines.push(`- **Preferred:** ${meta.preferredPattern}`)
-    lines.push("")
-  }
-
-  return lines.join("\n").trimEnd()
-}
-
-const renderAgentMarkdown = (report: SlopReport, limit?: number): string => {
-  const lines: Array<string> = []
-  const visible = limit !== undefined ? report.packets.slice(0, Math.max(0, limit)) : report.packets
+const renderAgentMarkdown = (report: SplintReport, limit?: number): string => {
+  const sliced = sliceReport(report, limit)
+  const visible = sliced.packets
   const sliceSuffix =
     visible.length < report.packets.length
       ? ` (showing top ${visible.length} of ${report.packets.length})`
       : ""
 
-  lines.push("# Slop-Graph Repair Packets")
+  const lines: Array<string> = []
+  lines.push("# Splint Repair Packets")
   lines.push("")
   lines.push(`- **Target:** \`${report.targetDir}\``)
+  if (report.configSource !== null) {
+    lines.push(`- **Config:** \`${report.configSource}\``)
+  }
   lines.push(
     `- **Graph Index:** ${report.indexSummary.fileCount} files, ${report.indexSummary.nodeCount} symbols, ${report.indexSummary.edgeCount} edges (${report.indexSummary.action})`,
   )
-  const filterNote = formatFilterCounts(report.excludedDiagnostics, report.exemptedDiagnostics)
   lines.push(
-    `- **Summary:** ${report.totalDiagnostics} anti-slop diagnostic(s) across ${report.totalSymbols} symbol(s), ordered highest blast radius first${sliceSuffix}${filterNote}.`,
+    `- **Summary:** ${report.totalDiagnostics} diagnostic(s) across ${report.totalSymbols} symbol(s), ordered highest blast radius first${sliceSuffix}${formatFilterSummary(report)}.`,
   )
   lines.push("")
 
   if (visible.length === 0) {
-    lines.push("No anti-slop violations detected. Nothing to repair.")
+    lines.push("No actionable diagnostics detected. Nothing to repair.")
     return lines.join("\n")
   }
 
@@ -340,9 +407,15 @@ const renderAgentMarkdown = (report: SlopReport, limit?: number): string => {
   }
   lines.push("")
 
-  const ruleGuide = renderRuleGuideMarkdown(visible)
+  const ruleGuide = renderRuleGuideMarkdown(sliced.ruleGuide)
   if (ruleGuide.length > 0) {
     lines.push(ruleGuide)
+    lines.push("")
+  }
+
+  const sharedRef = renderSharedEvidenceMarkdown(sliced.sharedEvidence)
+  if (sharedRef.length > 0) {
+    lines.push(sharedRef)
     lines.push("")
   }
 
@@ -359,31 +432,50 @@ const renderAgentMarkdown = (report: SlopReport, limit?: number): string => {
   return lines.join("\n").trimEnd()
 }
 
-const renderJson = (report: SlopReport, limit?: number): string => {
-  if (limit === undefined || limit >= report.packets.length) {
-    return encodeReportJson(report)
+const renderJson = (report: SplintReport, limit?: number): string =>
+  encodeReportJson(sliceReport(report, limit))
+
+const renderClaudeHook = (
+  report: SplintReport,
+  limit?: number,
+  options?: { readonly scopedToChanges?: boolean | undefined },
+): string => {
+  if (report.totalDiagnostics === 0) {
+    return ""
   }
-  const sliced = new SlopReport({
-    ...report,
-    packets: report.packets.slice(0, Math.max(0, limit)),
+  const markdown = renderAgentMarkdown(report, limit)
+  const scopeText = options?.scopedToChanges ? " in your changes" : ""
+  return encodeClaudeHookBlock({
+    decision: "block",
+    reason: `Splint found ${report.totalDiagnostics} remaining lint diagnostic(s)${scopeText}. Fix them before finishing:\n\n${markdown}`,
   })
-  return encodeReportJson(sliced)
 }
+
+const renderClaudeHookNotice = (message: string): string =>
+  encodeClaudeHookNotice({ systemMessage: message })
 
 export class ReportFormatter extends Context.Service<
   ReportFormatter,
   {
-    readonly formatLeaderboard: (report: SlopReport, limit?: number) => string
-    readonly formatAgentMarkdown: (report: SlopReport, limit?: number) => string
-    readonly formatJson: (report: SlopReport, limit?: number) => string
+    readonly formatLeaderboard: (report: SplintReport, limit?: number) => string
+    readonly formatAgentMarkdown: (report: SplintReport, limit?: number) => string
+    readonly formatJson: (report: SplintReport, limit?: number) => string
+    readonly formatClaudeHook: (
+      report: SplintReport,
+      limit?: number,
+      options?: { readonly scopedToChanges?: boolean | undefined },
+    ) => string
+    readonly formatClaudeHookNotice: (message: string) => string
   }
->()("slop-graph/services/ReportFormatter") {
+>()("splint/services/ReportFormatter") {
   static readonly layer: Layer.Layer<ReportFormatter> = Layer.succeed(
     ReportFormatter,
     ReportFormatter.of({
       formatLeaderboard: renderLeaderboard,
       formatAgentMarkdown: renderAgentMarkdown,
       formatJson: renderJson,
+      formatClaudeHook: renderClaudeHook,
+      formatClaudeHookNotice: renderClaudeHookNotice,
     }),
   )
 }

@@ -1,179 +1,386 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Layer } from "effect"
+import { Effect, FileSystem, Layer, Path } from "effect"
 import {
-  AntiSlopDiagnostic,
-  CalleeEdge,
   CallerEdge,
+  LintDiagnostic,
   locationKey,
-  SchemaCandidate,
+  ResolvedSymbolEvidence,
+  SharedEvidence,
   SymbolContext,
   SymbolRef,
+  symbolRefKey,
 } from "../src/domain.js"
-import { analyzeRepository } from "../src/pipeline.js"
-import { BiomeService } from "../src/services/BiomeService.js"
+import { defineConfig, defineHandler, evidence } from "../src/handlers.js"
+import { analyzeRepository, buildBatchRequest, hydrateFromBiomeJson } from "../src/pipeline.js"
+import { BiomeService, parseBiomeReportJson } from "../src/services/BiomeService.js"
 import { MockCodeGraphLayer } from "../src/services/CodeGraphService.js"
+import { GitDiffService } from "../src/services/GitDiffService.js"
 
-describe("analyzeRepository pipeline with MockCodeGraphLayer", () => {
+describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
   it.effect(
-    "hydrates diagnostics and ranks load-bearing slop first without spawning external tools",
+    "batches custom handler evidence, skips null plans, and supports --diff ratchet mode",
     () =>
       Effect.gen(function* () {
         const diagnostics = [
-          new AntiSlopDiagnostic({
-            filePath: "src/leaf.ts",
-            absolutePath: "/virtual/src/leaf.ts",
-            line: 2,
-            column: 10,
-            endLine: 2,
-            endColumn: 30,
-            ruleId: "anti-slop/no-chained-type-assertions",
-            category: "plugin",
+          new LintDiagnostic({
+            filePath: "src/turn.ts",
+            absolutePath: "/virtual/src/turn.ts",
+            line: 12,
+            column: 5,
+            endLine: 12,
+            endColumn: 25,
+            ruleId: "lint/nursery/noUnsafeTypeAssertion",
+            category: "lint/nursery/noUnsafeTypeAssertion",
             severity: "error",
-            message: "This assertion chain discards type evidence.",
+            message: "Avoid unsafe type assertions.",
+            sourceLine: "return x as Loaded",
           }),
-          new AntiSlopDiagnostic({
-            filePath: "src/parser.ts",
-            absolutePath: "/virtual/src/parser.ts",
-            line: 3,
-            column: 8,
-            endLine: 9,
-            endColumn: 2,
-            ruleId: "anti-slop/no-unknown-returns",
-            category: "plugin",
+          new LintDiagnostic({
+            filePath: "src/turn.ts",
+            absolutePath: "/virtual/src/turn.ts",
+            line: 80,
+            column: 5,
+            endLine: 80,
+            endColumn: 25,
+            ruleId: "lint/nursery/noUnsafeTypeAssertion",
+            category: "lint/nursery/noUnsafeTypeAssertion",
             severity: "error",
-            message:
-              "This function exposes `unknown` to its caller. Parse the value at its boundary and return a named domain type.",
+            message: "Avoid unsafe type assertions.",
+            sourceLine: "return old as Legacy",
           }),
-          new AntiSlopDiagnostic({
-            filePath: "src/parser.ts",
-            absolutePath: "/virtual/src/parser.ts",
-            line: 4,
-            column: 19,
-            endLine: 4,
-            endColumn: 55,
-            ruleId: "anti-slop/no-json-parse-assertion",
+          new LintDiagnostic({
+            filePath: "src/untrusted.ts",
+            absolutePath: "/virtual/src/untrusted.ts",
+            line: 5,
+            column: 5,
+            endLine: 5,
+            endColumn: 20,
+            ruleId: "plugin",
             category: "plugin",
             severity: "error",
-            message:
-              "Avoid asserting `JSON.parse(...)` directly. Decode JSON payloads with Effect `Schema.decodeUnknownEffect` and `Schema.fromJsonString` so malformed input becomes a typed error.",
+            message: "A `typeof` check narrows a representation.",
+            sourceLine: "typeof cause === 'object'",
           }),
         ]
 
-        const parserContext = new SymbolContext({
+        const touchedSym = new SymbolContext({
           enclosingSymbol: new SymbolRef({
-            id: "fn:parseInvoicePayload",
-            name: "parseInvoicePayload",
-            qualifiedName: "parseInvoicePayload",
+            id: "fn:lookup",
+            name: "lookup",
+            qualifiedName: "lookup",
             kind: "function",
-            filePath: "src/parser.ts",
-            startLine: 3,
-            endLine: 9,
-            signature: "(raw: string): unknown",
+            filePath: "src/turn.ts",
+            startLine: 10,
+            endLine: 20,
+            signature: "(kind: Kind): Loaded",
           }),
           callers: [
             new CallerEdge({
-              symbolName: "handleBillingWebhook",
+              symbolName: "loadAgent",
               kind: "function",
-              filePath: "src/routes/billing.ts",
-              startLine: 5,
-              callLines: [6],
-              relationships: ["calls"],
-            }),
-            new CallerEdge({
-              symbolName: "handleExportCsv",
-              kind: "function",
-              filePath: "src/routes/export.ts",
-              startLine: 3,
-              callLines: [4],
-              relationships: ["calls"],
-            }),
-            new CallerEdge({
-              symbolName: "handleAuditLog",
-              kind: "function",
-              filePath: "src/routes/audit.ts",
-              startLine: 3,
+              filePath: "src/agent.ts",
+              startLine: 1,
               callLines: [4],
               relationships: ["calls"],
             }),
           ],
-          callees: [
-            new CalleeEdge({
-              symbolName: "InvoiceSchema",
-              kind: "constant",
-              filePath: "src/schemas.ts",
-              startLine: 10,
-              callLines: [6],
-              relationships: ["references"],
-            }),
-          ],
-          nearbySchemas: [
-            new SchemaCandidate({
-              name: "InvoiceSchema",
-              kind: "constant",
-              filePath: "src/schemas.ts",
-              startLine: 10,
-              signature: null,
-              proximity: "imported",
-            }),
-          ],
+          callees: [],
+          nearbyTypes: [],
         })
 
-        const leafContext = new SymbolContext({
+        const untouchedSym = new SymbolContext({
           enclosingSymbol: new SymbolRef({
-            id: "fn:formatDebugSnapshot",
-            name: "formatDebugSnapshot",
-            qualifiedName: "formatDebugSnapshot",
+            id: "fn:legacy",
+            name: "legacyHelper",
+            qualifiedName: "legacyHelper",
             kind: "function",
-            filePath: "src/leaf.ts",
-            startLine: 1,
-            endLine: 4,
-            signature: "(input: string): string",
+            filePath: "src/turn.ts",
+            startLine: 75,
+            endLine: 90,
+            signature: "(): Legacy",
           }),
           callers: [],
           callees: [],
-          nearbySchemas: [],
+          nearbyTypes: [],
         })
 
-        const contextsByLocation = new Map<string, SymbolContext>([
-          [locationKey("src/parser.ts", 3), parserContext],
-          [locationKey("src/parser.ts", 4), parserContext],
-          [locationKey("src/leaf.ts", 2), leafContext],
-        ])
+        const refKey = symbolRefKey("src/registry.ts", "validateDefinition")
 
         const TestLayer = Layer.mergeAll(
           BiomeService.layerMock(diagnostics),
-          MockCodeGraphLayer({ contextsByLocation }),
+          MockCodeGraphLayer({
+            contextsByLocation: new Map([
+              [locationKey("src/turn.ts", 12), touchedSym],
+              [locationKey("src/turn.ts", 80), untouchedSym],
+            ]),
+            sharedEvidence: new SharedEvidence({
+              symbols: [
+                new ResolvedSymbolEvidence({
+                  refKey,
+                  filePath: "src/registry.ts",
+                  symbolName: "validateDefinition",
+                  kind: "function",
+                  startLine: 1,
+                  endLine: 5,
+                  signature: "(def: unknown): Definition",
+                  docstring: null,
+                  source: "export function validateDefinition(def: unknown): Definition { ... }",
+                }),
+              ],
+              moduleExports: [],
+              exampleImporters: [],
+            }),
+          }),
+          GitDiffService.layerMock({
+            changedFiles: ["src/turn.ts"],
+            changedLinesByFile: new Map([["src/turn.ts", [{ startLine: 15, endLine: 16 }]]]),
+          }),
         ).pipe(Layer.provideMerge(NodeServices.layer))
 
-        const report = yield* analyzeRepository("/virtual").pipe(Effect.provide(TestLayer))
+        const config = defineConfig({
+          handlers: [
+            defineHandler({
+              id: "exempt-untrusted",
+              match: { category: "plugin", message: "`typeof`" },
+              include: ["src/untrusted.ts"],
+              plan: () => null,
+            }),
+            defineHandler({
+              id: "registry/unsafe-cast",
+              match: "lint/nursery/noUnsafeTypeAssertion",
+              weight: 3,
+              plan: () => ({
+                intent: "Validate registry exports instead of casting.",
+                evidence: [
+                  evidence.enclosingSymbol(),
+                  evidence.callers(),
+                  evidence.symbol("src/registry.ts", "validateDefinition"),
+                ],
+              }),
+            }),
+          ],
+        })
 
-        assert.strictEqual(report.indexSummary.action, "mock")
-        assert.strictEqual(report.totalDiagnostics, 3)
-        assert.strictEqual(report.totalSymbols, 2)
-        assert.strictEqual(report.packets[0]?.symbolName, "parseInvoicePayload")
-        assert.strictEqual(report.packets[0]?.violations, 2)
-        assert.strictEqual(report.packets[0]?.inboundCallerCount, 3)
-        assert.strictEqual(report.packets[0]?.blastRadiusScore, 24)
-        assert.strictEqual(report.packets[0]?.nearbySchemas[0]?.name, "InvoiceSchema")
-        assert.strictEqual(report.packets[1]?.symbolName, "formatDebugSnapshot")
-        assert.strictEqual(report.packets[1]?.inboundCallerCount, 0)
-        assert.strictEqual(report.packets[1]?.blastRadiusScore, 2)
+        const report = yield* analyzeRepository("/virtual", {
+          splintConfigOverride: config,
+          diff: true,
+        }).pipe(Effect.provide(TestLayer))
+
+        assert.strictEqual(report.skippedDiagnostics, 1)
+        assert.strictEqual(report.diffFilteredDiagnostics, 1)
+        assert.strictEqual(report.excludedDiagnostics, 0)
+        assert.strictEqual(report.totalDiagnostics, 1)
+        assert.strictEqual(report.packets[0]?.symbolName, "lookup")
+        assert.strictEqual(report.sharedEvidence.symbols[0]?.symbolName, "validateDefinition")
       }),
   )
 
-  it.effect("short-circuits CodeGraph indexing when Biome reports zero violations", () =>
+  it.effect(
+    "merges batch limits with unlimited winning and honors includeSignatures and includeTests",
+    () =>
+      Effect.sync(() => {
+        const diagA = new LintDiagnostic({
+          filePath: "src/a.ts",
+          absolutePath: "/virtual/src/a.ts",
+          line: 10,
+          column: 1,
+          endLine: 10,
+          endColumn: 10,
+          ruleId: "rule/a",
+          category: "lint/a",
+          severity: "error",
+          message: "Rule A",
+          sourceLine: null,
+        })
+        const diagB = new LintDiagnostic({
+          filePath: "src/a.ts",
+          absolutePath: "/virtual/src/a.ts",
+          line: 10,
+          column: 2,
+          endLine: 10,
+          endColumn: 12,
+          ruleId: "rule/b",
+          category: "lint/b",
+          severity: "error",
+          message: "Rule B",
+          sourceLine: null,
+        })
+
+        const built = buildBatchRequest([
+          {
+            diagnostic: diagA,
+            matched: {
+              handlerId: "h1",
+              weight: 1,
+              plan: {
+                evidence: [
+                  evidence.callers({ limit: 2 }),
+                  evidence.callees({ includeSignatures: false, limit: 3 }),
+                  evidence.exampleImporters("./mod.js", { limit: 1 }),
+                ],
+              },
+            },
+          },
+          {
+            diagnostic: diagB,
+            matched: {
+              handlerId: "h2",
+              weight: 1,
+              plan: {
+                evidence: [
+                  evidence.callers({ includeTests: true }),
+                  evidence.callees({ includeSignatures: false, limit: 5 }),
+                  evidence.exampleImporters("./mod.js"),
+                ],
+              },
+            },
+          },
+        ])
+
+        assert.strictEqual(built.handlerRequestsTestCallers, true)
+        assert.strictEqual(built.batchRequest.locationPlans.length, 1)
+        const plan = built.batchRequest.locationPlans[0]
+        assert.isDefined(plan)
+        assert.strictEqual(plan.callerLimit, undefined)
+        assert.strictEqual(plan.wantCalleeSignatures, false)
+        assert.strictEqual(plan.calleeLimit, 5)
+        assert.strictEqual(built.batchRequest.exampleImporterRefs[0]?.limit, undefined)
+      }),
+  )
+
+  it.effect("preserves exact totalProdCallers in blastRadiusScore when callers are truncated", () =>
     Effect.gen(function* () {
+      const diag = new LintDiagnostic({
+        filePath: "src/core.ts",
+        absolutePath: "/virtual/src/core.ts",
+        line: 5,
+        column: 1,
+        endLine: 5,
+        endColumn: 15,
+        ruleId: "lint/suspicious/noExplicitAny",
+        category: "lint/suspicious/noExplicitAny",
+        severity: "error",
+        message: "Unexpected any",
+        sourceLine: null,
+      })
+
+      const ctx = new SymbolContext({
+        enclosingSymbol: new SymbolRef({
+          id: "fn:core",
+          name: "coreFn",
+          qualifiedName: "coreFn",
+          kind: "function",
+          filePath: "src/core.ts",
+          startLine: 1,
+          endLine: 10,
+          signature: "(): void",
+        }),
+        callers: [
+          new CallerEdge({
+            symbolName: "callerOne",
+            kind: "function",
+            filePath: "src/one.ts",
+            startLine: 1,
+            callLines: [2],
+            relationships: ["calls"],
+          }),
+        ],
+        totalProdCallers: 5,
+        totalTestCallers: 2,
+        callees: [],
+        nearbyTypes: [],
+      })
+
       const TestLayer = Layer.mergeAll(
-        BiomeService.layerMock([]),
-        MockCodeGraphLayer({ contextsByLocation: new Map() }),
+        BiomeService.layerMock([diag]),
+        MockCodeGraphLayer({
+          contextsByLocation: new Map([[locationKey("src/core.ts", 5), ctx]]),
+        }),
+        GitDiffService.layerMock({
+          changedFiles: [],
+          changedLinesByFile: new Map(),
+        }),
       ).pipe(Layer.provideMerge(NodeServices.layer))
 
-      const report = yield* analyzeRepository("/virtual-clean").pipe(Effect.provide(TestLayer))
+      const report = yield* analyzeRepository("/virtual", {
+        splintConfigOverride: defineConfig({
+          handlers: [
+            defineHandler({
+              id: "core/any",
+              match: "lint/suspicious/noExplicitAny",
+              weight: 2,
+              plan: () => ({
+                evidence: [evidence.enclosingSymbol(), evidence.callers({ limit: 1 })],
+              }),
+            }),
+          ],
+        }),
+      }).pipe(Effect.provide(TestLayer))
 
-      assert.strictEqual(report.indexSummary.action, "skipped")
-      assert.strictEqual(report.totalDiagnostics, 0)
-      assert.strictEqual(report.totalSymbols, 0)
+      const packet = report.packets[0]
+      assert.isDefined(packet)
+      assert.strictEqual(packet.callers.length, 1)
+      assert.strictEqual(packet.inboundCallerCount, 5)
+      // weight 2 * (5 prod callers + 1) * 1.0 = 12
+      assert.strictEqual(packet.blastRadiusScore, 12)
     }),
+  )
+
+  it.effect(
+    "resolves relative Biome JSON paths against inputBaseDir for workspace-root piping",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const path = yield* Path.Path
+          const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-hydrate-base-" })
+          const pkgDir = path.join(rootDir, "packages", "a")
+          const srcDir = path.join(pkgDir, "src")
+          yield* fs.makeDirectory(srcDir, { recursive: true })
+          yield* fs.writeFileString(path.join(srcDir, "foo.ts"), "export const x = 1\n")
+
+          const rawJson = JSON.stringify({
+            diagnostics: [
+              {
+                severity: "error",
+                category: "lint/suspicious/noExplicitAny",
+                message: "Unexpected any",
+                location: {
+                  path: "packages/a/src/foo.ts",
+                  start: { line: 1, column: 1 },
+                  end: { line: 1, column: 10 },
+                },
+              },
+            ],
+          })
+
+          const diagnostics = yield* parseBiomeReportJson(rawJson, pkgDir, {
+            inputBaseDir: rootDir,
+          })
+
+          assert.strictEqual(diagnostics.length, 1)
+          assert.strictEqual(diagnostics[0]?.filePath, "src/foo.ts")
+          assert.strictEqual(diagnostics[0]?.absolutePath, path.join(srcDir, "foo.ts"))
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  )
+
+  it.effect(
+    "hydrates piped Biome JSON via hydrateFromBiomeJson and short-circuits empty input",
+    () =>
+      Effect.gen(function* () {
+        const TestLayer = Layer.mergeAll(
+          BiomeService.layerMock([]),
+          MockCodeGraphLayer({ contextsByLocation: new Map() }),
+        ).pipe(Layer.provideMerge(NodeServices.layer))
+
+        const report = yield* hydrateFromBiomeJson("/virtual", '{"diagnostics":[]}', {
+          splintConfigOverride: defineConfig({}),
+        }).pipe(Effect.provide(TestLayer))
+
+        assert.strictEqual(report.indexSummary.action, "skipped")
+        assert.strictEqual(report.totalDiagnostics, 0)
+      }),
   )
 })

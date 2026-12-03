@@ -1,65 +1,282 @@
 import { Effect, FileSystem, Path } from "effect"
-import { filterDiagnosticsByConfig, loadSlopGraphConfig, parseExcludePatterns } from "./config.js"
+import { loadSplintConfig } from "./configLoader.js"
 import {
   type BiomeError,
   type CodeGraphError,
   type ConfigError,
-  DiagnosticLocation,
+  exampleImportersRefKey,
+  type GitDiffError,
   HydratedDiagnostic,
   IndexSummary,
+  LintDiagnostic,
   locationKey,
-  type SlopReport,
+  moduleExportsRefKey,
+  RuleGuideEntry,
+  type SchemaProximity,
+  SharedEvidence,
+  type SplintReport,
   SymbolContext,
+  symbolRefKey,
 } from "./domain.js"
-import { classifyDiagnostic } from "./rulesCatalog.js"
-import { buildSlopReport, extractLineSnippet } from "./scoring.js"
+import {
+  type DiagnosticInput,
+  type MatchedPlan,
+  matchesPathPattern,
+  planDiagnosticEffect,
+  resolveHandlers,
+  type SplintConfig,
+} from "./handlers.js"
+import { buildSplintReport, extractLineSnippet } from "./scoring.js"
 import { BiomeService } from "./services/BiomeService.js"
-import { CodeGraphService } from "./services/CodeGraphService.js"
+import {
+  type BatchHydrationRequest,
+  CodeGraphService,
+  type ExampleImportersRefRequest,
+  type LocationHydrationPlan,
+  type ModuleExportsRefRequest,
+  type SymbolRefRequest,
+} from "./services/CodeGraphService.js"
+import { GitDiffService, type LineRange, rangeOverlaps } from "./services/GitDiffService.js"
 
 export interface AnalyzeOptions {
-  readonly configPath?: string | undefined
-  readonly includeTestCallers?: boolean | undefined
+  readonly splintConfigPath?: string | undefined
+  readonly splintConfigOverride?: SplintConfig | undefined
+  readonly biomeConfigPath?: string | undefined
+  readonly files?: ReadonlyArray<string> | undefined
+  readonly changed?: boolean | undefined
+  readonly diff?: boolean | undefined
+  readonly baseRef?: string | undefined
   readonly exclude?: ReadonlyArray<string> | undefined
+  readonly includeTestCallers?: boolean | undefined
 }
 
 const emptyContext = new SymbolContext({
   enclosingSymbol: null,
   callers: [],
   callees: [],
-  nearbySchemas: [],
+  nearbyTypes: [],
 })
 
-export const analyzeRepository = Effect.fn("slop-graph.analyzeRepository")(function* (
-  targetDir: string,
-  options?: AnalyzeOptions,
-): Effect.fn.Return<
-  SlopReport,
-  BiomeError | CodeGraphError | ConfigError,
-  BiomeService | CodeGraphService | FileSystem.FileSystem | Path.Path
+const emptySharedEvidence = new SharedEvidence({
+  symbols: [],
+  moduleExports: [],
+  exampleImporters: [],
+})
+
+const mergeOptionalLimit = (
+  current: { unlimited: boolean; limit: number | undefined },
+  incoming: number | undefined,
+): void => {
+  if (incoming === undefined) {
+    current.unlimited = true
+    current.limit = undefined
+    return
+  }
+  if (current.unlimited) {
+    return
+  }
+  current.limit = current.limit === undefined ? incoming : Math.max(current.limit, incoming)
+}
+
+export const buildBatchRequest = (
+  planned: ReadonlyArray<{ readonly diagnostic: LintDiagnostic; readonly matched: MatchedPlan }>,
+): {
+  readonly batchRequest: BatchHydrationRequest
+  readonly refKeysByDiagnosticIndex: ReadonlyArray<ReadonlyArray<string>>
+  readonly handlerRequestsTestCallers: boolean
+} => {
+  const locPlans = new Map<
+    string,
+    {
+      readonly key: string
+      readonly filePath: string
+      readonly line: number
+      wantCallers: boolean
+      callerLimit: { unlimited: boolean; limit: number | undefined }
+      wantCallees: boolean
+      wantCalleeSignatures: boolean
+      calleeLimit: { unlimited: boolean; limit: number | undefined }
+      wantNearbyTypes: boolean
+      nearbyTypeScopes: Set<SchemaProximity>
+      nearbyTypeLimit: { unlimited: boolean; limit: number | undefined }
+    }
+  >()
+
+  const symbolRefs = new Map<string, SymbolRefRequest>()
+  const moduleExportRefs = new Map<string, ModuleExportsRefRequest>()
+  const exampleImporterRefs = new Map<
+    string,
+    {
+      readonly refKey: string
+      readonly specifier: string
+      readonly limitState: { unlimited: boolean; limit: number | undefined }
+    }
+  >()
+  const refKeysByDiagnosticIndex: Array<Array<string>> = []
+  let handlerRequestsTestCallers = false
+
+  for (const entry of planned) {
+    const diag = entry.diagnostic
+    const locKey = locationKey(diag.filePath, diag.line)
+    let locPlan = locPlans.get(locKey)
+    if (locPlan === undefined) {
+      locPlan = {
+        key: locKey,
+        filePath: diag.filePath,
+        line: diag.line,
+        wantCallers: false,
+        callerLimit: { unlimited: false, limit: undefined },
+        wantCallees: false,
+        wantCalleeSignatures: false,
+        calleeLimit: { unlimited: false, limit: undefined },
+        wantNearbyTypes: false,
+        nearbyTypeScopes: new Set<SchemaProximity>(),
+        nearbyTypeLimit: { unlimited: false, limit: undefined },
+      }
+      locPlans.set(locKey, locPlan)
+    }
+
+    const diagRefKeys: Array<string> = []
+    const requests = entry.matched.plan.evidence ?? [{ _tag: "EnclosingSymbol" }]
+
+    for (const req of requests) {
+      switch (req._tag) {
+        case "EnclosingSymbol":
+          break
+        case "Callers":
+          locPlan.wantCallers = true
+          if (req.includeTests === true) {
+            handlerRequestsTestCallers = true
+          }
+          mergeOptionalLimit(locPlan.callerLimit, req.limit)
+          break
+        case "Callees":
+          locPlan.wantCallees = true
+          if (req.includeSignatures !== false) {
+            locPlan.wantCalleeSignatures = true
+          }
+          mergeOptionalLimit(locPlan.calleeLimit, req.limit)
+          break
+        case "NearbyTypes":
+          locPlan.wantNearbyTypes = true
+          for (const scope of req.scopes ?? ["same-file", "imported", "sibling"]) {
+            locPlan.nearbyTypeScopes.add(scope)
+          }
+          mergeOptionalLimit(locPlan.nearbyTypeLimit, req.limit)
+          break
+        case "Symbol": {
+          const refKey = symbolRefKey(req.filePath, req.symbolName)
+          diagRefKeys.push(refKey)
+          if (!symbolRefs.has(refKey)) {
+            symbolRefs.set(refKey, {
+              refKey,
+              filePath: req.filePath,
+              symbolName: req.symbolName,
+            })
+          }
+          break
+        }
+        case "ModuleExports": {
+          const refKey = moduleExportsRefKey(req.filePath)
+          diagRefKeys.push(refKey)
+          if (!moduleExportRefs.has(refKey)) {
+            moduleExportRefs.set(refKey, {
+              refKey,
+              filePath: req.filePath,
+            })
+          }
+          break
+        }
+        case "ExampleImporters": {
+          const refKey = exampleImportersRefKey(req.specifier)
+          diagRefKeys.push(refKey)
+          let existing = exampleImporterRefs.get(refKey)
+          if (existing === undefined) {
+            existing = {
+              refKey,
+              specifier: req.specifier,
+              limitState: { unlimited: false, limit: undefined },
+            }
+            exampleImporterRefs.set(refKey, existing)
+          }
+          mergeOptionalLimit(existing.limitState, req.limit)
+          break
+        }
+      }
+    }
+
+    refKeysByDiagnosticIndex.push(Array.from(new Set(diagRefKeys)))
+  }
+
+  const locationPlans: Array<LocationHydrationPlan> = Array.from(locPlans.values()).map((plan) => ({
+    key: plan.key,
+    filePath: plan.filePath,
+    line: plan.line,
+    wantCallers: plan.wantCallers,
+    callerLimit: plan.callerLimit.unlimited ? undefined : plan.callerLimit.limit,
+    wantCallees: plan.wantCallees,
+    wantCalleeSignatures: plan.wantCalleeSignatures,
+    calleeLimit: plan.calleeLimit.unlimited ? undefined : plan.calleeLimit.limit,
+    wantNearbyTypes: plan.wantNearbyTypes,
+    nearbyTypeScopes:
+      plan.nearbyTypeScopes.size > 0 ? Array.from(plan.nearbyTypeScopes) : undefined,
+    nearbyTypeLimit: plan.nearbyTypeLimit.unlimited ? undefined : plan.nearbyTypeLimit.limit,
+  }))
+
+  const finalizedExampleRefs: Array<ExampleImportersRefRequest> = Array.from(
+    exampleImporterRefs.values(),
+  ).map((entry) => ({
+    refKey: entry.refKey,
+    specifier: entry.specifier,
+    limit: entry.limitState.unlimited ? undefined : entry.limitState.limit,
+  }))
+
+  return {
+    batchRequest: {
+      locationPlans,
+      symbolRefs: Array.from(symbolRefs.values()),
+      moduleExportRefs: Array.from(moduleExportRefs.values()),
+      exampleImporterRefs: finalizedExampleRefs,
+    },
+    refKeysByDiagnosticIndex,
+    handlerRequestsTestCallers,
+  }
+}
+
+export const hydrateDiagnostics = Effect.fn("splint.hydrateDiagnostics")(function* (params: {
+  readonly targetDir: string
+  readonly diagnostics: ReadonlyArray<LintDiagnostic>
+  readonly config: SplintConfig
+  readonly configSource: string | null
+  readonly cliExclude?: ReadonlyArray<string> | undefined
+  readonly includeTestCallers?: boolean | undefined
+  readonly diffLinesByFile?: ReadonlyMap<string, ReadonlyArray<LineRange>> | undefined
+}): Effect.fn.Return<
+  SplintReport,
+  CodeGraphError | ConfigError,
+  CodeGraphService | FileSystem.FileSystem | Path.Path
 > {
-  const biome = yield* BiomeService
   const codeGraph = yield* CodeGraphService
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
+  const resolvedTarget = path.resolve(params.targetDir)
 
-  const resolvedTarget = path.resolve(targetDir)
-  const fileConfig = yield* loadSlopGraphConfig(resolvedTarget)
-  const cliExcludes = parseExcludePatterns(options?.exclude ?? [])
-  const mergedConfig = {
-    exclude: [...fileConfig.exclude, ...cliExcludes],
-    exemptions: fileConfig.exemptions,
+  const excludePatterns = [...(params.config.exclude ?? []), ...(params.cliExclude ?? [])]
+  const includedDiagnostics: Array<LintDiagnostic> = []
+  let excludedDiagnostics = 0
+
+  for (const diag of params.diagnostics) {
+    if (excludePatterns.some((pat) => matchesPathPattern(diag.filePath, pat))) {
+      excludedDiagnostics += 1
+      continue
+    }
+    includedDiagnostics.push(diag)
   }
 
-  const rawDiagnostics = yield* biome.check(resolvedTarget, options)
-  const {
-    kept: diagnostics,
-    excludedCount,
-    exemptedCount,
-  } = filterDiagnosticsByConfig(rawDiagnostics, mergedConfig)
-
-  if (diagnostics.length === 0) {
-    return buildSlopReport({
-      targetDir,
+  if (includedDiagnostics.length === 0) {
+    return buildSplintReport({
+      targetDir: params.targetDir,
+      configSource: params.configSource,
       indexSummary: new IndexSummary({
         action: "skipped",
         fileCount: 0,
@@ -67,38 +284,107 @@ export const analyzeRepository = Effect.fn("slop-graph.analyzeRepository")(funct
         edgeCount: 0,
       }),
       hydratedDiagnostics: [],
-      excludedDiagnostics: excludedCount,
-      exemptedDiagnostics: exemptedCount,
+      ruleGuide: [],
+      sharedEvidence: emptySharedEvidence,
+      excludedDiagnostics,
+      diffFilteredDiagnostics: 0,
+      skippedDiagnostics: 0,
+      includeTestCallers: params.includeTestCallers,
     })
   }
 
-  const locations = diagnostics.map(
-    (diag) =>
-      new DiagnosticLocation({
-        filePath: diag.filePath,
-        line: diag.line,
-      }),
-  )
-
-  const uniqueAbsolutePaths = Array.from(new Set(diagnostics.map((d) => d.absolutePath)))
-
-  const [{ indexSummary, contexts: contextsByLoc }, fileEntries] = yield* Effect.all(
-    [
-      codeGraph.ensureIndexedAndHydrate(resolvedTarget, locations),
-      Effect.forEach(
-        uniqueAbsolutePaths,
-        (absPath) =>
-          fs.readFileString(absPath).pipe(
-            Effect.map((content) => [absPath, content] as const),
-            Effect.orElseSucceed(() => [absPath, null] as const),
-          ),
-        { concurrency: 8 },
+  const uniqueAbsolutePaths = Array.from(new Set(includedDiagnostics.map((d) => d.absolutePath)))
+  const fileEntries = yield* Effect.forEach(
+    uniqueAbsolutePaths,
+    (absPath) =>
+      fs.readFileString(absPath).pipe(
+        Effect.map((content) => [absPath, content] as const),
+        Effect.orElseSucceed(() => [absPath, null] as const),
       ),
-    ],
-    { concurrency: 2 },
+    { concurrency: 8 },
   )
-
   const fileContents = new Map<string, string | null>(fileEntries)
+
+  const handlers = resolveHandlers(params.config)
+  const planned: Array<{ readonly diagnostic: LintDiagnostic; readonly matched: MatchedPlan }> = []
+  let skippedDiagnostics = 0
+  const ruleGuideById = new Map<string, RuleGuideEntry>()
+
+  for (const rawDiag of includedDiagnostics) {
+    const content = fileContents.get(rawDiag.absolutePath) ?? null
+    const sourceLine =
+      rawDiag.sourceLine ??
+      (content !== null ? (content.split(/\r?\n/)[rawDiag.line - 1] ?? null) : null)
+
+    const diagInput: DiagnosticInput = {
+      filePath: rawDiag.filePath,
+      absolutePath: rawDiag.absolutePath,
+      line: rawDiag.line,
+      column: rawDiag.column,
+      endLine: rawDiag.endLine,
+      endColumn: rawDiag.endColumn,
+      category: rawDiag.category,
+      severity: rawDiag.severity,
+      message: rawDiag.message,
+      sourceLine,
+    }
+
+    const matchResult = yield* planDiagnosticEffect(diagInput, handlers, params.configSource)
+    if (matchResult === "skip") {
+      skippedDiagnostics += 1
+      continue
+    }
+
+    const enrichedDiag = new LintDiagnostic({
+      ...rawDiag,
+      ruleId: matchResult.handlerId,
+      sourceLine,
+    })
+
+    if (matchResult.plan.intent !== undefined && !ruleGuideById.has(matchResult.handlerId)) {
+      ruleGuideById.set(
+        matchResult.handlerId,
+        new RuleGuideEntry({
+          ruleId: matchResult.handlerId,
+          title: matchResult.plan.title ?? matchResult.handlerId,
+          intent: matchResult.plan.intent,
+          avoid: matchResult.plan.avoid ?? null,
+          preferred: matchResult.plan.preferred ?? null,
+          weight: matchResult.weight,
+        }),
+      )
+    }
+
+    planned.push({ diagnostic: enrichedDiag, matched: matchResult })
+  }
+
+  if (planned.length === 0) {
+    return buildSplintReport({
+      targetDir: params.targetDir,
+      configSource: params.configSource,
+      indexSummary: new IndexSummary({
+        action: "skipped",
+        fileCount: 0,
+        nodeCount: 0,
+        edgeCount: 0,
+      }),
+      hydratedDiagnostics: [],
+      ruleGuide: [],
+      sharedEvidence: emptySharedEvidence,
+      excludedDiagnostics,
+      diffFilteredDiagnostics: 0,
+      skippedDiagnostics,
+      includeTestCallers: params.includeTestCallers,
+    })
+  }
+
+  const { batchRequest, refKeysByDiagnosticIndex, handlerRequestsTestCallers } =
+    buildBatchRequest(planned)
+  const {
+    indexSummary,
+    contexts: contextsByLoc,
+    sharedEvidence,
+  } = yield* codeGraph.ensureIndexedAndHydrate(resolvedTarget, batchRequest)
 
   const symbolLinesByGroup = new Map<
     string,
@@ -110,26 +396,44 @@ export const analyzeRepository = Effect.fn("slop-graph.analyzeRepository")(funct
     }
   >()
 
-  const hydratedDiagnostics = diagnostics.map((diagnostic) => {
+  const hydratedDiagnostics: Array<HydratedDiagnostic> = []
+  let diffFilteredDiagnostics = 0
+
+  for (let idx = 0; idx < planned.length; idx += 1) {
+    const entry = planned[idx]
+    if (entry === undefined) {
+      continue
+    }
+    const diagnostic = entry.diagnostic
+    const matched = entry.matched
     const context =
       contextsByLoc.get(locationKey(diagnostic.filePath, diagnostic.line)) ?? emptyContext
     const symbol = context.enclosingSymbol
+    const symbolStart = symbol?.startLine ?? diagnostic.line
+    const symbolEnd = symbol?.endLine ?? diagnostic.endLine
+
+    if (params.diffLinesByFile !== undefined) {
+      const changedRanges = params.diffLinesByFile.get(diagnostic.filePath)
+      if (changedRanges === undefined || !rangeOverlaps(symbolStart, symbolEnd, changedRanges)) {
+        diffFilteredDiagnostics += 1
+        continue
+      }
+    }
+
     const symbolName = symbol?.name ?? "<module>"
-    const startLine = symbol?.startLine ?? diagnostic.line
-    const endLine = symbol?.endLine ?? diagnostic.endLine
-    const groupKey = `${diagnostic.filePath}::${symbolName}::${startLine}`
+    const groupKey = `${diagnostic.filePath}::${symbolName}::${symbolStart}`
 
     const existing = symbolLinesByGroup.get(groupKey)
     if (existing === undefined) {
       symbolLinesByGroup.set(groupKey, {
         absolutePath: diagnostic.absolutePath,
-        startLine,
-        endLine,
+        startLine: symbolStart,
+        endLine: symbolEnd,
         flaggedLines: new Set([diagnostic.line]),
       })
     } else {
-      existing.startLine = Math.min(existing.startLine, startLine)
-      existing.endLine = Math.max(existing.endLine, endLine)
+      existing.startLine = Math.min(existing.startLine, symbolStart)
+      existing.endLine = Math.max(existing.endLine, symbolEnd)
       existing.flaggedLines.add(diagnostic.line)
     }
 
@@ -145,18 +449,19 @@ export const analyzeRepository = Effect.fn("slop-graph.analyzeRepository")(funct
           )
         : null
 
-    const ruleMeta = classifyDiagnostic(diagnostic.category, diagnostic.message)
-    const remediationHint =
-      ruleMeta?.remediationHint ??
-      "Tighten the type contract at the boundary and align callers with the domain schema."
-
-    return new HydratedDiagnostic({
-      diagnostic,
-      context,
-      sourceSnippet: snippet,
-      remediationHint,
-    })
-  })
+    hydratedDiagnostics.push(
+      new HydratedDiagnostic({
+        diagnostic,
+        handlerId: matched.handlerId,
+        ruleWeight: matched.weight,
+        context,
+        referenceKeys: [...(refKeysByDiagnosticIndex[idx] ?? [])],
+        sourceSnippet: snippet,
+        remediationHint: matched.plan.remediationHint ?? null,
+        checklist: [...(matched.plan.checklist ?? [])],
+      }),
+    )
+  }
 
   const symbolSnippets = new Map<string, string>()
   for (const [groupKey, span] of symbolLinesByGroup) {
@@ -170,13 +475,113 @@ export const analyzeRepository = Effect.fn("slop-graph.analyzeRepository")(funct
     }
   }
 
-  return buildSlopReport({
-    targetDir,
+  return buildSplintReport({
+    targetDir: params.targetDir,
+    configSource: params.configSource,
     indexSummary,
     hydratedDiagnostics,
+    ruleGuide: Array.from(ruleGuideById.values()),
+    sharedEvidence,
+    excludedDiagnostics,
+    diffFilteredDiagnostics,
+    skippedDiagnostics,
     symbolSnippets,
+    includeTestCallers: params.includeTestCallers ?? handlerRequestsTestCallers,
+  })
+})
+
+export const analyzeRepository = Effect.fn("splint.analyzeRepository")(function* (
+  targetDir: string,
+  options?: AnalyzeOptions,
+): Effect.fn.Return<
+  SplintReport,
+  BiomeError | CodeGraphError | ConfigError | GitDiffError,
+  BiomeService | CodeGraphService | GitDiffService | FileSystem.FileSystem | Path.Path
+> {
+  const biome = yield* BiomeService
+  const gitDiff = yield* GitDiffService
+  const path = yield* Path.Path
+
+  const resolvedTarget = path.resolve(targetDir)
+  const loaded =
+    options?.splintConfigOverride !== undefined
+      ? { config: options.splintConfigOverride, configPath: null }
+      : yield* loadSplintConfig(resolvedTarget, options?.splintConfigPath)
+
+  const useChanged = options?.changed === true || options?.diff === true
+  let targetFiles = options?.files
+  let diffLinesByFile: ReadonlyMap<string, ReadonlyArray<LineRange>> | undefined
+
+  if (useChanged) {
+    const diffResult = yield* gitDiff.getChangedWorktree(resolvedTarget, options?.baseRef)
+    if (diffResult.changedFiles.length === 0) {
+      return buildSplintReport({
+        targetDir,
+        configSource: loaded.configPath,
+        indexSummary: new IndexSummary({
+          action: "skipped",
+          fileCount: 0,
+          nodeCount: 0,
+          edgeCount: 0,
+        }),
+        hydratedDiagnostics: [],
+        ruleGuide: [],
+        sharedEvidence: emptySharedEvidence,
+        includeTestCallers: options?.includeTestCallers,
+      })
+    }
+    targetFiles = diffResult.changedFiles
+    if (options?.diff === true) {
+      diffLinesByFile = diffResult.changedLinesByFile
+    }
+  }
+
+  const diagnostics = yield* biome.check(resolvedTarget, {
+    biomeConfigPath: options?.biomeConfigPath,
+    files: targetFiles,
+  })
+
+  return yield* hydrateDiagnostics({
+    targetDir,
+    diagnostics,
+    config: loaded.config,
+    configSource: loaded.configPath,
+    cliExclude: options?.exclude,
     includeTestCallers: options?.includeTestCallers,
-    excludedDiagnostics: excludedCount,
-    exemptedDiagnostics: exemptedCount,
+    diffLinesByFile,
+  })
+})
+
+export const hydrateFromBiomeJson = Effect.fn("splint.hydrateFromBiomeJson")(function* (
+  targetDir: string,
+  rawBiomeJson: string,
+  options?: Omit<AnalyzeOptions, "biomeConfigPath" | "files" | "changed" | "diff" | "baseRef"> & {
+    readonly inputBaseDir?: string | undefined
+  },
+): Effect.fn.Return<
+  SplintReport,
+  BiomeError | CodeGraphError | ConfigError,
+  BiomeService | CodeGraphService | FileSystem.FileSystem | Path.Path
+> {
+  const biome = yield* BiomeService
+  const path = yield* Path.Path
+  const resolvedTarget = path.resolve(targetDir)
+
+  const loaded =
+    options?.splintConfigOverride !== undefined
+      ? { config: options.splintConfigOverride, configPath: null }
+      : yield* loadSplintConfig(resolvedTarget, options?.splintConfigPath)
+
+  const diagnostics = yield* biome.parseJson(rawBiomeJson, resolvedTarget, {
+    inputBaseDir: options?.inputBaseDir ?? process.cwd(),
+  })
+
+  return yield* hydrateDiagnostics({
+    targetDir,
+    diagnostics,
+    config: loaded.config,
+    configSource: loaded.configPath,
+    cliExclude: options?.exclude,
+    includeTestCallers: options?.includeTestCallers,
   })
 })

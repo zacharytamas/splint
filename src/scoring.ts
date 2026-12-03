@@ -4,10 +4,11 @@ import {
   type HydratedDiagnostic,
   type IndexSummary,
   RankedSymbolPacket,
+  type RuleGuideEntry,
   type SchemaCandidate,
-  SlopReport,
+  SharedEvidence,
+  SplintReport,
 } from "./domain.js"
-import { getRuleSeverityWeight } from "./rulesCatalog.js"
 
 interface SymbolAccumulator {
   readonly filePath: string
@@ -18,8 +19,12 @@ interface SymbolAccumulator {
   signature: string | null
   readonly rules: Set<string>
   readonly callersByKey: Map<string, CallerEdge>
+  totalProdCallers: number
+  totalTestCallers: number
   readonly calleesByKey: Map<string, CalleeEdge>
-  readonly schemasByKey: Map<string, SchemaCandidate>
+  readonly typesByKey: Map<string, SchemaCandidate>
+  readonly referenceKeys: Set<string>
+  readonly checklist: Set<string>
   readonly diagnostics: Array<HydratedDiagnostic>
   sourceSnippet: string | null
 }
@@ -27,70 +32,85 @@ interface SymbolAccumulator {
 const TEST_FILE_PATTERN =
   /(?:^|\/)(?:__tests__|tests?|spec)(?:\/|$)|\.(?:test|spec)\.[cm]?[jt]sx?$/i
 
-const PASSIVE_TYPE_SYMBOL_KINDS: ReadonlySet<string> = new Set(["interface", "type_alias"])
+const PASSIVE_SYMBOL_KINDS: ReadonlySet<string> = new Set(["interface", "type_alias"])
 
 export const isTestFilePath = (filePath: string): boolean =>
   TEST_FILE_PATTERN.test(filePath.replaceAll("\\", "/"))
 
-export const computeRuleDiminishingFactor = (count: number): number => {
-  if (count <= 0) {
-    return 0
+export const computeWeightedViolations = (
+  diagnostics: ReadonlyArray<HydratedDiagnostic>,
+): number => {
+  const countsByRule = new Map<string, { count: number; weight: number }>()
+  for (const item of diagnostics) {
+    const key = item.handlerId
+    const existing = countsByRule.get(key)
+    if (existing === undefined) {
+      countsByRule.set(key, { count: 1, weight: item.ruleWeight })
+    } else {
+      existing.count += 1
+      existing.weight = Math.max(existing.weight, item.ruleWeight)
+    }
   }
-  if (count === 1) {
-    return 1
-  }
-  if (count === 2) {
-    return 1.5
-  }
-  return 1.5 + (count - 2) * 0.25
-}
 
-export const computeWeightedViolations = (ruleIds: ReadonlyArray<string>): number => {
-  if (ruleIds.length === 0) {
-    return 0
-  }
-  const countsByRule = new Map<string, number>()
-  for (const ruleId of ruleIds) {
-    countsByRule.set(ruleId, (countsByRule.get(ruleId) ?? 0) + 1)
-  }
   let total = 0
-  for (const [ruleId, count] of countsByRule) {
-    total += getRuleSeverityWeight(ruleId) * computeRuleDiminishingFactor(count)
+  for (const entry of countsByRule.values()) {
+    let repeatMultiplier = 1
+    if (entry.count >= 2) {
+      repeatMultiplier += 0.5
+    }
+    if (entry.count >= 3) {
+      repeatMultiplier += (entry.count - 2) * 0.25
+    }
+    total += entry.weight * repeatMultiplier
   }
   return Math.round(total * 100) / 100
 }
 
-export const computeCallerFactor = (inboundCallerCount: number): number =>
-  inboundCallerCount > 0 ? inboundCallerCount + 1 : 0.5
-
-export const computeSymbolKindFactor = (symbolKind: string): 0.5 | 1 =>
-  PASSIVE_TYPE_SYMBOL_KINDS.has(symbolKind) ? 0.5 : 1
-
-export interface BlastRadiusScoreInput {
-  readonly ruleIds: ReadonlyArray<string>
-  readonly inboundCallerCount: number
-  readonly symbolKind?: string | undefined
+export const computeBlastRadiusScore = (
+  weightedViolations: number,
+  effectiveCallerCount: number,
+  symbolKind = "function",
+): number => {
+  const callerFactor = effectiveCallerCount > 0 ? effectiveCallerCount + 1 : 0.5
+  const kindFactor = PASSIVE_SYMBOL_KINDS.has(symbolKind) ? 0.5 : 1
+  return Math.max(1, Math.round(weightedViolations * callerFactor * kindFactor))
 }
 
-export const computeBlastRadiusScore = (input: BlastRadiusScoreInput): number => {
-  if (input.ruleIds.length === 0) {
-    return 0
-  }
-  const weighted = computeWeightedViolations(input.ruleIds)
-  const callerFactor = computeCallerFactor(input.inboundCallerCount)
-  const kindFactor = computeSymbolKindFactor(input.symbolKind ?? "function")
-  return Math.max(1, Math.round(weighted * callerFactor * kindFactor))
+const pruneSharedEvidence = (
+  shared: SharedEvidence,
+  packets: ReadonlyArray<RankedSymbolPacket>,
+): SharedEvidence => {
+  const activeKeys = new Set(packets.flatMap((packet) => packet.referenceKeys))
+  return new SharedEvidence({
+    symbols: shared.symbols.filter((s) => activeKeys.has(s.refKey)),
+    moduleExports: shared.moduleExports.filter((m) => activeKeys.has(m.refKey)),
+    exampleImporters: shared.exampleImporters.filter((e) => activeKeys.has(e.refKey)),
+  })
 }
 
-export const buildSlopReport = (params: {
+const pruneRuleGuide = (
+  ruleGuide: ReadonlyArray<RuleGuideEntry>,
+  packets: ReadonlyArray<RankedSymbolPacket>,
+): Array<RuleGuideEntry> => {
+  const activeRules = new Set(packets.flatMap((packet) => packet.rules))
+  return ruleGuide
+    .filter((entry) => activeRules.has(entry.ruleId))
+    .sort((a, b) => a.ruleId.localeCompare(b.ruleId))
+}
+
+export const buildSplintReport = (params: {
   readonly targetDir: string
+  readonly configSource: string | null
   readonly indexSummary: IndexSummary
   readonly hydratedDiagnostics: ReadonlyArray<HydratedDiagnostic>
+  readonly ruleGuide: ReadonlyArray<RuleGuideEntry>
+  readonly sharedEvidence: SharedEvidence
+  readonly excludedDiagnostics?: number | undefined
+  readonly diffFilteredDiagnostics?: number | undefined
+  readonly skippedDiagnostics?: number | undefined
   readonly symbolSnippets?: ReadonlyMap<string, string> | undefined
   readonly includeTestCallers?: boolean | undefined
-  readonly excludedDiagnostics?: number | undefined
-  readonly exemptedDiagnostics?: number | undefined
-}): SlopReport => {
+}): SplintReport => {
   const buckets = new Map<string, SymbolAccumulator>()
 
   for (const item of params.hydratedDiagnostics) {
@@ -112,8 +132,12 @@ export const buildSlopReport = (params: {
         signature: symbol?.signature ?? null,
         rules: new Set<string>(),
         callersByKey: new Map<string, CallerEdge>(),
+        totalProdCallers: 0,
+        totalTestCallers: 0,
         calleesByKey: new Map<string, CalleeEdge>(),
-        schemasByKey: new Map<string, SchemaCandidate>(),
+        typesByKey: new Map<string, SchemaCandidate>(),
+        referenceKeys: new Set<string>(),
+        checklist: new Set<string>(),
         diagnostics: [],
         sourceSnippet: params.symbolSnippets?.get(groupKey) ?? item.sourceSnippet,
       }
@@ -126,14 +150,27 @@ export const buildSlopReport = (params: {
       }
     }
 
-    acc.rules.add(item.diagnostic.ruleId)
+    acc.rules.add(item.handlerId)
     acc.diagnostics.push(item)
+
+    for (const refKey of item.referenceKeys) {
+      acc.referenceKeys.add(refKey)
+    }
+    for (const step of item.checklist) {
+      acc.checklist.add(step)
+    }
 
     for (const caller of item.context.callers) {
       const callerKey = `${caller.filePath}:${caller.startLine}:${caller.symbolName}`
       if (!acc.callersByKey.has(callerKey)) {
         acc.callersByKey.set(callerKey, caller)
       }
+    }
+    if (item.context.totalProdCallers !== undefined) {
+      acc.totalProdCallers = Math.max(acc.totalProdCallers, item.context.totalProdCallers)
+    }
+    if (item.context.totalTestCallers !== undefined) {
+      acc.totalTestCallers = Math.max(acc.totalTestCallers, item.context.totalTestCallers)
     }
 
     for (const callee of item.context.callees) {
@@ -143,10 +180,10 @@ export const buildSlopReport = (params: {
       }
     }
 
-    for (const schema of item.context.nearbySchemas) {
-      const schemaKey = `${schema.filePath}:${schema.startLine}:${schema.name}`
-      if (!acc.schemasByKey.has(schemaKey)) {
-        acc.schemasByKey.set(schemaKey, schema)
+    for (const candidate of item.context.nearbyTypes) {
+      const schemaKey = `${candidate.filePath}:${candidate.startLine}:${candidate.name}`
+      if (!acc.typesByKey.has(schemaKey)) {
+        acc.typesByKey.set(schemaKey, candidate)
       }
     }
   }
@@ -160,7 +197,7 @@ export const buildSlopReport = (params: {
     const callees = Array.from(acc.calleesByKey.values()).sort((a, b) =>
       `${a.filePath}:${a.startLine}`.localeCompare(`${b.filePath}:${b.startLine}`),
     )
-    const nearbySchemas = Array.from(acc.schemasByKey.values())
+    const nearbyTypes = Array.from(acc.typesByKey.values())
     const sortedDiagnostics = [...acc.diagnostics].sort((a, b) => {
       if (a.diagnostic.line !== b.diagnostic.line) {
         return a.diagnostic.line - b.diagnostic.line
@@ -168,18 +205,17 @@ export const buildSlopReport = (params: {
       return a.diagnostic.column - b.diagnostic.column
     })
     const violations = sortedDiagnostics.length
-    const ruleIds = sortedDiagnostics.map((item) => item.diagnostic.ruleId)
-    const weightedViolations = computeWeightedViolations(ruleIds)
-    const inboundCallerCount = callers.length
-    const testCallerCount = testCallers.length
+    const weightedViolations = computeWeightedViolations(sortedDiagnostics)
+    const inboundCallerCount = Math.max(callers.length, acc.totalProdCallers)
+    const testCallerCount = Math.max(testCallers.length, acc.totalTestCallers)
     const effectiveCallers = params.includeTestCallers
       ? inboundCallerCount + testCallerCount
       : inboundCallerCount
-    const blastRadiusScore = computeBlastRadiusScore({
-      ruleIds,
-      inboundCallerCount: effectiveCallers,
-      symbolKind: acc.symbolKind,
-    })
+    const blastRadiusScore = computeBlastRadiusScore(
+      weightedViolations,
+      effectiveCallers,
+      acc.symbolKind,
+    )
 
     return {
       filePath: acc.filePath,
@@ -197,8 +233,10 @@ export const buildSlopReport = (params: {
       callers,
       testCallers,
       callees,
-      nearbySchemas,
+      nearbyTypes,
+      referenceKeys: Array.from(acc.referenceKeys).sort(),
       sourceSnippet: acc.sourceSnippet,
+      checklist: Array.from(acc.checklist),
       diagnostics: sortedDiagnostics,
     }
   })
@@ -233,19 +271,23 @@ export const buildSlopReport = (params: {
 
   const totalBlastRadius = packets.reduce<number>((sum, packet) => sum + packet.blastRadiusScore, 0)
 
-  return new SlopReport({
+  return new SplintReport({
     targetDir: params.targetDir,
+    configSource: params.configSource,
     indexSummary: params.indexSummary,
     totalDiagnostics: params.hydratedDiagnostics.length,
     excludedDiagnostics: params.excludedDiagnostics ?? 0,
-    exemptedDiagnostics: params.exemptedDiagnostics ?? 0,
+    diffFilteredDiagnostics: params.diffFilteredDiagnostics ?? 0,
+    skippedDiagnostics: params.skippedDiagnostics ?? 0,
     totalSymbols: packets.length,
     totalBlastRadius,
+    ruleGuide: pruneRuleGuide(params.ruleGuide, packets),
+    sharedEvidence: pruneSharedEvidence(params.sharedEvidence, packets),
     packets,
   })
 }
 
-export interface SlopFilterOptions {
+export interface SplintFilterOptions {
   readonly rule?: string | undefined
   readonly minCallers?: number | undefined
   readonly file?: string | undefined
@@ -258,7 +300,10 @@ const matchesRuleFilter = (ruleId: string, filter: string): boolean => {
   return lowerRule === needle || lowerRule.endsWith(`/${needle}`)
 }
 
-export const filterSlopReport = (report: SlopReport, options: SlopFilterOptions): SlopReport => {
+export const filterSplintReport = (
+  report: SplintReport,
+  options: SplintFilterOptions,
+): SplintReport => {
   const ruleFilter = options.rule
   const minCallers = options.minCallers
   const fileFilter = options.file?.replaceAll("\\", "/")
@@ -288,7 +333,11 @@ export const filterSlopReport = (report: SlopReport, options: SlopFilterOptions)
 
     const diagnostics =
       ruleFilter !== undefined
-        ? packet.diagnostics.filter((item) => matchesRuleFilter(item.diagnostic.ruleId, ruleFilter))
+        ? packet.diagnostics.filter(
+            (item) =>
+              matchesRuleFilter(item.handlerId, ruleFilter) ||
+              matchesRuleFilter(item.diagnostic.category, ruleFilter),
+          )
         : packet.diagnostics
 
     if (diagnostics.length === 0) {
@@ -296,14 +345,15 @@ export const filterSlopReport = (report: SlopReport, options: SlopFilterOptions)
     }
 
     const violations = diagnostics.length
-    const ruleIds = diagnostics.map((d) => d.diagnostic.ruleId)
-    const weightedViolations = computeWeightedViolations(ruleIds)
-    const rules = Array.from(new Set(ruleIds)).sort()
-    const blastRadiusScore = computeBlastRadiusScore({
-      ruleIds,
-      inboundCallerCount: effectiveCallers,
-      symbolKind: packet.symbolKind,
-    })
+    const weightedViolations = computeWeightedViolations(diagnostics)
+    const rules = Array.from(new Set(diagnostics.map((d) => d.handlerId))).sort()
+    const referenceKeys = Array.from(new Set(diagnostics.flatMap((d) => d.referenceKeys))).sort()
+    const checklist = Array.from(new Set(diagnostics.flatMap((d) => d.checklist)))
+    const blastRadiusScore = computeBlastRadiusScore(
+      weightedViolations,
+      effectiveCallers,
+      packet.symbolKind,
+    )
 
     matched.push(
       new RankedSymbolPacket({
@@ -312,6 +362,8 @@ export const filterSlopReport = (report: SlopReport, options: SlopFilterOptions)
         weightedViolations,
         blastRadiusScore,
         rules,
+        referenceKeys,
+        checklist,
         diagnostics: [...diagnostics],
       }),
     )
@@ -348,14 +400,18 @@ export const filterSlopReport = (report: SlopReport, options: SlopFilterOptions)
   const totalDiagnostics = packets.reduce<number>((sum, packet) => sum + packet.violations, 0)
   const totalBlastRadius = packets.reduce<number>((sum, packet) => sum + packet.blastRadiusScore, 0)
 
-  return new SlopReport({
+  return new SplintReport({
     targetDir: report.targetDir,
+    configSource: report.configSource,
     indexSummary: report.indexSummary,
     totalDiagnostics,
     excludedDiagnostics: report.excludedDiagnostics,
-    exemptedDiagnostics: report.exemptedDiagnostics,
+    diffFilteredDiagnostics: report.diffFilteredDiagnostics,
+    skippedDiagnostics: report.skippedDiagnostics,
     totalSymbols: packets.length,
     totalBlastRadius,
+    ruleGuide: pruneRuleGuide(report.ruleGuide, packets),
+    sharedEvidence: pruneSharedEvidence(report.sharedEvidence, packets),
     packets,
   })
 }
