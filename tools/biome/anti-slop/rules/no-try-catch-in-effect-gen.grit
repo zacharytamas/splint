@@ -1,0 +1,13 @@
+language js(typescript)
+
+or {
+  `try { $try_body } catch ($err) { $catch_body }`,
+  `try { $try_body } catch { $catch_body }`
+} as $stmt where {
+  $stmt <: within or {
+    `Effect.gen($gen_args)`,
+    `Effect.fn($fn_name)($fn_body)`,
+    `Effect.fnUntraced($fn_body)`
+  },
+  register_diagnostic(span=$stmt, message="Avoid raw `try/catch` inside `Effect.gen` or `Effect.fn`. Wrap throwing code in `Effect.try` / `Effect.tryPromise` and recover with typed `Effect.catchTag` or `Effect.catch`.", severity="error")
+}

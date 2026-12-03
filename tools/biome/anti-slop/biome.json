@@ -1,0 +1,48 @@
+{
+  "$schema": "../../../node_modules/@biomejs/biome/configuration_schema.json",
+  "root": false,
+  "files": {
+    "includes": ["**", "!**/node_modules", "!**/dist", "!**/.codegraph"]
+  },
+  "plugins": [
+    "./rules/no-chained-type-assertions.grit",
+    "./rules/no-conditional-empty-object-spread.grit",
+    "./rules/no-known-value-widening.grit",
+    "./rules/no-module-mocking.grit",
+    "./rules/no-object-parameters.grit",
+    "./rules/no-reflect-apply.grit",
+    "./rules/no-reflect-get.grit",
+    "./rules/no-runtime-typeof.grit",
+    "./rules/no-shape-in-symbol-names.grit",
+    "./rules/no-unknown-returns.grit",
+    "./rules/no-unknown-type-aliases.grit",
+    "./rules/no-unsafe-dictionary-type.grit",
+    "./rules/no-json-parse-assertion.grit",
+    "./rules/no-try-catch-in-effect-gen.grit"
+  ],
+  "formatter": {
+    "enabled": false
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "none",
+      "complexity": {
+        "noBannedTypes": "error",
+        "noUselessTypeConstraint": "error"
+      },
+      "nursery": {
+        "noMisleadingReturnType": "error",
+        "noUnsafeTypeAssertion": "error"
+      },
+      "style": {
+        "noNonNullAssertion": "error",
+        "useAsConstAssertion": "error",
+        "useReduceTypeParameter": "error"
+      },
+      "suspicious": {
+        "noExplicitAny": "error"
+      }
+    }
+  }
+}

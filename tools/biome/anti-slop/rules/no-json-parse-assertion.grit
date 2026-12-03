@@ -1,0 +1,9 @@
+language js(typescript)
+
+or {
+  `JSON.parse($input) as $target`,
+  `(JSON.parse($input)) as $target`
+} as $assertion where {
+  not $target <: `const`,
+  register_diagnostic(span=$assertion, message="Avoid asserting `JSON.parse(...)` directly. Decode JSON payloads with Effect `Schema.decodeUnknownEffect` and `Schema.fromJsonString` so malformed input becomes a typed error.", severity="error")
+}
