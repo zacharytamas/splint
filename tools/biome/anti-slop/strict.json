@@ -1,5 +1,5 @@
 {
-  "plugins": ["splint/presets/anti-slop-strict"],
+  "plugins": ["@zacharytamas/splint/presets/anti-slop-strict"],
   "linter": {
     "enabled": true,
     "rules": {

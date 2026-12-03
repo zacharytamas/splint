@@ -41,7 +41,7 @@ const ensureSplintPackageResolver = Effect.fn("ConfigLoader.ensureSplintPackageR
 
     const hookSource = [
       "export async function resolve(specifier, context, nextResolve) {",
-      '  if (specifier === "splint") {',
+      '  if (specifier === "@zacharytamas/splint" || specifier === "splint") {',
       `    return { url: ${JSON.stringify(resolvedEntryUrl)}, shortCircuit: true }`,
       "  }",
       "  return nextResolve(specifier, context)",
@@ -234,9 +234,13 @@ export const loadSplintConfig = Effect.fn("ConfigLoader.loadSplintConfig")(funct
     try: () => tsImport(pathToFileURL(configFilePath).href, import.meta.url),
     catch: (cause) => {
       const detail = cause instanceof Error ? cause.message : String(cause)
-      const hint = detail.includes("Cannot find module 'splint'")
-        ? ' (Hint: rename to `splint.config.mts`, add `"type": "module"` to package.json, or install `splint` as a devDependency.)'
-        : ""
+      const hint =
+        detail.includes("Cannot find module 'splint'") ||
+        detail.includes("Cannot find package 'splint'") ||
+        detail.includes("Cannot find module '@zacharytamas/splint'") ||
+        detail.includes("Cannot find package '@zacharytamas/splint'")
+          ? ' (Hint: rename to `splint.config.mts`, add `"type": "module"` to package.json, or install `@zacharytamas/splint` as a devDependency.)'
+          : ""
       return new ConfigError({
         message: `Failed to load ${configFilePath}: ${detail}${hint}`,
         configPath: configFilePath,

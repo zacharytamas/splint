@@ -8,29 +8,73 @@ A bare linter diagnostic tells an agent _what_ failed on a line — forcing it t
 
 ---
 
-## Quick Start
+## Install & Quick Start
+
+Requires Node.js >= 22.12 and Biome >= 2.6.
 
 ```bash
-pnpm install
-pnpm build
+pnpm add -D @zacharytamas/splint
 
-# 1. Rank hotspots on the included fixture repo (uses fixtures/sample-app/biome.json + splint.config.ts)
-node dist/cli.js rank fixtures/sample-app
+# 1. Rank hotspots by weighted blast radius
+pnpm exec splint rank .
 
-# 2. Emit hydrated Markdown repair packets
-node dist/cli.js check fixtures/sample-app --format agent-md --limit 5
+# 2. Emit hydrated Markdown repair packets (exits 1 on error-level findings, 2 on tool/config errors)
+pnpm exec splint check . --format agent-md --limit 5
 
 # 3. Pipe Biome JSON directly into splint
-./node_modules/.bin/biome lint --reporter=json --max-diagnostics=none fixtures/sample-app \
-  | node dist/cli.js hydrate fixtures/sample-app
+pnpm exec biome lint --reporter=json --max-diagnostics=none . \
+  | pnpm exec splint hydrate .
 ```
 
-Link `splint` globally in pnpm 10+:
+### What the Output Looks Like
 
-```bash
-pnpm build
-pnpm link
-```
+````markdown
+# Splint Repair Packets
+
+- **Summary:** 13 diagnostic(s) across 12 symbol(s), ordered highest blast radius first (showing top 1 of 12).
+- **Repair discipline:** Fix the underlying type boundary. Never evade rules with out-parameters (`fooInto(..., out)`), generic `<T>(x: T): T` cast wrappers (`as T`), widened types (`Record<string, unknown>` / `object`), or blind `biome-ignore`.
+
+## Priority Leaderboard
+
+| Rank |  Score | Violations | Prod Callers | Symbol      | Location                               | Rules              |
+| ---: | -----: | ---------: | -----------: | ----------- | -------------------------------------- | ------------------ |
+|   #1 | **33** |          1 |           10 | `parseJson` | `packages/runtime/src/store/json.ts:8` | no-unknown-returns |
+
+## Rule Guide
+
+### `anti-slop/no-unknown-returns` (weight 3) — Never return `unknown` (or `Promise<unknown>`) from exported APIs
+
+- **Intent:** Returning `unknown` across a module boundary pushes parsing responsibility onto every inbound caller, multiplying ad-hoc casts and `typeof` checks across the codebase.
+- **Preferred:** Decode and validate inside this function using a domain schema/type so every inbound caller receives a concrete contract.
+
+---
+
+## #1 `parseJson` (function) — Blast Radius: 33
+
+- **Location:** `packages/runtime/src/store/json.ts:8-14` `(text: string | undefined): unknown`
+- **Score:** `round(3 weighted × 11 callerFactor × 1 kindFactor) = 33`
+
+### 1-Hop Production Callers (10)
+
+_Showing usage snippets for 6 of 10 callers (distributed across files)._
+
+- `callEntries` (function) in `packages/runtime/src/execution/assemble.ts:278` (calls at L279)
+
+  ```ts
+    278 | function callEntries(message: Message) {
+  > 279 |   const parsed = message.tool_calls == null ? undefined : parseJson(message.tool_calls)
+    280 |   return Array.isArray(parsed)
+    281 |     ? parsed.filter(
+  ```
+- `metadataOf` (function) in `packages/runtime/src/execution/hooks.ts:77` (calls at L80)
+
+  ```ts
+    79 |   if (typeof value !== "string") return INVALID
+  > 80 |   const parsed = parseJson(value)
+    81 |   return Predicate.isObject(parsed) ? parsed : INVALID
+    82 | }
+  ```
+````
 
 ---
 
@@ -39,10 +83,11 @@ pnpm link
 Your repository's **`biome.json`** stays the single source of truth for _what_ fails, which `.grit` plugins run, and which files are excluded. Add a `splint.config.ts` (or `.mts`/`.mjs`/`.js`) beside it to define **rule-specific hydration handlers** — pure functions returning declarative `evidence.*` requests that `splint` batches and deduplicates automatically:
 
 ```ts
-import { defineConfig, evidence, presets } from "splint"
+import { defineConfig, evidence, presets } from "@zacharytamas/splint"
 
 export default defineConfig({
-  // Optional built-in presets: presets.typescriptBoundary() or presets.antiSlop()
+  // Optional built-in presets:
+  //   presets.typescriptBoundary() | presets.antiSlop() | presets.antiSlopStrict()
   presets: [presets.typescriptBoundary()],
 
   // Optional path globs/prefixes excluded from splint output
@@ -94,7 +139,7 @@ export default defineConfig({
 
 | Primitive                                                       | What it fetches in the batched CodeGraph pass                                                |
 | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `evidence.enclosingSymbol()`                                    | Enclosing function/method/class name, signature, and numbered source snippet                 |
+| `evidence.enclosingSymbol()`                                    | Enclosing function/method/class name, signature, visibility, and numbered source snippet     |
 | `evidence.callers({ includeTests?, includeSnippets?, limit? })` | 1-hop production callers (with round-robin call-site snippets) + compact test-caller summary |
 | `evidence.callees({ includeSignatures?, limit? })`              | 1-hop outbound callees/helpers and their signatures                                          |
 | `evidence.nearbyTypes({ scopes?, limit? })`                     | Candidate types/schemas prioritized by `caller-type`, `same-file`, and `imported`            |
@@ -108,21 +153,21 @@ If no `splint.config.ts` exists in a repo, `splint` defaults to `presets.typescr
 
 ## Using `splint`'s Bundled Biome Presets (Biome 2.6+)
 
-`splint` ships a native Biome 2.6 [`biome-manifest.json`](./biome-manifest.json) so your IDE, `biome check`, and `splint check` share the exact same rules with zero copied `.grit` files. Install `splint` as a devDependency (`pnpm add -D splint`), then enable its Biome rules in your `biome.json`:
+`@zacharytamas/splint` ships a native Biome 2.6 [`biome-manifest.json`](./biome-manifest.json) so your IDE, `biome check`, and `splint check` share the exact same rules with zero copied `.grit` files.
 
-- **Core `anti-slop` preset (TypeScript boundary rules + 6 high-signal GritQL plugins — chained casts, `JSON.parse` casts, `unknown` returns, `try/catch` in `Effect.gen`, `Reflect.apply`, module mocking):**
+- **Core `anti-slop` preset** (TypeScript boundary rules + 5 high-signal GritQL plugins: `no-chained-type-assertions`, `no-json-parse-assertion`, `no-module-mocking`, `no-try-catch-in-effect-gen`, and exported-only `no-unknown-returns`):
 
   ```json
   {
-    "extends": ["splint/configs/anti-slop"]
+    "extends": ["@zacharytamas/splint/configs/anti-slop"]
   }
   ```
 
-- **Strict `anti-slop-strict` preset (adds the 8 stricter syntax heuristics such as `no-unsafe-dictionary-type`, `no-runtime-typeof`, and `no-reflect-get`):**
+- **Strict `anti-slop-strict` preset** (adds the 9 stricter syntax heuristics such as `no-unsafe-dictionary-type`, `no-runtime-typeof`, `no-reflect-get`, and `no-reflect-apply`):
 
   ```json
   {
-    "extends": ["splint/configs/anti-slop-strict"]
+    "extends": ["@zacharytamas/splint/configs/anti-slop-strict"]
   }
   ```
 
@@ -130,7 +175,7 @@ If no `splint.config.ts` exists in a repo, `splint` defaults to `presets.typescr
 
   ```json
   {
-    "extends": ["splint/configs/typescript-boundary"]
+    "extends": ["@zacharytamas/splint/configs/typescript-boundary"]
   }
   ```
 
@@ -141,7 +186,10 @@ If no `splint.config.ts` exists in a repo, `splint` defaults to `presets.typescr
     "overrides": [
       {
         "includes": ["packages/runtime/src/**", "!packages/runtime/src/untrusted.ts"],
-        "plugins": ["./packages/runtime/lint/my-rule.grit", "splint/presets/anti-slop"]
+        "plugins": [
+          "./packages/runtime/lint/my-rule.grit",
+          "@zacharytamas/splint/presets/anti-slop"
+        ]
       }
     ]
   }
@@ -151,29 +199,43 @@ If no `splint.config.ts` exists in a repo, `splint` defaults to `presets.typescr
 
   ```json
   {
-    "plugins": ["splint/no-unknown-returns", "splint/no-chained-type-assertions"]
+    "plugins": [
+      "@zacharytamas/splint/no-unknown-returns",
+      "@zacharytamas/splint/no-chained-type-assertions"
+    ]
   }
   ```
 
-Pair `splint/configs/anti-slop` with `presets: [presets.antiSlop()]` (or `splint/configs/anti-slop-strict` with `presets: [presets.antiSlopStrict()]`) in `splint.config.ts` so every emitted rule gets severity weights, CodeGraph hydration, and a `Rule Guide` entry.
+Pair `@zacharytamas/splint/configs/anti-slop` with `presets: [presets.antiSlop()]` (or `@zacharytamas/splint/configs/anti-slop-strict` with `presets: [presets.antiSlopStrict()]`) in `splint.config.ts` so every emitted rule gets severity weights, CodeGraph hydration, and a `Rule Guide` entry.
 
 ---
 
 ## Always-On End-of-Turn `Stop` Hook (Ratchet Mode)
 
-To keep an agent's turn completely free of new violations without interrupting mid-refactor edits or distracting it with legacy debt:
+To keep an agent's turn completely free of new violations without interrupting mid-refactor edits or distracting it with legacy debt, wire `splint` as a Claude Code `Stop` hook in `.claude/settings.json`:
 
-```bash
-# Only lints git-changed files; with --diff, only reports symbols touched by git diff.
-# When changed files have 0 diagnostics, exits 0 silently without booting CodeGraph.
-splint check . --changed --diff --hook claude --limit 5
+```json
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pnpm exec splint check . --changed --diff --hook claude --limit 5"
+          }
+        ]
+      }
+    ]
+  }
+}
 ```
 
-- **Clean turn:** outputs nothing, exits `0` immediately (CodeGraph is skipped completely when Biome reports 0 diagnostics on the changed files).
-- **Violations remaining in touched symbols:** outputs Claude Code's `{ "decision": "block", "reason": "<hydrated Markdown repair packets>" }` JSON so the agent fixes them before ending the turn.
+- **Clean turn (or warning-only turn):** outputs nothing, exits `0` immediately (CodeGraph is skipped completely when Biome reports 0 diagnostics on the changed files).
+- **Error-level violations remaining in touched symbols:** outputs Claude Code's `{ "decision": "block", "reason": "<hydrated Markdown repair packets>" }` JSON so the agent fixes them before ending the turn. Pass `--fail-on-warnings` if you also want Biome warnings to block.
 - **Loop & error safety:** reads Claude Code's hook stdin payload and skips re-blocking when `stop_hook_active` is `true`; fails open with a visible `systemMessage` + `stderr` note if an internal git/Biome/CodeGraph error occurs.
 - **Local graph index:** on the first run with diagnostics, CodeGraph creates a local gitignored `.codegraph/` SQLite index in the target directory (subsequent runs reuse/sync it incrementally).
-- For other harnesses (Codex, Cursor, omp, pre-commit): use `splint check . --changed --diff --format agent-md` (exits `1` automatically when violations remain; pass `--exit-zero` to always exit `0`).
+- For other harnesses (Codex, Cursor, CI, pre-commit): use `splint check . --changed --diff --format agent-md` (exits `1` automatically on error-level findings, `2` on tool/config errors; pass `--exit-zero` to always exit `0`).
 
 ---
 
@@ -181,35 +243,36 @@ splint check . --changed --diff --hook claude --limit 5
 
 ### `splint check [dir]`
 
-Runs the target repo's Biome linter and emits hydrated repair packets (`--format agent-md | json` or `--hook claude`). Exits `0` when clean (or with `--exit-zero`), `1` when actionable diagnostics remain, and `2` on tool/config errors.
+Runs the target repo's Biome linter and emits hydrated repair packets (`--format agent-md | json` or `--hook claude`). Exits `0` when clean (or with `--exit-zero`), `1` when error-level diagnostics remain (or warnings with `--fail-on-warnings`), and `2` on tool/config errors.
 
 ### `splint rank [dir]`
 
-Prints a terminal blast-radius leaderboard (or `--json`) weighted by handler severity, diminishing per-rule repeats, and production caller count.
+Prints a terminal blast-radius leaderboard (or `--json`) weighted by handler severity, diminishing per-rule repeats, visibility (`private` discount), and caller scope (cross-file `1.0` vs. same-file `0.25`). Exits `0` by default (`1` with `--fail-on-violations`, `2` on tool/config errors).
 
 ### `splint hydrate [dir]`
 
-Reads `biome lint --reporter=json` from `stdin` and hydrates it with `splint.config.ts` + CodeGraph.
+Reads `biome lint --reporter=json` from `stdin` and hydrates it with `splint.config.ts` + CodeGraph. Shares `check`'s exit-code semantics.
 
 ### Shared Flags
 
-| Flag                     | Description                                                                             | Default                         |
-| ------------------------ | --------------------------------------------------------------------------------------- | ------------------------------- |
-| `--config <path>`        | Explicit path to `splint.config.ts/.mjs/.js`                                            | auto-discovered in `[dir]`      |
-| `--biome-config <path>`  | Override the target repo's `biome.json` (`rank` / `check`)                              | repo's own `biome.json`         |
-| `--changed`              | Only scan git-modified and untracked files                                              | `false`                         |
-| `--diff`                 | Ratchet mode: only report enclosing symbols touched by `git diff` (implies `--changed`) | `false`                         |
-| `--base <ref>`           | Git base ref for `--changed` / `--diff`                                                 | working tree vs `HEAD`          |
-| `--files <csv>`          | Explicit comma-separated file list to lint                                              | all files                       |
-| `-l, --limit <n>`        | Cap output to top `n` ranked symbols                                                    | all                             |
-| `--rule <id>`            | Filter by handler ID or Biome category                                                  | all                             |
-| `--min-callers <n>`      | Require at least `n` production callers                                                 | `0`                             |
-| `--file <substring>`     | Only include files matching `<substring>`                                               | all                             |
-| `--exclude <patterns>`   | Comma-separated path globs/prefixes to exclude                                          | none                            |
-| `--include-test-callers` | Include test-file callers in blast-radius scoring                                       | `false`                         |
-| `--hook claude`          | Emit Claude Code `Stop` hook block JSON (`check` / `hydrate`)                           | off                             |
-| `--exit-zero`            | Exit with code `0` even when actionable diagnostics remain (`check` / `hydrate`)        | `false` (exits `1` on findings) |
-| `--fail-on-violations`   | Exit with code `1` when actionable diagnostics remain (`rank`)                          | `false`                         |
+| Flag                     | Description                                                                             | Default                       |
+| ------------------------ | --------------------------------------------------------------------------------------- | ----------------------------- |
+| `--config <path>`        | Explicit path to `splint.config.ts/.mjs/.js`                                            | auto-discovered in `[dir]`    |
+| `--biome-config <path>`  | Override the target repo's `biome.json` (`rank` / `check`)                              | repo's own `biome.json`       |
+| `--changed`              | Only scan git-modified and untracked files                                              | `false`                       |
+| `--diff`                 | Ratchet mode: only report enclosing symbols touched by `git diff` (implies `--changed`) | `false`                       |
+| `--base <ref>`           | Git base ref for `--changed` / `--diff`                                                 | working tree vs `HEAD`        |
+| `--files <csv>`          | Explicit comma-separated file list to lint                                              | all files                     |
+| `-l, --limit <n>`        | Cap output to top `n` ranked symbols                                                    | all                           |
+| `--rule <id>`            | Filter by handler ID or Biome category                                                  | all                           |
+| `--min-callers <n>`      | Require at least `n` effective callers                                                  | `0`                           |
+| `--file <substring>`     | Only include files matching `<substring>`                                               | all                           |
+| `--exclude <patterns>`   | Comma-separated path globs/prefixes to exclude                                          | none                          |
+| `--include-test-callers` | Include test-file callers in blast-radius scoring                                       | `false`                       |
+| `--hook claude`          | Emit Claude Code `Stop` hook block JSON (`check` / `hydrate`)                           | off                           |
+| `--fail-on-warnings`     | Treat Biome warning-level diagnostics as blocking (exit `1` / block Stop hook)          | `false`                       |
+| `--exit-zero`            | Exit with code `0` even when actionable diagnostics remain (`check` / `hydrate`)        | `false` (exits `1` on errors) |
+| `--fail-on-violations`   | Exit with code `1` when blocking diagnostics remain (`rank`)                            | `false`                       |
 
 ---
 
@@ -217,23 +280,37 @@ Reads `biome lint --reporter=json` from `stdin` and hydrates it with `splint.con
 
 Built with **Effect v4** (`effect`), **TypeScript 7**, and **`@effect/tsgo`**:
 
-- `src/handlers.ts` — Declarative `defineConfig`, `defineHandler`, `evidence.*` builders, glob/matcher engine, and pure `planDiagnostic`.
-- `src/presets/antiSlop.ts` — Exported `presets.typescriptBoundary()` and optional `presets.antiSlop()`.
-- `src/configLoader.ts` — Loads `splint.config.ts/.mjs/.js` via `tsx/esm/api` with Effect `Predicate` validation.
-- `src/services/BiomeService.ts` — Runs the target repo's own Biome binary/config (with fallback to bundled Biome) and decodes Biome JSON via Effect `Schema.fromJsonString`.
-- `src/services/GitDiffService.ts` — Parses `git diff --unified=0` hunks and untracked files for `--changed` / `--diff` ratchet mode.
-- `src/services/CodeGraphService.ts` & `tools/codegraph/hydrate-worker.mjs` — Single O(1) batched CodeGraph SDK pass resolving enclosing symbols, callers, callees, nearby types, target symbols, module exports, and example importers.
-- `src/scoring.ts`, `src/pipeline.ts`, `src/services/ReportFormatter.ts`, `src/cli.ts` — Weighted blast-radius scoring, deduplicated shared reference rendering, Claude hook formatting, and `effect/cli` commands.
+- `src/handlers.ts` — Declarative `defineConfig`, `defineHandler`, `evidence.*` builders, glob/matcher engine, and `planDiagnosticEffect`.
+- `src/presets/antiSlop.ts` — Exported `presets.typescriptBoundary()`, `presets.antiSlop()`, and `presets.antiSlopStrict()`.
+- `src/configLoader.ts` — Loads `splint.config.ts/.mts/.mjs/.js` via `tsx/esm/api` with strict top-level key & Effect `Predicate` validation.
+- `src/services/BiomeService.ts` — Runs the target repo's own Biome binary/config (walking up monorepo parents, with fallback to bundled Biome) and decodes Biome JSON via Effect `Schema.fromJsonString`.
+- `src/services/GitDiffService.ts` — Parses `git diff --unified=0` hunks (including fresh repos with no commits) and untracked files for `--changed` / `--diff` ratchet mode.
+- `src/hydrationLogic.ts` — Pure typed hydration logic: visibility & nested-closure detection, member-level scoping, round-robin caller snippets, `package.json` `#alias` import resolution, and order-independent `caller-type` ranking.
+- `src/services/CodeGraphService.ts` & `tools/codegraph/hydrate-worker.mjs` — Single O(1) batched CodeGraph SDK pass feeding `hydrationLogic.ts` and shared reference evidence.
+- `src/scoring.ts`, `src/pipeline.ts`, `src/services/ReportFormatter.ts`, `src/cli.ts` — Unified `computeScoreBreakdown`, severity-aware exit codes & Claude hook formatting, backtick-safe Markdown rendering, and `effect/cli` commands.
 
 ---
 
 ## Development
 
 ```bash
+pnpm install
 pnpm typecheck   # TypeScript 7 + Effect Language Service (@effect/tsgo)
 pnpm lint        # Biome formatting + dogfooded anti-slop GritQL rules
-pnpm test        # @effect/vitest unit, MockCodeGraphLayer, rule, and e2e tests
 pnpm build       # Compile src/ -> dist/
+pnpm test        # @effect/vitest unit, MockCodeGraphLayer, rule, and e2e tests
+
+# Try against the included fixture repo
+node dist/cli.js rank fixtures/sample-app
+node dist/cli.js check fixtures/sample-app --format agent-md --limit 5 --exit-zero
 ```
 
 See [AGENTS.md](./AGENTS.md) for Effect v4 conventions and agent guidelines.
+
+---
+
+## License & Acknowledgements
+
+Licensed under the [MIT License](./LICENSE).
+
+Built on [Biome](https://biomejs.dev/) and [CodeGraph](https://github.com/colbymchenry/codegraph). The optional `anti-slop` GritQL rules adapt concepts and wording from [dmmulroy/anti-slop](https://github.com/dmmulroy/anti-slop) (MIT) — see [tools/biome/anti-slop/THIRD_PARTY_NOTICES.md](./tools/biome/anti-slop/THIRD_PARTY_NOTICES.md).

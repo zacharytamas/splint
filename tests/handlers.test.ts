@@ -151,7 +151,7 @@ describe("handlers, config loading, and git diff parsing", () => {
         yield* fs.writeFileString(
           path.join(dir, "splint.config.ts"),
           [
-            'import { defineConfig, evidence, presets } from "splint"',
+            'import { defineConfig, evidence, presets } from "@zacharytamas/splint"',
             "export default defineConfig({",
             "  presets: [presets.typescriptBoundary()],",
             "  handlers: [",

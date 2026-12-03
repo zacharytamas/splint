@@ -360,7 +360,7 @@ describe("end-to-end splint analysis", () => {
           const extDir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-biome-manifest-" })
           const srcDir = path.join(extDir, "src")
           const lintDir = path.join(extDir, "lint")
-          const nodeModulesDir = path.join(extDir, "node_modules")
+          const nodeModulesDir = path.join(extDir, "node_modules", "@zacharytamas")
           yield* fs.makeDirectory(srcDir, { recursive: true })
           yield* fs.makeDirectory(lintDir, { recursive: true })
           yield* fs.makeDirectory(nodeModulesDir, { recursive: true })
@@ -382,7 +382,7 @@ describe("end-to-end splint analysis", () => {
           yield* fs.writeFileString(
             path.join(extDir, "splint.config.ts"),
             [
-              'import { defineConfig, defineHandler, evidence, presets } from "splint"',
+              'import { defineConfig, defineHandler, evidence, presets } from "@zacharytamas/splint"',
               "export default defineConfig({",
               "  presets: [presets.antiSlop()],",
               "  handlers: [",
@@ -415,14 +415,14 @@ describe("end-to-end splint analysis", () => {
             ].join("\n"),
           )
 
-          // Mode 1: core extends ["splint/configs/anti-slop"] + repo overrides plugin
+          // Mode 1: core extends ["@zacharytamas/splint/configs/anti-slop"] + repo overrides plugin
           // High-signal core rules fire; noisy strict-only rules (no-unsafe-dictionary-type) stay off.
           yield* fs.writeFileString(
             path.join(extDir, "biome.json"),
             JSON.stringify(
               {
                 root: true,
-                extends: ["splint/configs/anti-slop"],
+                extends: ["@zacharytamas/splint/configs/anti-slop"],
                 overrides: [{ includes: ["src/**"], plugins: ["./lint/ban-legacy-helper.grit"] }],
               },
               null,
@@ -441,12 +441,12 @@ describe("end-to-end splint analysis", () => {
             ),
           )
 
-          // Mode 2: scoped overrides using strict preset `splint/presets/anti-slop-strict`
+          // Mode 2: scoped overrides using strict preset `@zacharytamas/splint/presets/anti-slop-strict`
           // Also verifies member-level naming (`BagCarrier.bag`) on passive interfaces.
           yield* fs.writeFileString(
             path.join(extDir, "splint.config.ts"),
             [
-              'import { defineConfig, defineHandler, evidence, presets } from "splint"',
+              'import { defineConfig, defineHandler, evidence, presets } from "@zacharytamas/splint"',
               "export default defineConfig({",
               "  presets: [presets.antiSlopStrict()],",
               "  handlers: [",
@@ -472,7 +472,10 @@ describe("end-to-end splint analysis", () => {
                 overrides: [
                   {
                     includes: ["src/**"],
-                    plugins: ["splint/presets/anti-slop-strict", "./lint/ban-legacy-helper.grit"],
+                    plugins: [
+                      "@zacharytamas/splint/presets/anti-slop-strict",
+                      "./lint/ban-legacy-helper.grit",
+                    ],
                   },
                 ],
               },
