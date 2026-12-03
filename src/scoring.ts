@@ -1,0 +1,188 @@
+import {
+  type CalleeEdge,
+  type CallerEdge,
+  type HydratedDiagnostic,
+  type IndexSummary,
+  RankedSymbolPacket,
+  type SchemaCandidate,
+  SlopReport,
+} from "./domain.js"
+
+interface SymbolAccumulator {
+  readonly filePath: string
+  readonly symbolName: string
+  readonly symbolKind: string
+  startLine: number
+  endLine: number
+  signature: string | null
+  readonly rules: Set<string>
+  readonly callersByKey: Map<string, CallerEdge>
+  readonly calleesByKey: Map<string, CalleeEdge>
+  readonly schemasByKey: Map<string, SchemaCandidate>
+  readonly diagnostics: Array<HydratedDiagnostic>
+  sourceSnippet: string | null
+}
+
+export const computeBlastRadiusScore = (violations: number, inboundCallerCount: number): number =>
+  violations * Math.max(1, inboundCallerCount)
+
+export const buildSlopReport = (params: {
+  readonly targetDir: string
+  readonly indexSummary: IndexSummary
+  readonly hydratedDiagnostics: ReadonlyArray<HydratedDiagnostic>
+  readonly symbolSnippets?: ReadonlyMap<string, string> | undefined
+}): SlopReport => {
+  const buckets = new Map<string, SymbolAccumulator>()
+
+  for (const item of params.hydratedDiagnostics) {
+    const symbol = item.context.enclosingSymbol
+    const symbolName = symbol?.name ?? "<module>"
+    const symbolKind = symbol?.kind ?? "file"
+    const startLine = symbol?.startLine ?? item.diagnostic.line
+    const endLine = symbol?.endLine ?? item.diagnostic.endLine
+    const groupKey = `${item.diagnostic.filePath}::${symbolName}::${startLine}`
+
+    let acc = buckets.get(groupKey)
+    if (acc === undefined) {
+      acc = {
+        filePath: item.diagnostic.filePath,
+        symbolName,
+        symbolKind,
+        startLine,
+        endLine,
+        signature: symbol?.signature ?? null,
+        rules: new Set<string>(),
+        callersByKey: new Map<string, CallerEdge>(),
+        calleesByKey: new Map<string, CalleeEdge>(),
+        schemasByKey: new Map<string, SchemaCandidate>(),
+        diagnostics: [],
+        sourceSnippet: params.symbolSnippets?.get(groupKey) ?? item.sourceSnippet,
+      }
+      buckets.set(groupKey, acc)
+    } else {
+      acc.startLine = Math.min(acc.startLine, startLine)
+      acc.endLine = Math.max(acc.endLine, endLine)
+      if (acc.sourceSnippet === null && item.sourceSnippet !== null) {
+        acc.sourceSnippet = item.sourceSnippet
+      }
+    }
+
+    acc.rules.add(item.diagnostic.ruleId)
+    acc.diagnostics.push(item)
+
+    for (const caller of item.context.callers) {
+      const callerKey = `${caller.filePath}:${caller.startLine}:${caller.symbolName}`
+      if (!acc.callersByKey.has(callerKey)) {
+        acc.callersByKey.set(callerKey, caller)
+      }
+    }
+
+    for (const callee of item.context.callees) {
+      const calleeKey = `${callee.filePath}:${callee.startLine}:${callee.symbolName}`
+      if (!acc.calleesByKey.has(calleeKey)) {
+        acc.calleesByKey.set(calleeKey, callee)
+      }
+    }
+
+    for (const schema of item.context.nearbySchemas) {
+      const schemaKey = `${schema.filePath}:${schema.startLine}:${schema.name}`
+      if (!acc.schemasByKey.has(schemaKey)) {
+        acc.schemasByKey.set(schemaKey, schema)
+      }
+    }
+  }
+
+  const unsorted = Array.from(buckets.values()).map((acc) => {
+    const callers = Array.from(acc.callersByKey.values()).sort((a, b) =>
+      `${a.filePath}:${a.startLine}`.localeCompare(`${b.filePath}:${b.startLine}`),
+    )
+    const callees = Array.from(acc.calleesByKey.values()).sort((a, b) =>
+      `${a.filePath}:${a.startLine}`.localeCompare(`${b.filePath}:${b.startLine}`),
+    )
+    const nearbySchemas = Array.from(acc.schemasByKey.values())
+    const sortedDiagnostics = [...acc.diagnostics].sort((a, b) => {
+      if (a.diagnostic.line !== b.diagnostic.line) {
+        return a.diagnostic.line - b.diagnostic.line
+      }
+      return a.diagnostic.column - b.diagnostic.column
+    })
+    const violations = sortedDiagnostics.length
+    const inboundCallerCount = callers.length
+    const blastRadiusScore = computeBlastRadiusScore(violations, inboundCallerCount)
+
+    return {
+      filePath: acc.filePath,
+      symbolName: acc.symbolName,
+      symbolKind: acc.symbolKind,
+      startLine: acc.startLine,
+      endLine: acc.endLine,
+      signature: acc.signature,
+      violations,
+      inboundCallerCount,
+      blastRadiusScore,
+      rules: Array.from(acc.rules).sort(),
+      callers,
+      callees,
+      nearbySchemas,
+      sourceSnippet: acc.sourceSnippet,
+      diagnostics: sortedDiagnostics,
+    }
+  })
+
+  unsorted.sort((a, b) => {
+    if (a.blastRadiusScore !== b.blastRadiusScore) {
+      return b.blastRadiusScore - a.blastRadiusScore
+    }
+    if (a.inboundCallerCount !== b.inboundCallerCount) {
+      return b.inboundCallerCount - a.inboundCallerCount
+    }
+    if (a.violations !== b.violations) {
+      return b.violations - a.violations
+    }
+    const pathCmp = a.filePath.localeCompare(b.filePath)
+    if (pathCmp !== 0) {
+      return pathCmp
+    }
+    return a.startLine - b.startLine
+  })
+
+  const packets = unsorted.map(
+    (entry, idx) =>
+      new RankedSymbolPacket({
+        ...entry,
+        rank: idx + 1,
+      }),
+  )
+
+  const totalBlastRadius = packets.reduce<number>((sum, packet) => sum + packet.blastRadiusScore, 0)
+
+  return new SlopReport({
+    targetDir: params.targetDir,
+    indexSummary: params.indexSummary,
+    totalDiagnostics: params.hydratedDiagnostics.length,
+    totalSymbols: packets.length,
+    totalBlastRadius,
+    packets,
+  })
+}
+
+export const extractLineSnippet = (
+  sourceText: string,
+  startLine: number,
+  endLine: number,
+  flaggedLines: ReadonlySet<number>,
+  contextPadding = 1,
+): string => {
+  const lines = sourceText.split(/\r?\n/)
+  const from = Math.max(1, startLine - contextPadding)
+  const to = Math.min(lines.length, endLine + contextPadding)
+  const width = String(to).length
+
+  const out: Array<string> = []
+  for (let lineNo = from; lineNo <= to; lineNo += 1) {
+    const rawLine = lines[lineNo - 1] ?? ""
+    const marker = flaggedLines.has(lineNo) ? ">" : " "
+    out.push(`${marker} ${String(lineNo).padStart(width, " ")} | ${rawLine}`)
+  }
+  return out.join("\n")
+}
