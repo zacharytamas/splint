@@ -64,6 +64,32 @@ export const SchemaProximity = Schema.Literals([
 ])
 export type SchemaProximity = (typeof SchemaProximity)["Type"]
 
+export const DEFAULT_NEARBY_TYPE_SCOPES: ReadonlyArray<SchemaProximity> = [
+  "caller-type",
+  "same-file",
+  "imported",
+]
+
+export const formatSymbolDisplayName = (symbol: SymbolRef | null): string => {
+  if (symbol === null) {
+    return "<module>"
+  }
+  if (
+    symbol.memberName !== undefined &&
+    symbol.memberName !== null &&
+    symbol.memberName.length > 0
+  ) {
+    return `${symbol.name}.${symbol.memberName}`
+  }
+  return symbol.name
+}
+
+export const packetGroupKey = (
+  filePath: string,
+  symbol: SymbolRef | null,
+  fallbackLine: number,
+): string => `${filePath}::${formatSymbolDisplayName(symbol)}::${symbol?.startLine ?? fallbackLine}`
+
 export class SchemaCandidate extends Schema.Class<
   SchemaCandidate,
   { readonly brand: unique symbol }
@@ -233,6 +259,7 @@ export class SplintReport extends Schema.Class<SplintReport, { readonly brand: u
   skippedDiagnostics: Schema.Int,
   totalSymbols: Schema.Int,
   totalBlastRadius: Schema.Int,
+  includeTestCallers: Schema.optional(Schema.Boolean),
   ruleGuide: Schema.Array(RuleGuideEntry),
   sharedEvidence: SharedEvidence,
   packets: Schema.Array(RankedSymbolPacket),

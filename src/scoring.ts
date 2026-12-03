@@ -1,8 +1,10 @@
 import {
   type CalleeEdge,
   type CallerEdge,
+  formatSymbolDisplayName,
   type HydratedDiagnostic,
   type IndexSummary,
+  packetGroupKey,
   RankedSymbolPacket,
   type RuleGuideEntry,
   type SchemaCandidate,
@@ -36,6 +38,18 @@ const TEST_FILE_PATTERN =
   /(?:^|\/)(?:__tests__|tests?|spec)(?:\/|$)|\.(?:test|spec)\.[cm]?[jt]sx?$/i
 
 const PASSIVE_SYMBOL_KINDS: ReadonlySet<string> = new Set(["interface", "type_alias"])
+export const SAME_FILE_CALLER_WEIGHT = 0.25
+export const PRIVATE_VISIBILITY_FACTOR = 0.6
+export const PASSIVE_KIND_FACTOR = 0.5
+
+export interface ScoreBreakdown {
+  readonly weightedProdCallers: number
+  readonly effectiveCallers: number
+  readonly callerFactor: number
+  readonly kindFactor: number
+  readonly visibilityFactor: number
+  readonly score: number
+}
 
 export const isTestFilePath = (filePath: string): boolean =>
   TEST_FILE_PATTERN.test(filePath.replaceAll("\\", "/"))
@@ -76,9 +90,44 @@ export const computeBlastRadiusScore = (
   isExported = true,
 ): number => {
   const callerFactor = effectiveCallerCount > 0 ? effectiveCallerCount + 1 : 0.5
-  const kindFactor = PASSIVE_SYMBOL_KINDS.has(symbolKind) ? 0.5 : 1
-  const visibilityFactor = isExported ? 1 : 0.6
+  const kindFactor = PASSIVE_SYMBOL_KINDS.has(symbolKind) ? PASSIVE_KIND_FACTOR : 1
+  const visibilityFactor = isExported ? 1 : PRIVATE_VISIBILITY_FACTOR
   return Math.max(1, Math.round(weightedViolations * callerFactor * kindFactor * visibilityFactor))
+}
+
+export const computeScoreBreakdown = (params: {
+  readonly weightedViolations: number
+  readonly crossFileCallerCount: number
+  readonly sameFileCallerCount: number
+  readonly testCallerCount?: number | undefined
+  readonly symbolKind?: string | undefined
+  readonly isExported?: boolean | undefined
+  readonly includeTestCallers?: boolean | undefined
+}): ScoreBreakdown => {
+  const weightedProdCallers =
+    params.crossFileCallerCount + params.sameFileCallerCount * SAME_FILE_CALLER_WEIGHT
+  const effectiveCallers = params.includeTestCallers
+    ? weightedProdCallers + (params.testCallerCount ?? 0)
+    : weightedProdCallers
+  const callerFactor = effectiveCallers > 0 ? Math.round((effectiveCallers + 1) * 100) / 100 : 0.5
+  const kindFactor = PASSIVE_SYMBOL_KINDS.has(params.symbolKind ?? "function")
+    ? PASSIVE_KIND_FACTOR
+    : 1
+  const visibilityFactor = (params.isExported ?? true) ? 1 : PRIVATE_VISIBILITY_FACTOR
+  const score = computeBlastRadiusScore(
+    params.weightedViolations,
+    effectiveCallers,
+    params.symbolKind ?? "function",
+    params.isExported ?? true,
+  )
+  return {
+    weightedProdCallers,
+    effectiveCallers,
+    callerFactor,
+    kindFactor,
+    visibilityFactor,
+    score,
+  }
 }
 
 const pruneSharedEvidence = (
@@ -120,16 +169,12 @@ export const buildSplintReport = (params: {
 
   for (const item of params.hydratedDiagnostics) {
     const symbol = item.context.enclosingSymbol
-    const baseName = symbol?.name ?? "<module>"
-    const symbolName =
-      symbol?.memberName !== undefined && symbol.memberName !== null
-        ? `${baseName}.${symbol.memberName}`
-        : baseName
+    const symbolName = formatSymbolDisplayName(symbol)
     const symbolKind = symbol?.kind ?? "file"
     const isExported = symbol?.isExported ?? true
     const startLine = symbol?.startLine ?? item.diagnostic.line
     const endLine = symbol?.endLine ?? item.diagnostic.endLine
-    const groupKey = `${item.diagnostic.filePath}::${symbolName}::${startLine}`
+    const groupKey = packetGroupKey(item.diagnostic.filePath, symbol, item.diagnostic.line)
 
     let acc = buckets.get(groupKey)
     if (acc === undefined) {
@@ -251,22 +296,22 @@ export const buildSplintReport = (params: {
       Math.max(0, inboundCallerCount - sameFileCallerCount),
     )
     const testCallerCount = Math.max(testCallers.length, acc.totalTestCallers)
-    const weightedProdCallers = crossFileCallerCount + sameFileCallerCount * 0.25
-    const effectiveCallers = params.includeTestCallers
-      ? weightedProdCallers + testCallerCount
-      : weightedProdCallers
-    const blastRadiusScore = computeBlastRadiusScore(
+    const isExported = acc.isExported || crossFileCallerCount > 0
+    const breakdown = computeScoreBreakdown({
       weightedViolations,
-      effectiveCallers,
-      acc.symbolKind,
-      acc.isExported,
-    )
+      crossFileCallerCount,
+      sameFileCallerCount,
+      testCallerCount,
+      symbolKind: acc.symbolKind,
+      isExported,
+      includeTestCallers: params.includeTestCallers,
+    })
 
     return {
       filePath: acc.filePath,
       symbolName: acc.symbolName,
       symbolKind: acc.symbolKind,
-      isExported: acc.isExported,
+      isExported,
       startLine: acc.startLine,
       endLine: acc.endLine,
       signature: acc.signature,
@@ -276,7 +321,7 @@ export const buildSplintReport = (params: {
       crossFileCallerCount,
       sameFileCallerCount,
       testCallerCount,
-      blastRadiusScore,
+      blastRadiusScore: breakdown.score,
       rules: Array.from(acc.rules).sort(),
       callers,
       testCallers,
@@ -329,6 +374,7 @@ export const buildSplintReport = (params: {
     skippedDiagnostics: params.skippedDiagnostics ?? 0,
     totalSymbols: packets.length,
     totalBlastRadius,
+    includeTestCallers: params.includeTestCallers === true,
     ruleGuide: pruneRuleGuide(params.ruleGuide, packets),
     sharedEvidence: pruneSharedEvidence(params.sharedEvidence, packets),
     packets,
@@ -372,13 +418,6 @@ export const filterSplintReport = (
     if (fileFilter !== undefined && !packet.filePath.includes(fileFilter)) {
       continue
     }
-    const effectiveCallers = includeTestCallers
-      ? packet.inboundCallerCount + packet.testCallerCount
-      : packet.inboundCallerCount
-    if (minCallers !== undefined && effectiveCallers < minCallers) {
-      continue
-    }
-
     const diagnostics =
       ruleFilter !== undefined
         ? packet.diagnostics.filter(
@@ -397,23 +436,26 @@ export const filterSplintReport = (
     const rules = Array.from(new Set(diagnostics.map((d) => d.handlerId))).sort()
     const referenceKeys = Array.from(new Set(diagnostics.flatMap((d) => d.referenceKeys))).sort()
     const checklist = Array.from(new Set(diagnostics.flatMap((d) => d.checklist)))
-    const weightedProdCallers = packet.crossFileCallerCount + packet.sameFileCallerCount * 0.25
-    const scoredCallers = includeTestCallers
-      ? weightedProdCallers + packet.testCallerCount
-      : weightedProdCallers
-    const blastRadiusScore = computeBlastRadiusScore(
+    const breakdown = computeScoreBreakdown({
       weightedViolations,
-      scoredCallers,
-      packet.symbolKind,
-      packet.isExported,
-    )
+      crossFileCallerCount: packet.crossFileCallerCount,
+      sameFileCallerCount: packet.sameFileCallerCount,
+      testCallerCount: packet.testCallerCount,
+      symbolKind: packet.symbolKind,
+      isExported: packet.isExported,
+      includeTestCallers,
+    })
+
+    if (minCallers !== undefined && breakdown.effectiveCallers < minCallers) {
+      continue
+    }
 
     matched.push(
       new RankedSymbolPacket({
         ...packet,
         violations,
         weightedViolations,
-        blastRadiusScore,
+        blastRadiusScore: breakdown.score,
         rules,
         referenceKeys,
         checklist,
@@ -463,6 +505,7 @@ export const filterSplintReport = (
     skippedDiagnostics: report.skippedDiagnostics,
     totalSymbols: packets.length,
     totalBlastRadius,
+    includeTestCallers: includeTestCallers || report.includeTestCallers === true,
     ruleGuide: pruneRuleGuide(report.ruleGuide, packets),
     sharedEvidence: pruneSharedEvidence(report.sharedEvidence, packets),
     packets,

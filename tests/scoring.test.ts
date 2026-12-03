@@ -244,6 +244,11 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
         const filtered = filterSplintReport(report, { minCallers: 1 })
         assert.strictEqual(filtered.totalSymbols, 1)
         assert.strictEqual(filtered.packets[0]?.symbolName, "parseOrder")
+
+        const withTests = filterSplintReport(report, { includeTestCallers: true })
+        const withTestsMd = formatter.formatAgentMarkdown(withTests, 1)
+        assert.isTrue(withTestsMd.includes("3 callerFactor"))
+        assert.isTrue(withTestsMd.includes("includes 1 test caller(s)"))
       }).pipe(Effect.provide(ReportFormatter.layer)),
   )
 

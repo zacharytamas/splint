@@ -5,6 +5,7 @@ import {
   SharedEvidence,
   SplintReport,
 } from "../domain.js"
+import { computeScoreBreakdown, SAME_FILE_CALLER_WEIGHT } from "../scoring.js"
 
 const encodeReportJson = Schema.encodeSync(Schema.fromJsonString(SplintReport, { space: 2 }))
 
@@ -18,6 +19,16 @@ const ClaudeHookNoticeSchema = Schema.Struct({
   systemMessage: Schema.String,
 })
 const encodeClaudeHookNotice = Schema.encodeSync(Schema.fromJsonString(ClaudeHookNoticeSchema))
+
+const renderFencedCode = (code: string, lang: string, indent = ""): Array<string> => {
+  const longestRun = Math.max(0, ...Array.from(code.matchAll(/`+/g), (m) => m[0].length))
+  const fence = "`".repeat(Math.max(3, longestRun + 1))
+  return [
+    `${indent}${fence}${lang}`,
+    ...code.split("\n").map((line) => `${indent}${line}`),
+    `${indent}${fence}`,
+  ]
+}
 
 const padRight = (value: string, width: number): string =>
   value.length >= width ? value : `${value}${" ".repeat(width - value.length)}`
@@ -159,7 +170,7 @@ const renderLeaderboard = (report: SplintReport, limit?: number): string => {
 
   lines.push("")
   lines.push(
-    "Score formula: max(1, round(weightedViolations * callerFactor * kindFactor * visibilityFactor)) [cross-file callers = 1.0, same-file = 0.25]",
+    `Score formula: max(1, round(weightedViolations * callerFactor * kindFactor * visibilityFactor)) [cross-file callers = 1.0, same-file = ${SAME_FILE_CALLER_WEIGHT}]`,
   )
   lines.push(
     `Next step: run \`splint check ${report.targetDir} --format agent-md --limit 10\` for hydrated repair packets.`,
@@ -213,9 +224,7 @@ const renderSharedEvidenceMarkdown = (shared: SharedEvidence): string => {
       lines.push(`> ${sym.docstring.trim().replaceAll("\n", "\n> ")}`)
     }
     if (sym.source !== null) {
-      lines.push("```ts")
-      lines.push(sym.source)
-      lines.push("```")
+      lines.push(...renderFencedCode(sym.source, "ts"))
     }
     lines.push("")
   }
@@ -241,9 +250,7 @@ const renderSharedEvidenceMarkdown = (shared: SharedEvidence): string => {
       for (const ex of imp.examples) {
         lines.push(`- \`${ex.filePath}:${ex.importLine}\` — \`${ex.importStatement}\``)
         if (ex.snippet !== null) {
-          lines.push("```ts")
-          lines.push(ex.snippet)
-          lines.push("```")
+          lines.push(...renderFencedCode(ex.snippet, "ts"))
         }
       }
     }
@@ -253,7 +260,7 @@ const renderSharedEvidenceMarkdown = (shared: SharedEvidence): string => {
   return lines.join("\n").trimEnd()
 }
 
-const renderPacketMarkdown = (packet: RankedSymbolPacket): string => {
+const renderPacketMarkdown = (packet: RankedSymbolPacket, includeTestCallers: boolean): string => {
   const lines: Array<string> = []
   const sigText = packet.signature !== null ? ` \`${packet.signature}\`` : ""
   const visTag = packet.isExported ? "" : ", private"
@@ -264,18 +271,24 @@ const renderPacketMarkdown = (packet: RankedSymbolPacket): string => {
   lines.push(
     `- **Location:** \`${packet.filePath}:${packet.startLine}-${packet.endLine}\`${sigText}`,
   )
-  const weightedProd = packet.crossFileCallerCount + packet.sameFileCallerCount * 0.25
-  const callerFactor = weightedProd > 0 ? Math.round((weightedProd + 1) * 100) / 100 : 0.5
-  const kindFactor =
-    packet.symbolKind === "interface" || packet.symbolKind === "type_alias" ? 0.5 : 1
-  const visibilityFactor = packet.isExported ? 1 : 0.6
-  const visMath = visibilityFactor < 1 ? ` × ${visibilityFactor} private` : ""
+  const breakdown = computeScoreBreakdown({
+    weightedViolations: packet.weightedViolations,
+    crossFileCallerCount: packet.crossFileCallerCount,
+    sameFileCallerCount: packet.sameFileCallerCount,
+    testCallerCount: packet.testCallerCount,
+    symbolKind: packet.symbolKind,
+    isExported: packet.isExported,
+    includeTestCallers,
+  })
+  const visMath = breakdown.visibilityFactor < 1 ? ` × ${breakdown.visibilityFactor} private` : ""
   const testNote =
     packet.testCallerCount > 0
-      ? ` (+${packet.testCallerCount} test caller(s) excluded from score)`
+      ? includeTestCallers
+        ? ` (includes ${packet.testCallerCount} test caller(s))`
+        : ` (+${packet.testCallerCount} test caller(s) excluded from score)`
       : ""
   lines.push(
-    `- **Score:** \`round(${packet.weightedViolations} weighted × ${callerFactor} callerFactor × ${kindFactor} kindFactor${visMath}) = ${packet.blastRadiusScore}\`${testNote}`,
+    `- **Score:** \`round(${packet.weightedViolations} weighted × ${breakdown.callerFactor} callerFactor × ${breakdown.kindFactor} kindFactor${visMath}) = ${packet.blastRadiusScore}\`${testNote}`,
   )
   lines.push(`- **Rules:** ${packet.rules.map((r) => `\`${r}\``).join(", ")}`)
   if (packet.referenceKeys.length > 0) {
@@ -298,9 +311,7 @@ const renderPacketMarkdown = (packet: RankedSymbolPacket): string => {
 
   if (packet.sourceSnippet !== null) {
     lines.push("### Offending Source")
-    lines.push("```ts")
-    lines.push(packet.sourceSnippet)
-    lines.push("```")
+    lines.push(...renderFencedCode(packet.sourceSnippet, "ts"))
     lines.push("")
   }
 
@@ -310,6 +321,14 @@ const renderPacketMarkdown = (packet: RankedSymbolPacket): string => {
         ? ` — ${packet.crossFileCallerCount} cross-file, ${packet.sameFileCallerCount} same-file`
         : ""
     lines.push(`### 1-Hop Production Callers (${packet.inboundCallerCount}${scopeSummary})`)
+    const snippetsShown = packet.callers.filter(
+      (caller) => caller.snippet !== undefined && caller.snippet !== null,
+    ).length
+    if (snippetsShown > 0 && snippetsShown < packet.callers.length) {
+      lines.push(
+        `*Showing usage snippets for ${snippetsShown} of ${packet.callers.length} callers (distributed across files).*`,
+      )
+    }
     if (packet.callers.length === 0) {
       lines.push("- None (0 indexed production callers).")
     } else {
@@ -321,11 +340,7 @@ const renderPacketMarkdown = (packet: RankedSymbolPacket): string => {
           `- \`${caller.symbolName}\` (${caller.kind}) in \`${caller.filePath}:${caller.startLine}\`${callLineText}${sameFileTag}`,
         )
         if (caller.snippet !== undefined && caller.snippet !== null) {
-          lines.push("  ```ts")
-          for (const snippetLine of caller.snippet.split("\n")) {
-            lines.push(`  ${snippetLine}`)
-          }
-          lines.push("  ```")
+          lines.push(...renderFencedCode(caller.snippet, "ts", "  "))
         }
       }
     }
@@ -463,8 +478,9 @@ const renderAgentMarkdown = (report: SplintReport, limit?: number): string => {
   lines.push("---")
   lines.push("")
 
+  const includeTestCallers = sliced.includeTestCallers === true
   for (const packet of visible) {
-    lines.push(renderPacketMarkdown(packet))
+    lines.push(renderPacketMarkdown(packet, includeTestCallers))
     lines.push("")
     lines.push("---")
     lines.push("")

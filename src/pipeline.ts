@@ -4,6 +4,7 @@ import {
   type BiomeError,
   type CodeGraphError,
   type ConfigError,
+  DEFAULT_NEARBY_TYPE_SCOPES,
   exampleImportersRefKey,
   type GitDiffError,
   HydratedDiagnostic,
@@ -11,6 +12,7 @@ import {
   LintDiagnostic,
   locationKey,
   moduleExportsRefKey,
+  packetGroupKey,
   RuleGuideEntry,
   type SchemaProximity,
   SharedEvidence,
@@ -164,7 +166,7 @@ export const buildBatchRequest = (
           break
         case "NearbyTypes":
           locPlan.wantNearbyTypes = true
-          for (const scope of req.scopes ?? ["caller-type", "same-file", "imported"]) {
+          for (const scope of req.scopes ?? DEFAULT_NEARBY_TYPE_SCOPES) {
             locPlan.nearbyTypeScopes.add(scope)
           }
           mergeOptionalLimit(locPlan.nearbyTypeLimit, req.limit)
@@ -426,12 +428,7 @@ export const hydrateDiagnostics = Effect.fn("splint.hydrateDiagnostics")(functio
       }
     }
 
-    const baseSymbolName = symbol?.name ?? "<module>"
-    const displaySymbolName =
-      symbol?.memberName !== undefined && symbol.memberName !== null
-        ? `${baseSymbolName}.${symbol.memberName}`
-        : baseSymbolName
-    const groupKey = `${diagnostic.filePath}::${displaySymbolName}::${symbolStart}`
+    const groupKey = packetGroupKey(diagnostic.filePath, symbol, diagnostic.line)
 
     const existing = symbolLinesByGroup.get(groupKey)
     if (existing === undefined) {
