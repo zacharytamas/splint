@@ -2,7 +2,7 @@ import { Context, Effect, FileSystem, Layer, Path, Schema } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { AntiSlopDiagnostic, BiomeError } from "../domain.js"
 import { classifyDiagnostic } from "../rulesCatalog.js"
-import { defaultAntiSlopConfigPath, resolveLocalBinary, runCommandOutput } from "./ProcessRunner.js"
+import { antiSlopRulesDir, resolveLocalBinary, runCommandOutput } from "./ProcessRunner.js"
 
 const BiomePositionSchema = Schema.Struct({
   line: Schema.Int,
@@ -28,7 +28,135 @@ const BiomeReportSchema = Schema.Struct({
 
 const decodeBiomeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(BiomeReportSchema))
 
+const ANTI_SLOP_RULE_FILES = [
+  "no-chained-type-assertions.grit",
+  "no-conditional-empty-object-spread.grit",
+  "no-known-value-widening.grit",
+  "no-module-mocking.grit",
+  "no-object-parameters.grit",
+  "no-reflect-apply.grit",
+  "no-reflect-get.grit",
+  "no-runtime-typeof.grit",
+  "no-shape-in-symbol-names.grit",
+  "no-unknown-returns.grit",
+  "no-unknown-type-aliases.grit",
+  "no-unsafe-dictionary-type.grit",
+  "no-json-parse-assertion.grit",
+  "no-try-catch-in-effect-gen.grit",
+] as const
+
+const DEFAULT_EXCLUDES = [
+  "**",
+  "!**/node_modules",
+  "!**/dist",
+  "!**/build",
+  "!**/.next",
+  "!**/.nuxt",
+  "!**/.svelte-kit",
+  "!**/.turbo",
+  "!**/.cache",
+  "!**/coverage",
+  "!**/.codegraph",
+  "!**/.git",
+] as const
+
 const toPosixPath = (input: string): string => input.replaceAll("\\", "/")
+
+interface StandaloneBiomeConfig {
+  readonly root: true
+  vcs?: {
+    readonly enabled: true
+    readonly clientKind: "git"
+    readonly useIgnoreFile: true
+    readonly root: string
+  }
+  readonly files: {
+    readonly includes: Array<string>
+  }
+  readonly plugins: Array<string>
+  readonly formatter: {
+    readonly enabled: false
+  }
+  readonly assist: {
+    readonly enabled: false
+  }
+  readonly linter: {
+    readonly enabled: true
+    readonly rules: {
+      readonly preset: "none"
+      readonly complexity: {
+        readonly noBannedTypes: "error"
+        readonly noUselessTypeConstraint: "error"
+      }
+      readonly nursery: {
+        readonly noMisleadingReturnType: "error"
+        readonly noUnsafeTypeAssertion: "error"
+      }
+      readonly style: {
+        readonly noNonNullAssertion: "error"
+        readonly useAsConstAssertion: "error"
+        readonly useReduceTypeParameter: "error"
+      }
+      readonly suspicious: {
+        readonly noExplicitAny: "error"
+      }
+    }
+  }
+}
+
+const buildStandaloneConfigJson = (params: {
+  readonly rulesDir: string
+  readonly path: Path.Path
+  readonly vcsRoot: string | null
+}): string => {
+  const plugins = ANTI_SLOP_RULE_FILES.map((fileName) =>
+    params.path.join(params.rulesDir, fileName),
+  )
+  const baseConfig: StandaloneBiomeConfig = {
+    root: true,
+    files: {
+      includes: [...DEFAULT_EXCLUDES],
+    },
+    plugins,
+    formatter: {
+      enabled: false,
+    },
+    assist: {
+      enabled: false,
+    },
+    linter: {
+      enabled: true,
+      rules: {
+        preset: "none",
+        complexity: {
+          noBannedTypes: "error",
+          noUselessTypeConstraint: "error",
+        },
+        nursery: {
+          noMisleadingReturnType: "error",
+          noUnsafeTypeAssertion: "error",
+        },
+        style: {
+          noNonNullAssertion: "error",
+          useAsConstAssertion: "error",
+          useReduceTypeParameter: "error",
+        },
+        suspicious: {
+          noExplicitAny: "error",
+        },
+      },
+    },
+  }
+  if (params.vcsRoot !== null) {
+    baseConfig.vcs = {
+      enabled: true,
+      clientKind: "git",
+      useIgnoreFile: true,
+      root: params.vcsRoot,
+    }
+  }
+  return JSON.stringify(baseConfig)
+}
 
 export interface BiomeCheckOptions {
   readonly configPath?: string | undefined
@@ -59,31 +187,73 @@ export class BiomeService extends Context.Service<
         options?: BiomeCheckOptions,
       ): Effect.fn.Return<ReadonlyArray<AntiSlopDiagnostic>, BiomeError> {
         const resolvedTarget = path.resolve(targetDir)
-        const configPath =
-          options?.configPath !== undefined
-            ? path.resolve(options.configPath)
-            : path.resolve(defaultAntiSlopConfigPath())
-
         const biomeBin = yield* resolveLocalBinary("biome").pipe(
           Effect.provideService(FileSystem.FileSystem, fs),
           Effect.provideService(Path.Path, path),
         )
 
-        const result = yield* runCommandOutput(biomeBin, [
-          "check",
-          `--config-path=${configPath}`,
-          "--reporter=json",
-          resolvedTarget,
-        ]).pipe(
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-          Effect.mapError(
-            (err) =>
-              new BiomeError({
-                message: err.message,
-                exitCode: null,
-                stderr: "",
-              }),
-          ),
+        const result = yield* Effect.scoped(
+          Effect.gen(function* () {
+            let effectiveConfigPath: string
+            if (options?.configPath !== undefined) {
+              effectiveConfigPath = path.resolve(options.configPath)
+            } else {
+              const tempDir = yield* fs
+                .makeTempDirectoryScoped({ prefix: "slop-graph-biome-" })
+                .pipe(
+                  Effect.mapError(
+                    (err) =>
+                      new BiomeError({
+                        message: `Failed to create temporary Biome config directory: ${err.message}`,
+                        exitCode: null,
+                        stderr: "",
+                      }),
+                  ),
+                )
+              const hasGitIgnore = yield* fs
+                .exists(path.join(resolvedTarget, ".gitignore"))
+                .pipe(Effect.orElseSucceed(() => false))
+              const configJson = buildStandaloneConfigJson({
+                rulesDir: antiSlopRulesDir(),
+                path,
+                vcsRoot: hasGitIgnore ? resolvedTarget : null,
+              })
+              effectiveConfigPath = path.join(tempDir, "biome.json")
+              yield* fs.writeFileString(effectiveConfigPath, configJson).pipe(
+                Effect.mapError(
+                  (err) =>
+                    new BiomeError({
+                      message: `Failed to write temporary Biome config: ${err.message}`,
+                      exitCode: null,
+                      stderr: "",
+                    }),
+                ),
+              )
+            }
+
+            return yield* runCommandOutput(
+              biomeBin,
+              [
+                "lint",
+                `--config-path=${effectiveConfigPath}`,
+                "--reporter=json",
+                "--max-diagnostics=none",
+                "--no-errors-on-unmatched",
+                ".",
+              ],
+              { cwd: resolvedTarget },
+            ).pipe(
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              Effect.mapError(
+                (err) =>
+                  new BiomeError({
+                    message: err.message,
+                    exitCode: null,
+                    stderr: "",
+                  }),
+              ),
+            )
+          }),
         )
 
         const trimmedStdout = result.stdout.trim()
@@ -122,7 +292,7 @@ export class BiomeService extends Context.Service<
 
           const absolutePath = path.isAbsolute(rawFilePath)
             ? rawFilePath
-            : path.resolve(rawFilePath)
+            : path.resolve(resolvedTarget, rawFilePath)
           const relativePath = toPosixPath(path.relative(resolvedTarget, absolutePath))
           const startLine = raw.location?.start?.line ?? 1
           const startColumn = raw.location?.start?.column ?? 1
