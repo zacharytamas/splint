@@ -7,6 +7,7 @@ import {
   type SchemaCandidate,
   SlopReport,
 } from "./domain.js"
+import { getRuleSeverityWeight } from "./rulesCatalog.js"
 
 interface SymbolAccumulator {
   readonly filePath: string
@@ -26,11 +27,60 @@ interface SymbolAccumulator {
 const TEST_FILE_PATTERN =
   /(?:^|\/)(?:__tests__|tests?|spec)(?:\/|$)|\.(?:test|spec)\.[cm]?[jt]sx?$/i
 
+const PASSIVE_TYPE_SYMBOL_KINDS: ReadonlySet<string> = new Set(["interface", "type_alias"])
+
 export const isTestFilePath = (filePath: string): boolean =>
   TEST_FILE_PATTERN.test(filePath.replaceAll("\\", "/"))
 
-export const computeBlastRadiusScore = (violations: number, inboundCallerCount: number): number =>
-  violations * Math.max(1, inboundCallerCount)
+export const computeRuleDiminishingFactor = (count: number): number => {
+  if (count <= 0) {
+    return 0
+  }
+  if (count === 1) {
+    return 1
+  }
+  if (count === 2) {
+    return 1.5
+  }
+  return 1.5 + (count - 2) * 0.25
+}
+
+export const computeWeightedViolations = (ruleIds: ReadonlyArray<string>): number => {
+  if (ruleIds.length === 0) {
+    return 0
+  }
+  const countsByRule = new Map<string, number>()
+  for (const ruleId of ruleIds) {
+    countsByRule.set(ruleId, (countsByRule.get(ruleId) ?? 0) + 1)
+  }
+  let total = 0
+  for (const [ruleId, count] of countsByRule) {
+    total += getRuleSeverityWeight(ruleId) * computeRuleDiminishingFactor(count)
+  }
+  return Math.round(total * 100) / 100
+}
+
+export const computeCallerFactor = (inboundCallerCount: number): number =>
+  inboundCallerCount > 0 ? inboundCallerCount + 1 : 0.5
+
+export const computeSymbolKindFactor = (symbolKind: string): 0.5 | 1 =>
+  PASSIVE_TYPE_SYMBOL_KINDS.has(symbolKind) ? 0.5 : 1
+
+export interface BlastRadiusScoreInput {
+  readonly ruleIds: ReadonlyArray<string>
+  readonly inboundCallerCount: number
+  readonly symbolKind?: string | undefined
+}
+
+export const computeBlastRadiusScore = (input: BlastRadiusScoreInput): number => {
+  if (input.ruleIds.length === 0) {
+    return 0
+  }
+  const weighted = computeWeightedViolations(input.ruleIds)
+  const callerFactor = computeCallerFactor(input.inboundCallerCount)
+  const kindFactor = computeSymbolKindFactor(input.symbolKind ?? "function")
+  return Math.max(1, Math.round(weighted * callerFactor * kindFactor))
+}
 
 export const buildSlopReport = (params: {
   readonly targetDir: string
@@ -38,6 +88,8 @@ export const buildSlopReport = (params: {
   readonly hydratedDiagnostics: ReadonlyArray<HydratedDiagnostic>
   readonly symbolSnippets?: ReadonlyMap<string, string> | undefined
   readonly includeTestCallers?: boolean | undefined
+  readonly excludedDiagnostics?: number | undefined
+  readonly exemptedDiagnostics?: number | undefined
 }): SlopReport => {
   const buckets = new Map<string, SymbolAccumulator>()
 
@@ -116,12 +168,18 @@ export const buildSlopReport = (params: {
       return a.diagnostic.column - b.diagnostic.column
     })
     const violations = sortedDiagnostics.length
+    const ruleIds = sortedDiagnostics.map((item) => item.diagnostic.ruleId)
+    const weightedViolations = computeWeightedViolations(ruleIds)
     const inboundCallerCount = callers.length
     const testCallerCount = testCallers.length
     const effectiveCallers = params.includeTestCallers
       ? inboundCallerCount + testCallerCount
       : inboundCallerCount
-    const blastRadiusScore = computeBlastRadiusScore(violations, effectiveCallers)
+    const blastRadiusScore = computeBlastRadiusScore({
+      ruleIds,
+      inboundCallerCount: effectiveCallers,
+      symbolKind: acc.symbolKind,
+    })
 
     return {
       filePath: acc.filePath,
@@ -131,6 +189,7 @@ export const buildSlopReport = (params: {
       endLine: acc.endLine,
       signature: acc.signature,
       violations,
+      weightedViolations,
       inboundCallerCount,
       testCallerCount,
       blastRadiusScore,
@@ -150,6 +209,9 @@ export const buildSlopReport = (params: {
     }
     if (a.inboundCallerCount !== b.inboundCallerCount) {
       return b.inboundCallerCount - a.inboundCallerCount
+    }
+    if (a.weightedViolations !== b.weightedViolations) {
+      return b.weightedViolations - a.weightedViolations
     }
     if (a.violations !== b.violations) {
       return b.violations - a.violations
@@ -175,6 +237,8 @@ export const buildSlopReport = (params: {
     targetDir: params.targetDir,
     indexSummary: params.indexSummary,
     totalDiagnostics: params.hydratedDiagnostics.length,
+    excludedDiagnostics: params.excludedDiagnostics ?? 0,
+    exemptedDiagnostics: params.exemptedDiagnostics ?? 0,
     totalSymbols: packets.length,
     totalBlastRadius,
     packets,
@@ -232,13 +296,20 @@ export const filterSlopReport = (report: SlopReport, options: SlopFilterOptions)
     }
 
     const violations = diagnostics.length
-    const rules = Array.from(new Set(diagnostics.map((d) => d.diagnostic.ruleId))).sort()
-    const blastRadiusScore = computeBlastRadiusScore(violations, effectiveCallers)
+    const ruleIds = diagnostics.map((d) => d.diagnostic.ruleId)
+    const weightedViolations = computeWeightedViolations(ruleIds)
+    const rules = Array.from(new Set(ruleIds)).sort()
+    const blastRadiusScore = computeBlastRadiusScore({
+      ruleIds,
+      inboundCallerCount: effectiveCallers,
+      symbolKind: packet.symbolKind,
+    })
 
     matched.push(
       new RankedSymbolPacket({
         ...packet,
         violations,
+        weightedViolations,
         blastRadiusScore,
         rules,
         diagnostics: [...diagnostics],
@@ -252,6 +323,9 @@ export const filterSlopReport = (report: SlopReport, options: SlopFilterOptions)
     }
     if (a.inboundCallerCount !== b.inboundCallerCount) {
       return b.inboundCallerCount - a.inboundCallerCount
+    }
+    if (a.weightedViolations !== b.weightedViolations) {
+      return b.weightedViolations - a.weightedViolations
     }
     if (a.violations !== b.violations) {
       return b.violations - a.violations
@@ -278,6 +352,8 @@ export const filterSlopReport = (report: SlopReport, options: SlopFilterOptions)
     targetDir: report.targetDir,
     indexSummary: report.indexSummary,
     totalDiagnostics,
+    excludedDiagnostics: report.excludedDiagnostics,
+    exemptedDiagnostics: report.exemptedDiagnostics,
     totalSymbols: packets.length,
     totalBlastRadius,
     packets,

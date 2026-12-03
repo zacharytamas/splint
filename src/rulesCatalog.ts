@@ -1,5 +1,6 @@
 export interface AntiSlopRuleMeta {
   readonly ruleId: string
+  readonly severityWeight: number
   readonly title: string
   readonly intent: string
   readonly avoid: string
@@ -12,6 +13,7 @@ const NATIVE_ANTI_SLOP_RULES: ReadonlyMap<string, AntiSlopRuleMeta> = new Map([
     "lint/complexity/noBannedTypes",
     {
       ruleId: "biome/noBannedTypes",
+      severityWeight: 1,
       title: "Reject vacuous or boxed wrapper types (`{}`, `Object`, `Function`, `String`)",
       intent:
         "Types like `{}`, `Object`, and `Function` accept almost any runtime value and hide the real contract expected by callers, turning compile-time checks into silent runtime surprises.",
@@ -27,6 +29,7 @@ const NATIVE_ANTI_SLOP_RULES: ReadonlyMap<string, AntiSlopRuleMeta> = new Map([
     "lint/complexity/noUselessTypeConstraint",
     {
       ruleId: "biome/noUselessTypeConstraint",
+      severityWeight: 1,
       title: "Remove vacuous generic constraints (`extends unknown` / `extends any`)",
       intent:
         "Writing `<T extends unknown>` or `<T extends any>` adds noise without constraining `T`, often signaling a copy-pasted or overly loose generic boundary.",
@@ -42,6 +45,7 @@ const NATIVE_ANTI_SLOP_RULES: ReadonlyMap<string, AntiSlopRuleMeta> = new Map([
     "lint/nursery/noMisleadingReturnType",
     {
       ruleId: "biome/noMisleadingReturnType",
+      severityWeight: 3,
       title: "Keep declared return types honest and specific",
       intent:
         "A declared return type wider than what the function actually produces discards type information at the signature boundary and forces every downstream caller to re-narrow or cast.",
@@ -57,6 +61,7 @@ const NATIVE_ANTI_SLOP_RULES: ReadonlyMap<string, AntiSlopRuleMeta> = new Map([
     "lint/nursery/noUnsafeTypeAssertion",
     {
       ruleId: "biome/noUnsafeTypeAssertion",
+      severityWeight: 3,
       title: "Do not assert (`as T`) without runtime proof",
       intent:
         "Type assertions bypass TypeScript's typechecker without performing any runtime check. If the underlying data drifts or comes from untrusted I/O, the lie propagates silently until it crashes far from the source.",
@@ -72,6 +77,7 @@ const NATIVE_ANTI_SLOP_RULES: ReadonlyMap<string, AntiSlopRuleMeta> = new Map([
     "lint/style/noNonNullAssertion",
     {
       ruleId: "biome/noNonNullAssertion",
+      severityWeight: 3,
       title: "Handle absence explicitly instead of using `!`",
       intent:
         "The postfix `!` operator tells the compiler a value cannot be `null`/`undefined` without proving it, turning missing-data states into unexpected `TypeError` crashes.",
@@ -86,6 +92,7 @@ const NATIVE_ANTI_SLOP_RULES: ReadonlyMap<string, AntiSlopRuleMeta> = new Map([
     "lint/style/useAsConstAssertion",
     {
       ruleId: "biome/useAsConstAssertion",
+      severityWeight: 1,
       title: "Prefer `as const` over redundant literal type assertions",
       intent:
         "Repeating a literal type in an assertion (`'foo' as 'foo'`) duplicates intent and can drift; `as const` preserves exact literal inference cleanly.",
@@ -99,6 +106,7 @@ const NATIVE_ANTI_SLOP_RULES: ReadonlyMap<string, AntiSlopRuleMeta> = new Map([
     "lint/style/useReduceTypeParameter",
     {
       ruleId: "biome/useReduceTypeParameter",
+      severityWeight: 1,
       title: "Type `Array.reduce` via its generic parameter, not an initial-value cast",
       intent:
         "Casting the initial accumulator (`{} as Record<...>`, `[] as Item[]`) disables checking of the initial value against the reducer return type.",
@@ -113,6 +121,7 @@ const NATIVE_ANTI_SLOP_RULES: ReadonlyMap<string, AntiSlopRuleMeta> = new Map([
     "lint/suspicious/noExplicitAny",
     {
       ruleId: "biome/noExplicitAny",
+      severityWeight: 3,
       title: "Never use `any` as an escape hatch",
       intent:
         "`any` disables typechecking transitively across every expression and caller that touches the value, destroying compile-time guarantees across file boundaries.",
@@ -134,6 +143,7 @@ const PLUGIN_MESSAGE_CATALOG: ReadonlyArray<{
     matchSubstring: "assertion chain discards type evidence",
     meta: {
       ruleId: "anti-slop/no-chained-type-assertions",
+      severityWeight: 3,
       title: "Eliminate chained type assertions (`as unknown as T`)",
       intent:
         "Double assertions forcibly erase TypeScript's evidence that two types are incompatible. They are almost always a symptom of a mismatched boundary contract or an unparsed payload.",
@@ -149,6 +159,7 @@ const PLUGIN_MESSAGE_CATALOG: ReadonlyArray<{
     matchSubstring: "conditional spread hides property omission",
     meta: {
       ruleId: "anti-slop/no-conditional-empty-object-spread",
+      severityWeight: 1,
       title: "Avoid conditional empty-object spreads (`...(cond ? { k } : {})`)",
       intent:
         "Conditional spreads with `{}` obscure which fields are optional, degrade inference under `exactOptionalPropertyTypes`, and make object construction harder to audit.",
@@ -163,6 +174,7 @@ const PLUGIN_MESSAGE_CATALOG: ReadonlyArray<{
     matchSubstring: "explicit broad type can discard known type evidence",
     meta: {
       ruleId: "anti-slop/no-known-value-widening",
+      severityWeight: 1,
       title:
         "Do not annotate already-known values with broad types (`unknown`, `any`, `object`, `Record<..., unknown>`)",
       intent:
@@ -178,6 +190,7 @@ const PLUGIN_MESSAGE_CATALOG: ReadonlyArray<{
     matchSubstring: "Replace module mocking with dependency injection",
     meta: {
       ruleId: "anti-slop/no-module-mocking",
+      severityWeight: 1,
       title: "Prefer explicit dependency seams over `vi.mock` / `jest.mock`",
       intent:
         "Module-level monkey-patching couples tests to import graph internals, bypasses interface typechecking, and hides missing architectural boundaries.",
@@ -192,6 +205,7 @@ const PLUGIN_MESSAGE_CATALOG: ReadonlyArray<{
     matchSubstring: "uses the broad `object` type",
     meta: {
       ruleId: "anti-slop/no-object-parameters",
+      severityWeight: 1,
       title: "Do not accept bare `object` parameters",
       intent:
         "The `object` type matches any non-primitive (arrays, functions, Date, plain objects) and communicates zero structural contract to callers or the function body.",
@@ -206,6 +220,7 @@ const PLUGIN_MESSAGE_CATALOG: ReadonlyArray<{
     matchSubstring: "Replace `Reflect.apply`",
     meta: {
       ruleId: "anti-slop/no-reflect-apply",
+      severityWeight: 3,
       title: "Avoid dynamic `Reflect.apply` dispatch",
       intent:
         "`Reflect.apply` bypasses parameter and return-type checking for function calls, hiding mismatches until runtime.",
@@ -221,6 +236,7 @@ const PLUGIN_MESSAGE_CATALOG: ReadonlyArray<{
     matchSubstring: "Replace `Reflect.get`",
     meta: {
       ruleId: "anti-slop/no-reflect-get",
+      severityWeight: 3,
       title: "Avoid dynamic `Reflect.get` property reads",
       intent:
         "`Reflect.get` returns `any` / untyped values and treats structured domain objects like untyped property bags.",
@@ -235,6 +251,7 @@ const PLUGIN_MESSAGE_CATALOG: ReadonlyArray<{
     matchSubstring: "`typeof` check narrows a representation",
     meta: {
       ruleId: "anti-slop/no-runtime-typeof",
+      severityWeight: 1,
       title: "Parse at the boundary instead of ad-hoc `typeof` narrowing",
       intent:
         "Scattered `typeof x === 'string' / 'number' / 'object'` checks test low-level JS representations rather than proving a domain contract, and usually indicate that untrusted data leaked past the boundary unparsed.",
@@ -250,6 +267,7 @@ const PLUGIN_MESSAGE_CATALOG: ReadonlyArray<{
     matchSubstring: "`shape` describes structure rather than ownership",
     meta: {
       ruleId: "anti-slop/no-shape-in-symbol-names",
+      severityWeight: 0.5,
       title: "Name symbols after their domain role, not `*Shape`",
       intent:
         "Names containing `Shape` (`UserShape`, `ConfigShape`) signal a vague structural placeholder rather than an owned domain concept with clear invariants.",
@@ -264,6 +282,7 @@ const PLUGIN_MESSAGE_CATALOG: ReadonlyArray<{
     matchSubstring: "exposes `unknown` to its caller",
     meta: {
       ruleId: "anti-slop/no-unknown-returns",
+      severityWeight: 3,
       title: "Never return `unknown` (or `Promise<unknown>`) to callers",
       intent:
         "Returning `unknown` pushes parsing responsibility onto every single inbound caller, multiplying ad-hoc casts and `typeof` checks across the codebase (high blast radius).",
@@ -279,6 +298,7 @@ const PLUGIN_MESSAGE_CATALOG: ReadonlyArray<{
     matchSubstring: "type alias hides `unknown`",
     meta: {
       ruleId: "anti-slop/no-unknown-type-aliases",
+      severityWeight: 1,
       title: "Do not hide `unknown` behind a type alias",
       intent:
         "Aliasing `type Payload = unknown` makes untyped values look like validated domain types at call sites, misleading readers and tools.",
@@ -293,6 +313,7 @@ const PLUGIN_MESSAGE_CATALOG: ReadonlyArray<{
     matchSubstring: "dictionary value type gives callers no concrete contract",
     meta: {
       ruleId: "anti-slop/no-unsafe-dictionary-type",
+      severityWeight: 1,
       title: "Replace untyped dictionaries (`Record<string, unknown>` / `any` / `object`)",
       intent:
         "Broad dictionary types erase key names and value contracts, forcing consumers to index with magic strings and perform ad-hoc runtime checks or casts.",
@@ -308,6 +329,7 @@ const PLUGIN_MESSAGE_CATALOG: ReadonlyArray<{
     matchSubstring: "Avoid asserting `JSON.parse(...)` directly",
     meta: {
       ruleId: "anti-slop/no-json-parse-assertion",
+      severityWeight: 3,
       title: "Validate `JSON.parse(...)` instead of casting it (`as T`)",
       intent:
         "`JSON.parse` returns `any` and throws synchronously on malformed JSON. Asserting its result with `as T` neither catches invalid JSON nor verifies that the parsed object matches `T`.",
@@ -323,6 +345,7 @@ const PLUGIN_MESSAGE_CATALOG: ReadonlyArray<{
     matchSubstring: "Avoid raw `try/catch` inside `Effect.gen`",
     meta: {
       ruleId: "anti-slop/no-try-catch-in-effect-gen",
+      severityWeight: 3,
       title:
         "Use typed Effect error handling instead of raw `try/catch` in `Effect.gen` / `Effect.fn`",
       intent:
@@ -339,6 +362,7 @@ const PLUGIN_MESSAGE_CATALOG: ReadonlyArray<{
 
 const FALLBACK_PLUGIN_META: AntiSlopRuleMeta = {
   ruleId: "anti-slop/custom-plugin",
+  severityWeight: 1,
   title: "Custom anti-slop GritQL plugin violation",
   intent:
     "A repository-specific GritQL anti-slop rule flagged a low-evidence or unsafe pattern at this location.",
@@ -358,6 +382,9 @@ const RULES_BY_ID: ReadonlyMap<string, AntiSlopRuleMeta> = new Map([
 
 export const getRuleMetaById = (ruleId: string): AntiSlopRuleMeta | undefined =>
   RULES_BY_ID.get(ruleId)
+
+export const getRuleSeverityWeight = (ruleId: string): number =>
+  RULES_BY_ID.get(ruleId)?.severityWeight ?? 1
 
 export const classifyDiagnostic = (
   category: string,

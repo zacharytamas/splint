@@ -97,6 +97,7 @@ export class RankedSymbolPacket extends Schema.Class<
   endLine: Schema.Int,
   signature: Schema.NullOr(Schema.String),
   violations: Schema.Int,
+  weightedViolations: Schema.Finite,
   inboundCallerCount: Schema.Int,
   testCallerCount: Schema.Int,
   blastRadiusScore: Schema.Int,
@@ -131,6 +132,8 @@ export class SlopReport extends Schema.Class<SlopReport, { readonly brand: uniqu
   targetDir: Schema.String,
   indexSummary: IndexSummary,
   totalDiagnostics: Schema.Int,
+  excludedDiagnostics: Schema.Int,
+  exemptedDiagnostics: Schema.Int,
   totalSymbols: Schema.Int,
   totalBlastRadius: Schema.Int,
   packets: Schema.Array(RankedSymbolPacket),
@@ -160,6 +163,14 @@ export class CodeGraphError extends Schema.TaggedError<
   message: Schema.String,
   command: Schema.String,
   stderr: Schema.String,
+}) {}
+
+export class ConfigError extends Schema.TaggedError<
+  ConfigError,
+  { readonly brand: unique symbol }
+>()("ConfigError", {
+  message: Schema.String,
+  configPath: Schema.String,
 }) {}
 
 export class ProcessExecutionError extends Schema.TaggedError<

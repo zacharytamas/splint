@@ -11,10 +11,12 @@ import {
   SymbolContext,
   SymbolRef,
 } from "../src/domain.js"
-import { classifyDiagnostic } from "../src/rulesCatalog.js"
+import { classifyDiagnostic, getRuleMetaById, getRuleSeverityWeight } from "../src/rulesCatalog.js"
 import {
   buildSlopReport,
   computeBlastRadiusScore,
+  computeRuleDiminishingFactor,
+  computeWeightedViolations,
   extractLineSnippet,
   filterSlopReport,
   isTestFilePath,
@@ -24,12 +26,103 @@ import { ReportFormatter } from "../src/services/ReportFormatter.js"
 const decodeReportJson = Schema.decodeUnknownEffect(Schema.fromJsonString(SlopReport))
 
 describe("scoring and rule classification", () => {
-  it.effect("computes blastRadiusScore = violations * max(1, inboundCallerCount)", () =>
+  it.effect("assigns tiered severity weights and applies diminishing per-rule repeats", () =>
     Effect.sync(() => {
-      assert.strictEqual(computeBlastRadiusScore(3, 0), 3)
-      assert.strictEqual(computeBlastRadiusScore(3, 1), 3)
-      assert.strictEqual(computeBlastRadiusScore(2, 2), 4)
-      assert.strictEqual(computeBlastRadiusScore(3, 3), 9)
+      // High (3)
+      assert.strictEqual(getRuleMetaById("biome/noUnsafeTypeAssertion")?.severityWeight, 3)
+      assert.strictEqual(getRuleSeverityWeight("anti-slop/no-chained-type-assertions"), 3)
+      assert.strictEqual(getRuleSeverityWeight("anti-slop/no-json-parse-assertion"), 3)
+      assert.strictEqual(getRuleSeverityWeight("anti-slop/no-unknown-returns"), 3)
+      assert.strictEqual(getRuleSeverityWeight("biome/noExplicitAny"), 3)
+      assert.strictEqual(getRuleSeverityWeight("anti-slop/no-try-catch-in-effect-gen"), 3)
+      assert.strictEqual(getRuleSeverityWeight("biome/noNonNullAssertion"), 3)
+      assert.strictEqual(getRuleSeverityWeight("biome/noMisleadingReturnType"), 3)
+      assert.strictEqual(getRuleSeverityWeight("anti-slop/no-reflect-apply"), 3)
+      assert.strictEqual(getRuleSeverityWeight("anti-slop/no-reflect-get"), 3)
+
+      // Medium (1)
+      assert.strictEqual(getRuleSeverityWeight("anti-slop/no-runtime-typeof"), 1)
+      assert.strictEqual(getRuleSeverityWeight("anti-slop/no-unsafe-dictionary-type"), 1)
+      assert.strictEqual(getRuleSeverityWeight("anti-slop/no-known-value-widening"), 1)
+      assert.strictEqual(getRuleSeverityWeight("biome/noBannedTypes"), 1)
+
+      // Low (0.5)
+      assert.strictEqual(getRuleSeverityWeight("anti-slop/no-shape-in-symbol-names"), 0.5)
+
+      // Diminishing repeat factor: 1st = 1.0, 2nd = 0.5, 3rd+ = 0.25 each
+      assert.strictEqual(computeRuleDiminishingFactor(0), 0)
+      assert.strictEqual(computeRuleDiminishingFactor(1), 1)
+      assert.strictEqual(computeRuleDiminishingFactor(2), 1.5)
+      assert.strictEqual(computeRuleDiminishingFactor(3), 1.75)
+      assert.strictEqual(computeRuleDiminishingFactor(5), 2.25)
+
+      // Weighted sum across distinct + repeated rules
+      assert.strictEqual(
+        computeWeightedViolations([
+          "anti-slop/no-runtime-typeof",
+          "anti-slop/no-runtime-typeof",
+          "anti-slop/no-runtime-typeof",
+        ]),
+        1.75,
+      )
+      assert.strictEqual(
+        computeWeightedViolations([
+          "anti-slop/no-chained-type-assertions",
+          "biome/noUnsafeTypeAssertion",
+          "biome/noUnsafeTypeAssertion",
+        ]),
+        7.5,
+      )
+
+      // Weighted blast-radius scores (executable vs passive interface vs leaf)
+      assert.strictEqual(
+        computeBlastRadiusScore({
+          ruleIds: [
+            "anti-slop/no-unknown-returns",
+            "anti-slop/no-json-parse-assertion",
+            "biome/noUnsafeTypeAssertion",
+          ],
+          inboundCallerCount: 3,
+          symbolKind: "function",
+        }),
+        36,
+      )
+      assert.strictEqual(
+        computeBlastRadiusScore({
+          ruleIds: ["anti-slop/no-runtime-typeof", "anti-slop/no-unsafe-dictionary-type"],
+          inboundCallerCount: 2,
+          symbolKind: "function",
+        }),
+        6,
+      )
+      assert.strictEqual(
+        computeBlastRadiusScore({
+          ruleIds: [
+            "anti-slop/no-chained-type-assertions",
+            "biome/noUnsafeTypeAssertion",
+            "biome/noUnsafeTypeAssertion",
+          ],
+          inboundCallerCount: 0,
+          symbolKind: "function",
+        }),
+        4,
+      )
+      assert.strictEqual(
+        computeBlastRadiusScore({
+          ruleIds: ["anti-slop/no-unsafe-dictionary-type"],
+          inboundCallerCount: 27,
+          symbolKind: "interface",
+        }),
+        14,
+      )
+      assert.strictEqual(
+        computeBlastRadiusScore({
+          ruleIds: ["biome/noUnsafeTypeAssertion"],
+          inboundCallerCount: 16,
+          symbolKind: "function",
+        }),
+        51,
+      )
     }),
   )
 
@@ -188,10 +281,10 @@ describe("scoring and rule classification", () => {
       assert.strictEqual(report.totalDiagnostics, 3)
       assert.strictEqual(report.totalSymbols, 2)
       assert.strictEqual(report.packets[0]?.symbolName, "parseOrder")
-      assert.strictEqual(report.packets[0]?.blastRadiusScore, 3)
+      assert.strictEqual(report.packets[0]?.blastRadiusScore, 12)
       assert.strictEqual(report.packets[0]?.inboundCallerCount, 3)
       assert.strictEqual(report.packets[1]?.symbolName, "debugLeaf")
-      assert.strictEqual(report.packets[1]?.blastRadiusScore, 2)
+      assert.strictEqual(report.packets[1]?.blastRadiusScore, 3)
 
       const formatter = yield* ReportFormatter
       const md = formatter.formatAgentMarkdown(report)
@@ -332,7 +425,7 @@ describe("scoring and rule classification", () => {
 
         assert.strictEqual(defaultReport.packets[0]?.inboundCallerCount, 1)
         assert.strictEqual(defaultReport.packets[0]?.testCallerCount, 2)
-        assert.strictEqual(defaultReport.packets[0]?.blastRadiusScore, 1)
+        assert.strictEqual(defaultReport.packets[0]?.blastRadiusScore, 2)
 
         const withTests = buildSlopReport({
           targetDir: "/repo",
@@ -340,7 +433,7 @@ describe("scoring and rule classification", () => {
           hydratedDiagnostics: [diag],
           includeTestCallers: true,
         })
-        assert.strictEqual(withTests.packets[0]?.blastRadiusScore, 3)
+        assert.strictEqual(withTests.packets[0]?.blastRadiusScore, 4)
 
         const formatter = yield* ReportFormatter
         const md = formatter.formatAgentMarkdown(defaultReport)
@@ -353,6 +446,146 @@ describe("scoring and rule classification", () => {
 
         const leaderboard = formatter.formatLeaderboard(defaultReport)
         assert.isTrue(leaderboard.includes("1 (+2t)"))
+        assert.isTrue(leaderboard.includes("weightedViolations"))
       }).pipe(Effect.provide(ReportFormatter.layer)),
+  )
+
+  it.effect(
+    "ranks executable high-severity boundary lies above passive interfaces and typeof-heavy functions",
+    () =>
+      Effect.sync(() => {
+        const makeCallers = (count: number, prefix: string): Array<CallerEdge> =>
+          Array.from(
+            { length: count },
+            (_, idx) =>
+              new CallerEdge({
+                symbolName: `${prefix}Caller${idx}`,
+                kind: "function",
+                filePath: `src/callers/${prefix}${idx}.ts`,
+                startLine: idx + 1,
+                callLines: [idx + 2],
+                relationships: ["calls"],
+              }),
+          )
+
+        const lookupDiag = new HydratedDiagnostic({
+          diagnostic: new AntiSlopDiagnostic({
+            filePath: "src/turn.ts",
+            absolutePath: "/repo/src/turn.ts",
+            line: 155,
+            column: 10,
+            endLine: 155,
+            endColumn: 40,
+            ruleId: "biome/noUnsafeTypeAssertion",
+            category: "lint/nursery/noUnsafeTypeAssertion",
+            severity: "error",
+            message: "Avoid unsafe type assertions.",
+          }),
+          context: new SymbolContext({
+            enclosingSymbol: new SymbolRef({
+              id: "fn:lookup",
+              name: "lookup",
+              qualifiedName: "lookup",
+              kind: "function",
+              filePath: "src/turn.ts",
+              startLine: 150,
+              endLine: 165,
+              signature: "(id: string): Item",
+            }),
+            callers: makeCallers(16, "lookup"),
+            callees: [],
+            nearbySchemas: [],
+          }),
+          sourceSnippet: null,
+          remediationHint: "Decode at boundary.",
+        })
+
+        const executionInterfaceDiag = new HydratedDiagnostic({
+          diagnostic: new AntiSlopDiagnostic({
+            filePath: "src/execution.ts",
+            absolutePath: "/repo/src/execution.ts",
+            line: 127,
+            column: 5,
+            endLine: 127,
+            endColumn: 40,
+            ruleId: "anti-slop/no-unsafe-dictionary-type",
+            category: "plugin",
+            severity: "error",
+            message: "This dictionary value type gives callers no concrete contract.",
+          }),
+          context: new SymbolContext({
+            enclosingSymbol: new SymbolRef({
+              id: "iface:Execution",
+              name: "Execution",
+              qualifiedName: "Execution",
+              kind: "interface",
+              filePath: "src/execution.ts",
+              startLine: 120,
+              endLine: 135,
+              signature: null,
+            }),
+            callers: makeCallers(27, "exec"),
+            callees: [],
+            nearbySchemas: [],
+          }),
+          sourceSnippet: null,
+          remediationHint: "Replace Record<string, unknown>.",
+        })
+
+        const typeofHeavyDiags = Array.from(
+          { length: 7 },
+          (_, idx) =>
+            new HydratedDiagnostic({
+              diagnostic: new AntiSlopDiagnostic({
+                filePath: "src/prepare.ts",
+                absolutePath: "/repo/src/prepare.ts",
+                line: 115 + idx,
+                column: 5,
+                endLine: 115 + idx,
+                endColumn: 25,
+                ruleId: "anti-slop/no-runtime-typeof",
+                category: "plugin",
+                severity: "error",
+                message:
+                  "A `typeof` check narrows a representation without establishing its contract.",
+              }),
+              context: new SymbolContext({
+                enclosingSymbol: new SymbolRef({
+                  id: "fn:declaredSides",
+                  name: "declaredSides",
+                  qualifiedName: "declaredSides",
+                  kind: "function",
+                  filePath: "src/prepare.ts",
+                  startLine: 113,
+                  endLine: 140,
+                  signature: "(raw: unknown): Sides",
+                }),
+                callers: makeCallers(2, "sides"),
+                callees: [],
+                nearbySchemas: [],
+              }),
+              sourceSnippet: null,
+              remediationHint: "Parse at boundary.",
+            }),
+        )
+
+        const report = buildSlopReport({
+          targetDir: "/repo",
+          indexSummary: new IndexSummary({
+            action: "mock",
+            fileCount: 3,
+            nodeCount: 50,
+            edgeCount: 60,
+          }),
+          hydratedDiagnostics: [executionInterfaceDiag, ...typeofHeavyDiags, lookupDiag],
+        })
+
+        assert.strictEqual(report.packets[0]?.symbolName, "lookup")
+        assert.strictEqual(report.packets[0]?.blastRadiusScore, 51)
+        assert.strictEqual(report.packets[1]?.symbolName, "Execution")
+        assert.strictEqual(report.packets[1]?.blastRadiusScore, 14)
+        assert.strictEqual(report.packets[2]?.symbolName, "declaredSides")
+        assert.strictEqual(report.packets[2]?.blastRadiusScore, 8)
+      }),
   )
 })

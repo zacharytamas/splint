@@ -1,6 +1,7 @@
 import { Context, Layer, Schema } from "effect"
 import { type RankedSymbolPacket, SlopReport } from "../domain.js"
 import { getRuleMetaById } from "../rulesCatalog.js"
+import { computeCallerFactor, computeSymbolKindFactor } from "../scoring.js"
 
 const encodeReportJson = Schema.encodeSync(Schema.fromJsonString(SlopReport, { space: 2 }))
 
@@ -20,6 +21,17 @@ const formatCallerCell = (prodCount: number, testCount: number, compact: boolean
   return compact ? `${prodCount} (+${testCount}t)` : `${prodCount} (+${testCount} test)`
 }
 
+const formatFilterCounts = (excludedCount: number, exemptedCount: number): string => {
+  const parts: Array<string> = []
+  if (excludedCount > 0) {
+    parts.push(`${excludedCount} excluded`)
+  }
+  if (exemptedCount > 0) {
+    parts.push(`${exemptedCount} exempted`)
+  }
+  return parts.length > 0 ? `; ${parts.join(", ")}` : ""
+}
+
 const renderLeaderboard = (report: SlopReport, limit?: number): string => {
   const lines: Array<string> = []
   lines.push("SLOP-GRAPH BLAST-RADIUS LEADERBOARD")
@@ -27,8 +39,9 @@ const renderLeaderboard = (report: SlopReport, limit?: number): string => {
   lines.push(
     `Graph:  ${report.indexSummary.fileCount} files, ${report.indexSummary.nodeCount} symbols, ${report.indexSummary.edgeCount} edges (${report.indexSummary.action})`,
   )
+  const filterSuffix = formatFilterCounts(report.excludedDiagnostics, report.exemptedDiagnostics)
   lines.push(
-    `Totals: ${report.totalDiagnostics} anti-slop violations across ${report.totalSymbols} symbols (cumulative blast radius: ${report.totalBlastRadius})`,
+    `Totals: ${report.totalDiagnostics} anti-slop violations across ${report.totalSymbols} symbols (cumulative blast radius: ${report.totalBlastRadius}${filterSuffix})`,
   )
   lines.push("")
 
@@ -88,7 +101,15 @@ const renderLeaderboard = (report: SlopReport, limit?: number): string => {
   }
 
   lines.push("")
-  lines.push("Score formula: blastRadiusScore = violations * max(1, prodInboundCallers)")
+  lines.push(
+    "Score formula: blastRadiusScore = round(weightedViolations * callerFactor * kindFactor)",
+  )
+  lines.push(
+    "  weightedViolations = sum per rule of severityWeight * (1st: 1.0, 2nd: 0.5, 3rd+: 0.25)",
+  )
+  lines.push(
+    "  callerFactor = prodCallers > 0 ? prodCallers + 1 : 0.5; kindFactor = 0.5 for interface/type_alias else 1",
+  )
   lines.push(
     `Next step: run \`slop-graph check ${report.targetDir} --format agent-md\` for graph-hydrated repair packets.`,
   )
@@ -109,8 +130,15 @@ const renderPacketMarkdown = (packet: RankedSymbolPacket): string => {
     packet.testCallerCount > 0
       ? ` (+${packet.testCallerCount} test caller(s) excluded by default)`
       : ""
+  const callerFactor = computeCallerFactor(packet.inboundCallerCount)
+  const callerText =
+    packet.inboundCallerCount > 0
+      ? `${callerFactor} (${packet.inboundCallerCount} prod caller${packet.inboundCallerCount === 1 ? "" : "s"} + 1)`
+      : `${callerFactor} (0 prod callers, leaf)`
+  const kindFactor = computeSymbolKindFactor(packet.symbolKind)
+  const kindText = kindFactor !== 1 ? ` × ${kindFactor} (${packet.symbolKind})` : ""
   lines.push(
-    `- **Blast Radius Math:** \`${packet.violations} violation${packet.violations === 1 ? "" : "s"} × max(1, ${packet.inboundCallerCount} prod caller${packet.inboundCallerCount === 1 ? "" : "s"}) = ${packet.blastRadiusScore}\`${testNote}`,
+    `- **Blast Radius Math:** \`${packet.weightedViolations} weighted (${packet.violations} violation${packet.violations === 1 ? "" : "s"}) × ${callerText}${kindText} = ${packet.blastRadiusScore}\`${testNote}`,
   )
   lines.push(`- **Rules Triggered:** ${packet.rules.map((r) => `\`${r}\``).join(", ")}`)
   lines.push("")
@@ -265,7 +293,7 @@ const renderRuleGuideMarkdown = (packets: ReadonlyArray<RankedSymbolPacket>): st
     if (meta === undefined) {
       continue
     }
-    lines.push(`### \`${meta.ruleId}\` — ${meta.title}`)
+    lines.push(`### \`${meta.ruleId}\` (weight ${meta.severityWeight}) — ${meta.title}`)
     lines.push(`- **Intent:** ${meta.intent}`)
     lines.push(`- **Avoid:** ${meta.avoid}`)
     lines.push(`- **Preferred:** ${meta.preferredPattern}`)
@@ -289,8 +317,9 @@ const renderAgentMarkdown = (report: SlopReport, limit?: number): string => {
   lines.push(
     `- **Graph Index:** ${report.indexSummary.fileCount} files, ${report.indexSummary.nodeCount} symbols, ${report.indexSummary.edgeCount} edges (${report.indexSummary.action})`,
   )
+  const filterNote = formatFilterCounts(report.excludedDiagnostics, report.exemptedDiagnostics)
   lines.push(
-    `- **Summary:** ${report.totalDiagnostics} anti-slop diagnostic(s) across ${report.totalSymbols} symbol(s), ordered highest blast radius first${sliceSuffix}.`,
+    `- **Summary:** ${report.totalDiagnostics} anti-slop diagnostic(s) across ${report.totalSymbols} symbol(s), ordered highest blast radius first${sliceSuffix}${filterNote}.`,
   )
   lines.push("")
 
