@@ -76,6 +76,14 @@ const isClaudeStopHookAlreadyActive = (): Effect.Effect<boolean> =>
     return decoded?.stop_hook_active === true
   })
 
+const reportToolError = (err: { readonly _tag: string; readonly message: string }) =>
+  Effect.gen(function* () {
+    yield* Console.error(`Error [${err._tag}]: ${err.message}`)
+    yield* Effect.sync(() => {
+      process.exitCode = 2
+    })
+  })
+
 const dirArg = Argument.String("dir").pipe(
   Argument.withDescription("Target repository or directory"),
   Argument.withDefault("."),
@@ -219,7 +227,10 @@ const rankCommand = Command.make(
       baseRef: Option.getOrUndefined(base),
       exclude: excludePatterns,
       includeTestCallers,
-    })
+    }).pipe(Effect.catch((err) => reportToolError(err).pipe(Effect.as(null))))
+    if (rawReport === null) {
+      return
+    }
 
     const report = filterSplintReport(rawReport, {
       rule: Option.getOrUndefined(rule),
@@ -357,7 +368,12 @@ const checkCommand = Command.make(
       return
     }
 
-    const rawReport = yield* runAnalysis
+    const rawReport = yield* runAnalysis.pipe(
+      Effect.catch((err) => reportToolError(err).pipe(Effect.as(null))),
+    )
+    if (rawReport === null) {
+      return
+    }
     const report = filterSplintReport(rawReport, {
       rule: Option.getOrUndefined(rule),
       minCallers: Option.getOrUndefined(minCallers),
@@ -428,7 +444,12 @@ const hydrateCommand = Command.make(
     exitZero,
   }) {
     const formatter = yield* ReportFormatter
-    const rawJson = yield* readStdinText()
+    const rawJson = yield* readStdinText().pipe(
+      Effect.catch((err) => reportToolError(err).pipe(Effect.as(null))),
+    )
+    if (rawJson === null) {
+      return
+    }
     const excludePatterns = parseExcludePatterns(exclude.length > 0 ? [exclude] : [])
     const hookMode = Option.getOrUndefined(hook)
 
@@ -465,7 +486,12 @@ const hydrateCommand = Command.make(
       return
     }
 
-    const rawReport = yield* runHydrate
+    const rawReport = yield* runHydrate.pipe(
+      Effect.catch((err) => reportToolError(err).pipe(Effect.as(null))),
+    )
+    if (rawReport === null) {
+      return
+    }
     const report = filterSplintReport(rawReport, {
       rule: Option.getOrUndefined(rule),
       minCallers: Option.getOrUndefined(minCallers),

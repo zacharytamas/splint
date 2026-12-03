@@ -92,15 +92,15 @@ export default defineConfig({
 
 ### Built-in `evidence.*` Primitives
 
-| Primitive                                          | What it fetches in the batched CodeGraph pass                                               |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `evidence.enclosingSymbol()`                       | Enclosing function/method/class name, signature, and numbered source snippet                |
-| `evidence.callers({ includeTests?, limit? })`      | 1-hop production callers (with call-site lines) + compact test-caller summary               |
-| `evidence.callees({ includeSignatures?, limit? })` | 1-hop outbound callees/helpers and their signatures                                         |
-| `evidence.nearbyTypes({ scopes?, limit? })`        | Heuristic same-file, imported, or contract-sibling types/schemas                            |
-| `evidence.symbol(filePath, symbolName)`            | Signature, docstring, and source of a canonical target helper (deduplicated across packets) |
-| `evidence.moduleExports(filePath)`                 | Exported API surface of an approved module (deduplicated)                                   |
-| `evidence.exampleImporters(specifier, { limit? })` | Live non-test in-repo examples already importing `specifier` (deduplicated)                 |
+| Primitive                                                       | What it fetches in the batched CodeGraph pass                                                |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `evidence.enclosingSymbol()`                                    | Enclosing function/method/class name, signature, and numbered source snippet                 |
+| `evidence.callers({ includeTests?, includeSnippets?, limit? })` | 1-hop production callers (with round-robin call-site snippets) + compact test-caller summary |
+| `evidence.callees({ includeSignatures?, limit? })`              | 1-hop outbound callees/helpers and their signatures                                          |
+| `evidence.nearbyTypes({ scopes?, limit? })`                     | Candidate types/schemas prioritized by `caller-type`, `same-file`, and `imported`            |
+| `evidence.symbol(filePath, symbolName)`                         | Signature, docstring, and source of a canonical target helper (deduplicated across packets)  |
+| `evidence.moduleExports(filePath)`                              | Exported API surface of an approved module (deduplicated)                                    |
+| `evidence.exampleImporters(specifier, { limit? })`              | Live non-test in-repo examples already importing `specifier` (deduplicated)                  |
 
 If no `splint.config.ts` exists in a repo, `splint` defaults to `presets.typescriptBoundary()`. Any Biome diagnostic that matches no handler falls back cleanly to just its enclosing symbol + source snippet (no speculative guesses).
 
@@ -110,7 +110,7 @@ If no `splint.config.ts` exists in a repo, `splint` defaults to `presets.typescr
 
 `splint` ships a native Biome 2.6 [`biome-manifest.json`](./biome-manifest.json) so your IDE, `biome check`, and `splint check` share the exact same rules with zero copied `.grit` files. Install `splint` as a devDependency (`pnpm add -D splint`), then enable its Biome rules in your `biome.json`:
 
-- **Core `anti-slop` preset (TypeScript boundary rules + 7 high-signal GritQL plugins — chained casts, `JSON.parse` casts, `unknown` returns, `try/catch` in `Effect.gen`, `Reflect.apply`/`get`, module mocking):**
+- **Core `anti-slop` preset (TypeScript boundary rules + 6 high-signal GritQL plugins — chained casts, `JSON.parse` casts, `unknown` returns, `try/catch` in `Effect.gen`, `Reflect.apply`, module mocking):**
 
   ```json
   {
@@ -118,7 +118,7 @@ If no `splint.config.ts` exists in a repo, `splint` defaults to `presets.typescr
   }
   ```
 
-- **Strict `anti-slop-strict` preset (adds the 7 stricter syntax heuristics such as `no-unsafe-dictionary-type` and `no-runtime-typeof`):**
+- **Strict `anti-slop-strict` preset (adds the 8 stricter syntax heuristics such as `no-unsafe-dictionary-type`, `no-runtime-typeof`, and `no-reflect-get`):**
 
   ```json
   {
@@ -155,7 +155,7 @@ If no `splint.config.ts` exists in a repo, `splint` defaults to `presets.typescr
   }
   ```
 
-Pair that with `presets: [presets.antiSlop()]` in `splint.config.ts` so every emitted rule gets severity weights, CodeGraph hydration, and a `Rule Guide` entry.
+Pair `splint/configs/anti-slop` with `presets: [presets.antiSlop()]` (or `splint/configs/anti-slop-strict` with `presets: [presets.antiSlopStrict()]`) in `splint.config.ts` so every emitted rule gets severity weights, CodeGraph hydration, and a `Rule Guide` entry.
 
 ---
 
@@ -181,7 +181,7 @@ splint check . --changed --diff --hook claude --limit 5
 
 ### `splint check [dir]`
 
-Runs the target repo's Biome linter and emits hydrated repair packets (`--format agent-md | json` or `--hook claude`).
+Runs the target repo's Biome linter and emits hydrated repair packets (`--format agent-md | json` or `--hook claude`). Exits `0` when clean (or with `--exit-zero`), `1` when actionable diagnostics remain, and `2` on tool/config errors.
 
 ### `splint rank [dir]`
 

@@ -339,6 +339,14 @@ describe("end-to-end splint analysis", () => {
         "--exit-zero",
       ])
       assert.strictEqual(checkZero.exitCode, 0)
+
+      const checkToolErr = yield* runCliWithStdin([
+        "check",
+        "/tmp/splint-does-not-exist-xyz-12345",
+        "--changed",
+      ])
+      assert.strictEqual(checkToolErr.exitCode, 2)
+      assert.isTrue(checkToolErr.stderr.includes("Error ["))
     }).pipe(Effect.provide(LiveLayer)),
   )
 
@@ -435,6 +443,27 @@ describe("end-to-end splint analysis", () => {
 
           // Mode 2: scoped overrides using strict preset `splint/presets/anti-slop-strict`
           // Also verifies member-level naming (`BagCarrier.bag`) on passive interfaces.
+          yield* fs.writeFileString(
+            path.join(extDir, "splint.config.ts"),
+            [
+              'import { defineConfig, defineHandler, evidence, presets } from "splint"',
+              "export default defineConfig({",
+              "  presets: [presets.antiSlopStrict()],",
+              "  handlers: [",
+              "    defineHandler({",
+              '      id: "repo/no-legacy-helper",',
+              '      match: { category: "plugin", message: "Use modernHelper" },',
+              "      weight: 2,",
+              "      plan: () => ({",
+              '        title: "Replace legacyHelper",',
+              '        intent: "legacyHelper is deprecated.",',
+              "        evidence: [evidence.enclosingSymbol()],",
+              "      }),",
+              "    }),",
+              "  ],",
+              "})",
+            ].join("\n"),
+          )
           yield* fs.writeFileString(
             path.join(extDir, "biome.json"),
             JSON.stringify(
