@@ -45,22 +45,29 @@ pnpm dev check fixtures/sample-app --format agent-md
 
 Scans `[dir]` (defaults to `.`) with Biome anti-slop rules, ensures the target's `codegraph` index is initialized/up to date, and prints a blast-radius leaderboard.
 
-| Flag                   | Description                                   | Default                                    |
-| ---------------------- | --------------------------------------------- | ------------------------------------------ |
-| `-l, --limit <n>`      | Maximum number of ranked symbols to display   | all                                        |
-| `--json`               | Emit machine-readable JSON instead of a table | `false`                                    |
-| `--config <path>`      | Override the Biome configuration file         | bundled `tools/biome/anti-slop/biome.json` |
-| `--fail-on-violations` | Exit with code `1` when violations are found  | `false`                                    |
+| Flag                   | Description                                            | Default                                    |
+| ---------------------- | ------------------------------------------------------ | ------------------------------------------ |
+| `-l, --limit <n>`      | Maximum number of top-ranked symbols to display        | all                                        |
+| `--rule <rule>`        | Filter diagnostics by rule ID or short name            | all rules                                  |
+| `--min-callers <n>`    | Only include symbols with at least `n` inbound callers | `0`                                        |
+| `--file <substring>`   | Only include files whose path contains `<substring>`   | all files                                  |
+| `--json`               | Emit machine-readable JSON instead of a table          | `false`                                    |
+| `--config <path>`      | Override the Biome configuration file                  | bundled `tools/biome/anti-slop/biome.json` |
+| `--fail-on-violations` | Exit with code `1` when violations are found           | `false`                                    |
 
 ### `slop-graph check [dir]`
 
 Emits graph-hydrated repair packets ordered from highest blast radius to lowest.
 
-| Flag                            | Description                                  | Default                                    |
-| ------------------------------- | -------------------------------------------- | ------------------------------------------ |
-| `-f, --format <agent-md\|json>` | Output format (`agent-md` or `json`)         | `agent-md`                                 |
-| `--config <path>`               | Override the Biome configuration file        | bundled `tools/biome/anti-slop/biome.json` |
-| `--fail-on-violations`          | Exit with code `1` when violations are found | `false`                                    |
+| Flag                            | Description                                            | Default                                    |
+| ------------------------------- | ------------------------------------------------------ | ------------------------------------------ |
+| `-f, --format <agent-md\|json>` | Output format (`agent-md` or `json`)                   | `agent-md`                                 |
+| `-l, --limit <n>`               | Maximum number of top-ranked repair packets to emit    | all                                        |
+| `--rule <rule>`                 | Filter diagnostics by rule ID or short name            | all rules                                  |
+| `--min-callers <n>`             | Only include symbols with at least `n` inbound callers | `0`                                        |
+| `--file <substring>`            | Only include files whose path contains `<substring>`   | all files                                  |
+| `--config <path>`               | Override the Biome configuration file                  | bundled `tools/biome/anti-slop/biome.json` |
+| `--fail-on-violations`          | Exit with code `1` when violations are found           | `false`                                    |
 
 ### Post-Edit Hook / Pre-Commit Usage
 

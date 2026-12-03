@@ -11,7 +11,12 @@ import {
   SymbolRef,
 } from "../src/domain.js"
 import { classifyDiagnostic } from "../src/rulesCatalog.js"
-import { buildSlopReport, computeBlastRadiusScore, extractLineSnippet } from "../src/scoring.js"
+import {
+  buildSlopReport,
+  computeBlastRadiusScore,
+  extractLineSnippet,
+  filterSlopReport,
+} from "../src/scoring.js"
 import { ReportFormatter } from "../src/services/ReportFormatter.js"
 
 const decodeReportJson = Schema.decodeUnknownEffect(Schema.fromJsonString(SlopReport))
@@ -194,6 +199,30 @@ describe("scoring and rule classification", () => {
       const jsonText = formatter.formatJson(report)
       const roundTripped = yield* decodeReportJson(jsonText)
       assert.strictEqual(roundTripped.packets[0]?.symbolName, "parseOrder")
+
+      const limitedMd = formatter.formatAgentMarkdown(report, 1)
+      assert.isTrue(limitedMd.includes("showing top 1 of 2"))
+      assert.isTrue(limitedMd.includes("## #1 `parseOrder`"))
+      assert.isFalse(limitedMd.includes("## #2 `debugLeaf`"))
+
+      const limitedJson = yield* decodeReportJson(formatter.formatJson(report, 1))
+      assert.strictEqual(limitedJson.totalSymbols, 2)
+      assert.strictEqual(limitedJson.packets.length, 1)
+      assert.strictEqual(limitedJson.packets[0]?.symbolName, "parseOrder")
+
+      const byRule = filterSlopReport(report, { rule: "no-chained-type-assertions" })
+      assert.strictEqual(byRule.totalSymbols, 1)
+      assert.strictEqual(byRule.totalDiagnostics, 1)
+      assert.strictEqual(byRule.packets[0]?.symbolName, "debugLeaf")
+      assert.strictEqual(byRule.packets[0]?.rank, 1)
+
+      const byCallers = filterSlopReport(report, { minCallers: 1 })
+      assert.strictEqual(byCallers.totalSymbols, 1)
+      assert.strictEqual(byCallers.packets[0]?.symbolName, "parseOrder")
+
+      const byFile = filterSlopReport(report, { file: "src/leaf.ts" })
+      assert.strictEqual(byFile.totalSymbols, 1)
+      assert.strictEqual(byFile.packets[0]?.symbolName, "debugLeaf")
     }).pipe(Effect.provide(ReportFormatter.layer)),
   )
 

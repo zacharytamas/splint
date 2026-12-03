@@ -166,6 +166,99 @@ export const buildSlopReport = (params: {
   })
 }
 
+export interface SlopFilterOptions {
+  readonly rule?: string | undefined
+  readonly minCallers?: number | undefined
+  readonly file?: string | undefined
+}
+
+const matchesRuleFilter = (ruleId: string, filter: string): boolean => {
+  const needle = filter.trim().toLowerCase()
+  const lowerRule = ruleId.toLowerCase()
+  return lowerRule === needle || lowerRule.endsWith(`/${needle}`)
+}
+
+export const filterSlopReport = (report: SlopReport, options: SlopFilterOptions): SlopReport => {
+  const ruleFilter = options.rule
+  const minCallers = options.minCallers
+  const fileFilter = options.file?.replaceAll("\\", "/")
+
+  if (ruleFilter === undefined && minCallers === undefined && fileFilter === undefined) {
+    return report
+  }
+
+  const matched: Array<RankedSymbolPacket> = []
+
+  for (const packet of report.packets) {
+    if (fileFilter !== undefined && !packet.filePath.includes(fileFilter)) {
+      continue
+    }
+    if (minCallers !== undefined && packet.inboundCallerCount < minCallers) {
+      continue
+    }
+
+    const diagnostics =
+      ruleFilter !== undefined
+        ? packet.diagnostics.filter((item) => matchesRuleFilter(item.diagnostic.ruleId, ruleFilter))
+        : packet.diagnostics
+
+    if (diagnostics.length === 0) {
+      continue
+    }
+
+    const violations = diagnostics.length
+    const rules = Array.from(new Set(diagnostics.map((d) => d.diagnostic.ruleId))).sort()
+    const blastRadiusScore = computeBlastRadiusScore(violations, packet.inboundCallerCount)
+
+    matched.push(
+      new RankedSymbolPacket({
+        ...packet,
+        violations,
+        blastRadiusScore,
+        rules,
+        diagnostics: [...diagnostics],
+      }),
+    )
+  }
+
+  matched.sort((a, b) => {
+    if (a.blastRadiusScore !== b.blastRadiusScore) {
+      return b.blastRadiusScore - a.blastRadiusScore
+    }
+    if (a.inboundCallerCount !== b.inboundCallerCount) {
+      return b.inboundCallerCount - a.inboundCallerCount
+    }
+    if (a.violations !== b.violations) {
+      return b.violations - a.violations
+    }
+    const pathCmp = a.filePath.localeCompare(b.filePath)
+    if (pathCmp !== 0) {
+      return pathCmp
+    }
+    return a.startLine - b.startLine
+  })
+
+  const packets = matched.map(
+    (packet, idx) =>
+      new RankedSymbolPacket({
+        ...packet,
+        rank: idx + 1,
+      }),
+  )
+
+  const totalDiagnostics = packets.reduce<number>((sum, packet) => sum + packet.violations, 0)
+  const totalBlastRadius = packets.reduce<number>((sum, packet) => sum + packet.blastRadiusScore, 0)
+
+  return new SlopReport({
+    targetDir: report.targetDir,
+    indexSummary: report.indexSummary,
+    totalDiagnostics,
+    totalSymbols: packets.length,
+    totalBlastRadius,
+    packets,
+  })
+}
+
 export const extractLineSnippet = (
   sourceText: string,
   startLine: number,

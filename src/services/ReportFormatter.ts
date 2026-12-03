@@ -29,7 +29,11 @@ const renderLeaderboard = (report: SlopReport, limit?: number): string => {
     return lines.join("\n")
   }
 
-  const visible = limit !== undefined ? report.packets.slice(0, limit) : report.packets
+  const visible = limit !== undefined ? report.packets.slice(0, Math.max(0, limit)) : report.packets
+  if (visible.length < report.packets.length) {
+    lines.push(`Showing: top ${visible.length} of ${report.packets.length} symbols`)
+    lines.push("")
+  }
 
   const rows = visible.map((packet) => ({
     rank: `#${packet.rank}`,
@@ -190,8 +194,14 @@ const renderPacketMarkdown = (packet: RankedSymbolPacket): string => {
   return lines.join("\n")
 }
 
-const renderAgentMarkdown = (report: SlopReport): string => {
+const renderAgentMarkdown = (report: SlopReport, limit?: number): string => {
   const lines: Array<string> = []
+  const visible = limit !== undefined ? report.packets.slice(0, Math.max(0, limit)) : report.packets
+  const sliceSuffix =
+    visible.length < report.packets.length
+      ? ` (showing top ${visible.length} of ${report.packets.length})`
+      : ""
+
   lines.push("# Slop-Graph Repair Packets")
   lines.push("")
   lines.push(`- **Target:** \`${report.targetDir}\``)
@@ -199,11 +209,11 @@ const renderAgentMarkdown = (report: SlopReport): string => {
     `- **Graph Index:** ${report.indexSummary.fileCount} files, ${report.indexSummary.nodeCount} symbols, ${report.indexSummary.edgeCount} edges (${report.indexSummary.action})`,
   )
   lines.push(
-    `- **Summary:** ${report.totalDiagnostics} anti-slop diagnostic(s) across ${report.totalSymbols} symbol(s), ordered highest blast radius first.`,
+    `- **Summary:** ${report.totalDiagnostics} anti-slop diagnostic(s) across ${report.totalSymbols} symbol(s), ordered highest blast radius first${sliceSuffix}.`,
   )
   lines.push("")
 
-  if (report.packets.length === 0) {
+  if (visible.length === 0) {
     lines.push("No anti-slop violations detected. Nothing to repair.")
     return lines.join("\n")
   }
@@ -212,7 +222,7 @@ const renderAgentMarkdown = (report: SlopReport): string => {
   lines.push("")
   lines.push("| Rank | Score | Violations | Inbound Callers | Symbol | Location | Rules |")
   lines.push("| ---: | ---: | ---: | ---: | --- | --- | --- |")
-  for (const packet of report.packets) {
+  for (const packet of visible) {
     lines.push(
       `| #${packet.rank} | **${packet.blastRadiusScore}** | ${packet.violations} | ${packet.inboundCallerCount} | \`${packet.symbolName}\` | \`${packet.filePath}:${packet.startLine}\` | ${formatRulesShort(packet.rules)} |`,
     )
@@ -221,7 +231,7 @@ const renderAgentMarkdown = (report: SlopReport): string => {
   lines.push("---")
   lines.push("")
 
-  for (const packet of report.packets) {
+  for (const packet of visible) {
     lines.push(renderPacketMarkdown(packet))
     lines.push("")
     lines.push("---")
@@ -231,12 +241,23 @@ const renderAgentMarkdown = (report: SlopReport): string => {
   return lines.join("\n").trimEnd()
 }
 
+const renderJson = (report: SlopReport, limit?: number): string => {
+  if (limit === undefined || limit >= report.packets.length) {
+    return encodeReportJson(report)
+  }
+  const sliced = new SlopReport({
+    ...report,
+    packets: report.packets.slice(0, Math.max(0, limit)),
+  })
+  return encodeReportJson(sliced)
+}
+
 export class ReportFormatter extends Context.Service<
   ReportFormatter,
   {
     readonly formatLeaderboard: (report: SlopReport, limit?: number) => string
-    readonly formatAgentMarkdown: (report: SlopReport) => string
-    readonly formatJson: (report: SlopReport) => string
+    readonly formatAgentMarkdown: (report: SlopReport, limit?: number) => string
+    readonly formatJson: (report: SlopReport, limit?: number) => string
   }
 >()("slop-graph/services/ReportFormatter") {
   static readonly layer: Layer.Layer<ReportFormatter> = Layer.succeed(
@@ -244,7 +265,7 @@ export class ReportFormatter extends Context.Service<
     ReportFormatter.of({
       formatLeaderboard: renderLeaderboard,
       formatAgentMarkdown: renderAgentMarkdown,
-      formatJson: (report) => encodeReportJson(report),
+      formatJson: renderJson,
     }),
   )
 }

@@ -3,6 +3,7 @@ import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Console, Effect, Layer, Option } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { analyzeRepository } from "./pipeline.js"
+import { filterSlopReport } from "./scoring.js"
 import { BiomeService } from "./services/BiomeService.js"
 import { CodeGraphService } from "./services/CodeGraphService.js"
 import { ReportFormatter } from "./services/ReportFormatter.js"
@@ -14,6 +15,27 @@ const dirArg = Argument.String("dir").pipe(
 
 const configFlag = Flag.String("config").pipe(
   Flag.withDescription("Optional path to a custom Biome configuration file"),
+  Flag.optional,
+)
+
+const limitFlag = Flag.Int("limit").pipe(
+  Flag.withAlias("l"),
+  Flag.withDescription("Maximum number of top-ranked symbols to emit"),
+  Flag.optional,
+)
+
+const ruleFlag = Flag.String("rule").pipe(
+  Flag.withDescription("Filter diagnostics to a rule ID or short name (e.g. no-unknown-returns)"),
+  Flag.optional,
+)
+
+const minCallersFlag = Flag.Int("min-callers").pipe(
+  Flag.withDescription("Only include symbols with at least N inbound callers"),
+  Flag.optional,
+)
+
+const fileFlag = Flag.String("file").pipe(
+  Flag.withDescription("Only include files whose path contains this substring (e.g. src/routes/)"),
   Flag.optional,
 )
 
@@ -35,26 +57,40 @@ const rankCommand = Command.make(
   {
     dir: dirArg,
     config: configFlag,
-    limit: Flag.Int("limit").pipe(
-      Flag.withAlias("l"),
-      Flag.withDescription("Maximum number of ranked symbols to display"),
-      Flag.optional,
-    ),
+    limit: limitFlag,
+    rule: ruleFlag,
+    minCallers: minCallersFlag,
+    file: fileFlag,
     json: Flag.Boolean("json").pipe(
       Flag.withDescription("Emit machine-readable JSON instead of the terminal table"),
       Flag.withDefault(false),
     ),
     failOnViolations: failOnViolationsFlag,
   },
-  Effect.fn("slop-graph.rank")(function* ({ dir, config, limit, json, failOnViolations }) {
+  Effect.fn("slop-graph.rank")(function* ({
+    dir,
+    config,
+    limit,
+    rule,
+    minCallers,
+    file,
+    json,
+    failOnViolations,
+  }) {
     const formatter = yield* ReportFormatter
-    const report = yield* analyzeRepository(dir, {
+    const rawReport = yield* analyzeRepository(dir, {
       configPath: Option.getOrUndefined(config),
     })
+    const report = filterSlopReport(rawReport, {
+      rule: Option.getOrUndefined(rule),
+      minCallers: Option.getOrUndefined(minCallers),
+      file: Option.getOrUndefined(file),
+    })
 
+    const maxSymbols = Option.getOrUndefined(limit)
     const output = json
-      ? formatter.formatJson(report)
-      : formatter.formatLeaderboard(report, Option.getOrUndefined(limit))
+      ? formatter.formatJson(report, maxSymbols)
+      : formatter.formatLeaderboard(report, maxSymbols)
 
     yield* Console.log(output)
 
@@ -74,8 +110,8 @@ const rankCommand = Command.make(
       description: "Show the blast-radius slop leaderboard for a project",
     },
     {
-      command: "slop-graph rank ./src --limit 10 --json",
-      description: "Emit the top 10 ranked slop hotspots as JSON",
+      command: "slop-graph rank ./src --limit 10 --min-callers 1",
+      description: "Show the top 10 load-bearing slop hotspots with at least 1 caller",
     },
   ]),
 )
@@ -85,6 +121,10 @@ const checkCommand = Command.make(
   {
     dir: dirArg,
     config: configFlag,
+    limit: limitFlag,
+    rule: ruleFlag,
+    minCallers: minCallersFlag,
+    file: fileFlag,
     format: Flag.Literals("format", ["agent-md", "json"]).pipe(
       Flag.withAlias("f"),
       Flag.withDescription("Output format for graph-hydrated repair packets"),
@@ -92,14 +132,31 @@ const checkCommand = Command.make(
     ),
     failOnViolations: failOnViolationsFlag,
   },
-  Effect.fn("slop-graph.check")(function* ({ dir, config, format, failOnViolations }) {
+  Effect.fn("slop-graph.check")(function* ({
+    dir,
+    config,
+    limit,
+    rule,
+    minCallers,
+    file,
+    format,
+    failOnViolations,
+  }) {
     const formatter = yield* ReportFormatter
-    const report = yield* analyzeRepository(dir, {
+    const rawReport = yield* analyzeRepository(dir, {
       configPath: Option.getOrUndefined(config),
     })
+    const report = filterSlopReport(rawReport, {
+      rule: Option.getOrUndefined(rule),
+      minCallers: Option.getOrUndefined(minCallers),
+      file: Option.getOrUndefined(file),
+    })
 
+    const maxSymbols = Option.getOrUndefined(limit)
     const output =
-      format === "json" ? formatter.formatJson(report) : formatter.formatAgentMarkdown(report)
+      format === "json"
+        ? formatter.formatJson(report, maxSymbols)
+        : formatter.formatAgentMarkdown(report, maxSymbols)
 
     yield* Console.log(output)
 
@@ -115,13 +172,12 @@ const checkCommand = Command.make(
   ),
   Command.withExamples([
     {
-      command: "slop-graph check fixtures/sample-app --format agent-md",
-      description: "Generate Markdown repair packets with 1-hop callers and nearby schemas",
+      command: "slop-graph check fixtures/sample-app --format agent-md --limit 10",
+      description: "Generate Markdown repair packets for the top 10 blast-radius hotspots",
     },
     {
-      command: "slop-graph check ./src --format json --fail-on-violations",
-      description:
-        "Emit JSON packets and exit non-zero on violations in a pre-commit or agent hook",
+      command: "slop-graph check ./src --rule no-unknown-returns --min-callers 1 --limit 5",
+      description: "Focus on the top 5 load-bearing unknown-return violations",
     },
   ]),
 )
