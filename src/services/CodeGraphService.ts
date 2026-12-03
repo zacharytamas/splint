@@ -2,10 +2,11 @@ import { createRequire } from "node:module"
 import { Context, Effect, FileSystem, Layer, Path, Schema } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import {
+  CalleeEdge,
   CodeGraphError,
-  type DiagnosticLocation,
   IndexSummary,
-  locationKey,
+  type SchemaProximity,
+  SharedEvidence,
   SymbolContext,
 } from "../domain.js"
 import { codeGraphWorkerScriptPath, runCommandOutput } from "./ProcessRunner.js"
@@ -18,13 +19,53 @@ const WorkerResponseSchema = Schema.Struct({
       context: SymbolContext,
     }),
   ),
+  sharedEvidence: SharedEvidence,
 })
 
 const decodeWorkerResponse = Schema.decodeUnknownEffect(Schema.fromJsonString(WorkerResponseSchema))
 
-export interface HydrateWithIndexResult {
+export interface LocationHydrationPlan {
+  readonly key: string
+  readonly filePath: string
+  readonly line: number
+  readonly wantCallers: boolean
+  readonly callerLimit?: number | undefined
+  readonly wantCallees: boolean
+  readonly wantCalleeSignatures?: boolean | undefined
+  readonly calleeLimit?: number | undefined
+  readonly wantNearbyTypes: boolean
+  readonly nearbyTypeScopes?: ReadonlyArray<SchemaProximity> | undefined
+  readonly nearbyTypeLimit?: number | undefined
+}
+
+export interface SymbolRefRequest {
+  readonly refKey: string
+  readonly filePath: string
+  readonly symbolName: string
+}
+
+export interface ModuleExportsRefRequest {
+  readonly refKey: string
+  readonly filePath: string
+}
+
+export interface ExampleImportersRefRequest {
+  readonly refKey: string
+  readonly specifier: string
+  readonly limit?: number | undefined
+}
+
+export interface BatchHydrationRequest {
+  readonly locationPlans: ReadonlyArray<LocationHydrationPlan>
+  readonly symbolRefs: ReadonlyArray<SymbolRefRequest>
+  readonly moduleExportRefs: ReadonlyArray<ModuleExportsRefRequest>
+  readonly exampleImporterRefs: ReadonlyArray<ExampleImportersRefRequest>
+}
+
+export interface BatchHydrationResult {
   readonly indexSummary: IndexSummary
   readonly contexts: ReadonlyMap<string, SymbolContext>
+  readonly sharedEvidence: SharedEvidence
 }
 
 interface ResolvedCodeGraphRuntime {
@@ -67,17 +108,12 @@ const resolveCodeGraphRuntime = (
 export class CodeGraphService extends Context.Service<
   CodeGraphService,
   {
-    readonly ensureIndexed: (targetDir: string) => Effect.Effect<IndexSummary, CodeGraphError>
-    readonly hydrateLocations: (
-      targetDir: string,
-      locations: ReadonlyArray<DiagnosticLocation>,
-    ) => Effect.Effect<ReadonlyMap<string, SymbolContext>, CodeGraphError>
     readonly ensureIndexedAndHydrate: (
       targetDir: string,
-      locations: ReadonlyArray<DiagnosticLocation>,
-    ) => Effect.Effect<HydrateWithIndexResult, CodeGraphError>
+      request: BatchHydrationRequest,
+    ) => Effect.Effect<BatchHydrationResult, CodeGraphError>
   }
->()("slop-graph/services/CodeGraphService") {
+>()("splint/services/CodeGraphService") {
   static readonly layer: Layer.Layer<
     CodeGraphService,
     never,
@@ -89,128 +125,99 @@ export class CodeGraphService extends Context.Service<
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const fs = yield* FileSystem.FileSystem
 
-      const invokeWorker = Effect.fn("CodeGraphService.invokeWorker")(function* (
-        targetDir: string,
-        mode: "ensureIndexed" | "hydrate" | "ensureAndHydrate",
-        locations: ReadonlyArray<DiagnosticLocation>,
-      ): Effect.fn.Return<HydrateWithIndexResult, CodeGraphError> {
-        const resolvedDir = path.resolve(targetDir)
-        const runtime = yield* resolveCodeGraphRuntime(path)
-        const workerPath = codeGraphWorkerScriptPath()
-
-        const out = yield* Effect.scoped(
-          Effect.gen(function* () {
-            const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "slop-graph-cg-" }).pipe(
-              Effect.mapError(
-                (err) =>
-                  new CodeGraphError({
-                    message: `Failed to create temp directory for CodeGraph worker: ${err.message}`,
-                    command: "makeTempDirectoryScoped",
-                    stderr: "",
-                  }),
-              ),
-            )
-            const requestPath = path.join(tempDir, "request.json")
-            const payload = JSON.stringify({
-              targetDir: resolvedDir,
-              mode,
-              locations: locations.map((loc) => ({
-                filePath: loc.filePath,
-                line: loc.line,
-              })),
-            })
-            yield* fs.writeFileString(requestPath, payload).pipe(
-              Effect.mapError(
-                (err) =>
-                  new CodeGraphError({
-                    message: `Failed to write CodeGraph worker request: ${err.message}`,
-                    command: "writeFileString",
-                    stderr: "",
-                  }),
-              ),
-            )
-
-            return yield* runCommandOutput(runtime.nodeBin, [
-              ...runtime.nodeArgs,
-              workerPath,
-              runtime.sdkEntry,
-              requestPath,
-            ]).pipe(
-              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-              Effect.mapError(
-                (err) =>
-                  new CodeGraphError({
-                    message: err.message,
-                    command: err.command,
-                    stderr: "",
-                  }),
-              ),
-            )
-          }),
-        )
-
-        if (out.exitCode !== 0 || out.stdout.trim().length === 0) {
-          return yield* new CodeGraphError({
-            message: `CodeGraph worker (${mode}) failed with exit code ${out.exitCode}`,
-            command: `codegraph-worker ${mode} ${resolvedDir}`,
-            stderr: out.stderr.trim() || out.stdout.trim(),
-          })
-        }
-
-        const decoded = yield* decodeWorkerResponse(out.stdout.trim()).pipe(
-          Effect.mapError(
-            (err) =>
-              new CodeGraphError({
-                message: `Failed to decode CodeGraph worker response: ${err.message}`,
-                command: `codegraph-worker ${mode} ${resolvedDir}`,
-                stderr: out.stderr.trim(),
-              }),
-          ),
-        )
-
-        const contexts = new Map<string, SymbolContext>()
-        for (const entry of decoded.contexts) {
-          contexts.set(entry.key, entry.context)
-        }
-
-        return {
-          indexSummary: decoded.indexSummary,
-          contexts,
-        }
-      })
-
-      const ensureIndexed = Effect.fn("CodeGraphService.ensureIndexed")(function* (
-        targetDir: string,
-      ): Effect.fn.Return<IndexSummary, CodeGraphError> {
-        const result = yield* invokeWorker(targetDir, "ensureIndexed", [])
-        return result.indexSummary
-      })
-
-      const hydrateLocations = Effect.fn("CodeGraphService.hydrateLocations")(function* (
-        targetDir: string,
-        locations: ReadonlyArray<DiagnosticLocation>,
-      ): Effect.fn.Return<ReadonlyMap<string, SymbolContext>, CodeGraphError> {
-        if (locations.length === 0) {
-          return new Map()
-        }
-        const result = yield* invokeWorker(targetDir, "hydrate", locations)
-        return result.contexts
-      })
-
       const ensureIndexedAndHydrate = Effect.fn("CodeGraphService.ensureIndexedAndHydrate")(
         function* (
           targetDir: string,
-          locations: ReadonlyArray<DiagnosticLocation>,
-        ): Effect.fn.Return<HydrateWithIndexResult, CodeGraphError> {
-          return yield* invokeWorker(targetDir, "ensureAndHydrate", locations)
+          request: BatchHydrationRequest,
+        ): Effect.fn.Return<BatchHydrationResult, CodeGraphError> {
+          const resolvedDir = path.resolve(targetDir)
+          const runtime = yield* resolveCodeGraphRuntime(path)
+          const workerPath = codeGraphWorkerScriptPath()
+
+          const out = yield* Effect.scoped(
+            Effect.gen(function* () {
+              const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-cg-" }).pipe(
+                Effect.mapError(
+                  (err) =>
+                    new CodeGraphError({
+                      message: `Failed to create temp directory for CodeGraph worker: ${err.message}`,
+                      command: "makeTempDirectoryScoped",
+                      stderr: "",
+                    }),
+                ),
+              )
+              const requestPath = path.join(tempDir, "request.json")
+              const payload = JSON.stringify({
+                targetDir: resolvedDir,
+                mode: "ensureAndHydrate",
+                locationPlans: request.locationPlans,
+                symbolRefs: request.symbolRefs,
+                moduleExportRefs: request.moduleExportRefs,
+                exampleImporterRefs: request.exampleImporterRefs,
+              })
+              yield* fs.writeFileString(requestPath, payload).pipe(
+                Effect.mapError(
+                  (err) =>
+                    new CodeGraphError({
+                      message: `Failed to write CodeGraph worker request: ${err.message}`,
+                      command: "writeFileString",
+                      stderr: "",
+                    }),
+                ),
+              )
+
+              return yield* runCommandOutput(runtime.nodeBin, [
+                ...runtime.nodeArgs,
+                workerPath,
+                runtime.sdkEntry,
+                requestPath,
+              ]).pipe(
+                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                Effect.mapError(
+                  (err) =>
+                    new CodeGraphError({
+                      message: err.message,
+                      command: err.command,
+                      stderr: "",
+                    }),
+                ),
+              )
+            }),
+          )
+
+          if (out.exitCode !== 0 || out.stdout.trim().length === 0) {
+            return yield* new CodeGraphError({
+              message: `CodeGraph worker failed with exit code ${out.exitCode}`,
+              command: `codegraph-worker ${resolvedDir}`,
+              stderr: out.stderr.trim() || out.stdout.trim(),
+            })
+          }
+
+          const decoded = yield* decodeWorkerResponse(out.stdout.trim()).pipe(
+            Effect.mapError(
+              (err) =>
+                new CodeGraphError({
+                  message: `Failed to decode CodeGraph worker response: ${err.message}`,
+                  command: `codegraph-worker ${resolvedDir}`,
+                  stderr: out.stderr.trim(),
+                }),
+            ),
+          )
+
+          const contexts = new Map<string, SymbolContext>()
+          for (const entry of decoded.contexts) {
+            contexts.set(entry.key, entry.context)
+          }
+
+          return {
+            indexSummary: decoded.indexSummary,
+            contexts,
+            sharedEvidence: decoded.sharedEvidence,
+          }
         },
       )
 
-      return CodeGraphService.of({
-        ensureIndexed,
-        hydrateLocations,
-        ensureIndexedAndHydrate,
-      })
+      return CodeGraphService.of({ ensureIndexedAndHydrate })
     }),
   )
 }
@@ -218,52 +225,74 @@ export class CodeGraphService extends Context.Service<
 export interface MockCodeGraphFixture {
   readonly indexSummary?: IndexSummary | undefined
   readonly contextsByLocation: ReadonlyMap<string, SymbolContext>
+  readonly sharedEvidence?: SharedEvidence | undefined
 }
 
-export const MockCodeGraphLayer = (
-  fixture: MockCodeGraphFixture,
-): Layer.Layer<CodeGraphService> => {
-  const buildIndexSummary = () =>
-    fixture.indexSummary ??
-    new IndexSummary({
-      action: "mock",
-      fileCount: fixture.contextsByLocation.size,
-      nodeCount: fixture.contextsByLocation.size * 3,
-      edgeCount: fixture.contextsByLocation.size * 2,
-    })
+const emptySharedEvidence = new SharedEvidence({
+  symbols: [],
+  moduleExports: [],
+  exampleImporters: [],
+})
 
-  const buildContexts = (locations: ReadonlyArray<DiagnosticLocation>) => {
-    const result = new Map<string, SymbolContext>()
-    for (const loc of locations) {
-      const key = locationKey(loc.filePath, loc.line)
-      const matched = fixture.contextsByLocation.get(key)
-      if (matched !== undefined) {
-        result.set(key, matched)
-      } else {
-        result.set(
-          key,
-          new SymbolContext({
-            enclosingSymbol: null,
-            callers: [],
-            callees: [],
-            nearbySchemas: [],
-          }),
-        )
-      }
-    }
-    return result
-  }
-
-  return Layer.succeed(
+export const MockCodeGraphLayer = (fixture: MockCodeGraphFixture): Layer.Layer<CodeGraphService> =>
+  Layer.succeed(
     CodeGraphService,
     CodeGraphService.of({
-      ensureIndexed: () => Effect.succeed(buildIndexSummary()),
-      hydrateLocations: (_targetDir, locations) => Effect.sync(() => buildContexts(locations)),
-      ensureIndexedAndHydrate: (_targetDir, locations) =>
-        Effect.sync(() => ({
-          indexSummary: buildIndexSummary(),
-          contexts: buildContexts(locations),
-        })),
+      ensureIndexedAndHydrate: (_targetDir, request) =>
+        Effect.sync(() => {
+          const contexts = new Map<string, SymbolContext>()
+          for (const plan of request.locationPlans) {
+            const matched = fixture.contextsByLocation.get(plan.key)
+            if (matched !== undefined) {
+              const allCallers = plan.wantCallers ? [...matched.callers] : []
+              const cappedCallers =
+                plan.callerLimit !== undefined && plan.callerLimit > 0
+                  ? allCallers.slice(0, plan.callerLimit)
+                  : allCallers
+              const allCallees = plan.wantCallees ? [...matched.callees] : []
+              const mappedCallees =
+                plan.wantCalleeSignatures === false
+                  ? allCallees.map((c) => new CalleeEdge({ ...c, signature: null }))
+                  : allCallees
+              const cappedCallees =
+                plan.calleeLimit !== undefined && plan.calleeLimit > 0
+                  ? mappedCallees.slice(0, plan.calleeLimit)
+                  : mappedCallees
+              contexts.set(
+                plan.key,
+                new SymbolContext({
+                  enclosingSymbol: matched.enclosingSymbol,
+                  callers: cappedCallers,
+                  totalProdCallers: matched.totalProdCallers,
+                  totalTestCallers: matched.totalTestCallers,
+                  callees: cappedCallees,
+                  nearbyTypes: plan.wantNearbyTypes ? [...matched.nearbyTypes] : [],
+                }),
+              )
+            } else {
+              contexts.set(
+                plan.key,
+                new SymbolContext({
+                  enclosingSymbol: null,
+                  callers: [],
+                  callees: [],
+                  nearbyTypes: [],
+                }),
+              )
+            }
+          }
+          return {
+            indexSummary:
+              fixture.indexSummary ??
+              new IndexSummary({
+                action: "mock",
+                fileCount: fixture.contextsByLocation.size,
+                nodeCount: fixture.contextsByLocation.size * 3,
+                edgeCount: fixture.contextsByLocation.size * 2,
+              }),
+            contexts,
+            sharedEvidence: fixture.sharedEvidence ?? emptySharedEvidence,
+          }
+        }),
     }),
   )
-}

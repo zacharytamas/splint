@@ -1,8 +1,8 @@
 import { Context, Effect, FileSystem, Layer, Path, Schema } from "effect"
 import { ChildProcessSpawner } from "effect/process"
-import { AntiSlopDiagnostic, BiomeError } from "../domain.js"
-import { classifyDiagnostic } from "../rulesCatalog.js"
-import { antiSlopRulesDir, resolveLocalBinary, runCommandOutput } from "./ProcessRunner.js"
+import { BiomeError, LintDiagnostic } from "../domain.js"
+import { normalizePath } from "../handlers.js"
+import { resolveLocalBinary, runCommandOutput } from "./ProcessRunner.js"
 
 const BiomePositionSchema = Schema.Struct({
   line: Schema.Int,
@@ -28,138 +28,89 @@ const BiomeReportSchema = Schema.Struct({
 
 const decodeBiomeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(BiomeReportSchema))
 
-const ANTI_SLOP_RULE_FILES = [
-  "no-chained-type-assertions.grit",
-  "no-conditional-empty-object-spread.grit",
-  "no-known-value-widening.grit",
-  "no-module-mocking.grit",
-  "no-object-parameters.grit",
-  "no-reflect-apply.grit",
-  "no-reflect-get.grit",
-  "no-runtime-typeof.grit",
-  "no-shape-in-symbol-names.grit",
-  "no-unknown-returns.grit",
-  "no-unknown-type-aliases.grit",
-  "no-unsafe-dictionary-type.grit",
-  "no-json-parse-assertion.grit",
-  "no-try-catch-in-effect-gen.grit",
-] as const
+const isActionableBiomeCategory = (category: string): boolean =>
+  category === "plugin" || category.startsWith("lint/")
 
-const DEFAULT_EXCLUDES = [
-  "**",
-  "!**/node_modules",
-  "!**/dist",
-  "!**/build",
-  "!**/.next",
-  "!**/.nuxt",
-  "!**/.svelte-kit",
-  "!**/.turbo",
-  "!**/.cache",
-  "!**/coverage",
-  "!**/.codegraph",
-  "!**/.git",
-] as const
+export const parseBiomeReportJson = Effect.fn("BiomeService.parseBiomeReportJson")(function* (
+  rawJson: string,
+  targetDir: string,
+  options?: { readonly inputBaseDir?: string | undefined },
+): Effect.fn.Return<ReadonlyArray<LintDiagnostic>, BiomeError, FileSystem.FileSystem | Path.Path> {
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  const resolvedTarget = path.resolve(targetDir)
+  const resolvedInputBase =
+    options?.inputBaseDir !== undefined ? path.resolve(options.inputBaseDir) : resolvedTarget
+  const trimmed = rawJson.trim()
 
-const toPosixPath = (input: string): string => input.replaceAll("\\", "/")
+  if (trimmed.length === 0) {
+    return []
+  }
 
-interface StandaloneBiomeConfig {
-  readonly root: true
-  vcs?: {
-    readonly enabled: true
-    readonly clientKind: "git"
-    readonly useIgnoreFile: true
-    readonly root: string
-  }
-  readonly files: {
-    readonly includes: Array<string>
-  }
-  readonly plugins: Array<string>
-  readonly formatter: {
-    readonly enabled: false
-  }
-  readonly assist: {
-    readonly enabled: false
-  }
-  readonly linter: {
-    readonly enabled: true
-    readonly rules: {
-      readonly preset: "none"
-      readonly complexity: {
-        readonly noBannedTypes: "error"
-        readonly noUselessTypeConstraint: "error"
-      }
-      readonly nursery: {
-        readonly noMisleadingReturnType: "error"
-        readonly noUnsafeTypeAssertion: "error"
-      }
-      readonly style: {
-        readonly noNonNullAssertion: "error"
-        readonly useAsConstAssertion: "error"
-        readonly useReduceTypeParameter: "error"
-      }
-      readonly suspicious: {
-        readonly noExplicitAny: "error"
-      }
-    }
-  }
-}
-
-const buildStandaloneConfigJson = (params: {
-  readonly rulesDir: string
-  readonly path: Path.Path
-  readonly vcsRoot: string | null
-}): string => {
-  const plugins = ANTI_SLOP_RULE_FILES.map((fileName) =>
-    params.path.join(params.rulesDir, fileName),
+  const report = yield* decodeBiomeJson(trimmed).pipe(
+    Effect.mapError(
+      (parseErr) =>
+        new BiomeError({
+          message: `Failed to decode Biome JSON report: ${parseErr.message}`,
+          exitCode: null,
+          stderr: "",
+        }),
+    ),
   )
-  const baseConfig: StandaloneBiomeConfig = {
-    root: true,
-    files: {
-      includes: [...DEFAULT_EXCLUDES],
-    },
-    plugins,
-    formatter: {
-      enabled: false,
-    },
-    assist: {
-      enabled: false,
-    },
-    linter: {
-      enabled: true,
-      rules: {
-        preset: "none",
-        complexity: {
-          noBannedTypes: "error",
-          noUselessTypeConstraint: "error",
-        },
-        nursery: {
-          noMisleadingReturnType: "error",
-          noUnsafeTypeAssertion: "error",
-        },
-        style: {
-          noNonNullAssertion: "error",
-          useAsConstAssertion: "error",
-          useReduceTypeParameter: "error",
-        },
-        suspicious: {
-          noExplicitAny: "error",
-        },
-      },
-    },
-  }
-  if (params.vcsRoot !== null) {
-    baseConfig.vcs = {
-      enabled: true,
-      clientKind: "git",
-      useIgnoreFile: true,
-      root: params.vcsRoot,
+
+  const diagnostics: Array<LintDiagnostic> = []
+
+  for (const raw of report.diagnostics) {
+    const category = raw.category ?? ""
+    if (!isActionableBiomeCategory(category)) {
+      continue
     }
+
+    const rawFilePath = raw.location?.path
+    if (rawFilePath === undefined || rawFilePath.length === 0) {
+      continue
+    }
+
+    let absolutePath: string
+    if (path.isAbsolute(rawFilePath)) {
+      absolutePath = rawFilePath
+    } else if (resolvedInputBase !== resolvedTarget) {
+      const fromInputBase = path.resolve(resolvedInputBase, rawFilePath)
+      const existsFromBase = yield* fs.exists(fromInputBase).pipe(Effect.orElseSucceed(() => false))
+      absolutePath = existsFromBase ? fromInputBase : path.resolve(resolvedTarget, rawFilePath)
+    } else {
+      absolutePath = path.resolve(resolvedTarget, rawFilePath)
+    }
+
+    const relativePath = normalizePath(path.relative(resolvedTarget, absolutePath))
+    const startLine = raw.location?.start?.line ?? 1
+    const startColumn = raw.location?.start?.column ?? 1
+    const endLine = raw.location?.end?.line ?? startLine
+    const endColumn = raw.location?.end?.column ?? startColumn
+
+    diagnostics.push(
+      new LintDiagnostic({
+        filePath: relativePath,
+        absolutePath,
+        line: Math.max(1, startLine),
+        column: Math.max(1, startColumn),
+        endLine: Math.max(1, endLine),
+        endColumn: Math.max(1, endColumn),
+        ruleId: category,
+        category,
+        severity: raw.severity,
+        message: raw.message,
+        sourceLine: null,
+      }),
+    )
   }
-  return JSON.stringify(baseConfig)
-}
+
+  return diagnostics
+})
 
 export interface BiomeCheckOptions {
-  readonly configPath?: string | undefined
+  readonly biomeConfigPath?: string | undefined
+  readonly files?: ReadonlyArray<string> | undefined
 }
 
 export class BiomeService extends Context.Service<
@@ -168,9 +119,14 @@ export class BiomeService extends Context.Service<
     readonly check: (
       targetDir: string,
       options?: BiomeCheckOptions,
-    ) => Effect.Effect<ReadonlyArray<AntiSlopDiagnostic>, BiomeError>
+    ) => Effect.Effect<ReadonlyArray<LintDiagnostic>, BiomeError>
+    readonly parseJson: (
+      rawJson: string,
+      targetDir: string,
+      options?: { readonly inputBaseDir?: string | undefined },
+    ) => Effect.Effect<ReadonlyArray<LintDiagnostic>, BiomeError>
   }
->()("slop-graph/services/BiomeService") {
+>()("splint/services/BiomeService") {
   static readonly layer: Layer.Layer<
     BiomeService,
     never,
@@ -182,82 +138,80 @@ export class BiomeService extends Context.Service<
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const fs = yield* FileSystem.FileSystem
 
-      const check = Effect.fn("BiomeService.check")(function* (
+      const resolveBiomeBinary = Effect.fn("BiomeService.resolveBiomeBinary")(function* (
         targetDir: string,
-        options?: BiomeCheckOptions,
-      ): Effect.fn.Return<ReadonlyArray<AntiSlopDiagnostic>, BiomeError> {
-        const resolvedTarget = path.resolve(targetDir)
-        const biomeBin = yield* resolveLocalBinary("biome").pipe(
+      ) {
+        let current = path.resolve(targetDir)
+        while (true) {
+          const candidate = path.join(current, "node_modules", ".bin", "biome")
+          const exists = yield* fs.exists(candidate).pipe(Effect.orElseSucceed(() => false))
+          if (exists) {
+            return candidate
+          }
+          const parent = path.dirname(current)
+          if (parent === current) {
+            break
+          }
+          current = parent
+        }
+        return yield* resolveLocalBinary("biome").pipe(
           Effect.provideService(FileSystem.FileSystem, fs),
           Effect.provideService(Path.Path, path),
         )
+      })
 
-        const result = yield* Effect.scoped(
-          Effect.gen(function* () {
-            let effectiveConfigPath: string
-            if (options?.configPath !== undefined) {
-              effectiveConfigPath = path.resolve(options.configPath)
-            } else {
-              const tempDir = yield* fs
-                .makeTempDirectoryScoped({ prefix: "slop-graph-biome-" })
-                .pipe(
-                  Effect.mapError(
-                    (err) =>
-                      new BiomeError({
-                        message: `Failed to create temporary Biome config directory: ${err.message}`,
-                        exitCode: null,
-                        stderr: "",
-                      }),
-                  ),
-                )
-              const hasGitIgnore = yield* fs
-                .exists(path.join(resolvedTarget, ".gitignore"))
-                .pipe(Effect.orElseSucceed(() => false))
-              const configJson = buildStandaloneConfigJson({
-                rulesDir: antiSlopRulesDir(),
-                path,
-                vcsRoot: hasGitIgnore ? resolvedTarget : null,
-              })
-              effectiveConfigPath = path.join(tempDir, "biome.json")
-              yield* fs.writeFileString(effectiveConfigPath, configJson).pipe(
-                Effect.mapError(
-                  (err) =>
-                    new BiomeError({
-                      message: `Failed to write temporary Biome config: ${err.message}`,
-                      exitCode: null,
-                      stderr: "",
-                    }),
-                ),
-              )
-            }
+      const parseJson = Effect.fn("BiomeService.parseJson")(function* (
+        rawJson: string,
+        targetDir: string,
+        options?: { readonly inputBaseDir?: string | undefined },
+      ): Effect.fn.Return<ReadonlyArray<LintDiagnostic>, BiomeError> {
+        return yield* parseBiomeReportJson(rawJson, targetDir, options).pipe(
+          Effect.provideService(FileSystem.FileSystem, fs),
+          Effect.provideService(Path.Path, path),
+        )
+      })
 
-            return yield* runCommandOutput(
-              biomeBin,
-              [
-                "lint",
-                `--config-path=${effectiveConfigPath}`,
-                "--reporter=json",
-                "--max-diagnostics=none",
-                "--no-errors-on-unmatched",
-                ".",
-              ],
-              { cwd: resolvedTarget },
-            ).pipe(
-              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-              Effect.mapError(
-                (err) =>
-                  new BiomeError({
-                    message: err.message,
-                    exitCode: null,
-                    stderr: "",
-                  }),
-              ),
-            )
-          }),
+      const check = Effect.fn("BiomeService.check")(function* (
+        targetDir: string,
+        options?: BiomeCheckOptions,
+      ): Effect.fn.Return<ReadonlyArray<LintDiagnostic>, BiomeError> {
+        const resolvedTarget = path.resolve(targetDir)
+        if (options?.files !== undefined && options.files.length === 0) {
+          return []
+        }
+
+        const biomeBin = yield* resolveBiomeBinary(resolvedTarget)
+        const targets =
+          options?.files !== undefined && options.files.length > 0 ? [...options.files] : ["."]
+
+        const args: Array<string> = [
+          "lint",
+          "--reporter=json",
+          "--max-diagnostics=none",
+          "--no-errors-on-unmatched",
+        ]
+        if (options?.biomeConfigPath !== undefined) {
+          args.push(`--config-path=${path.resolve(options.biomeConfigPath)}`)
+        }
+        args.push(...targets)
+
+        const result = yield* runCommandOutput(biomeBin, args, { cwd: resolvedTarget }).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.mapError(
+            (err) =>
+              new BiomeError({
+                message: err.message,
+                exitCode: null,
+                stderr: "",
+              }),
+          ),
         )
 
         const trimmedStdout = result.stdout.trim()
         if (trimmedStdout.length === 0) {
+          if (result.exitCode === 0) {
+            return []
+          }
           return yield* new BiomeError({
             message: `Biome produced no JSON output (exit code ${result.exitCode}).`,
             exitCode: result.exitCode,
@@ -265,70 +219,30 @@ export class BiomeService extends Context.Service<
           })
         }
 
-        const report = yield* decodeBiomeJson(trimmedStdout).pipe(
+        return yield* parseJson(trimmedStdout, resolvedTarget).pipe(
           Effect.mapError(
-            (parseErr) =>
+            (err) =>
               new BiomeError({
-                message: `Failed to decode Biome JSON report: ${parseErr.message}`,
+                message: err.message,
                 exitCode: result.exitCode,
                 stderr: result.stderr.trim(),
               }),
           ),
         )
-
-        const diagnostics: Array<AntiSlopDiagnostic> = []
-
-        for (const raw of report.diagnostics) {
-          const category = raw.category ?? ""
-          const classified = classifyDiagnostic(category, raw.message)
-          if (classified === undefined) {
-            continue
-          }
-
-          const rawFilePath = raw.location?.path
-          if (rawFilePath === undefined || rawFilePath.length === 0) {
-            continue
-          }
-
-          const absolutePath = path.isAbsolute(rawFilePath)
-            ? rawFilePath
-            : path.resolve(resolvedTarget, rawFilePath)
-          const relativePath = toPosixPath(path.relative(resolvedTarget, absolutePath))
-          const startLine = raw.location?.start?.line ?? 1
-          const startColumn = raw.location?.start?.column ?? 1
-          const endLine = raw.location?.end?.line ?? startLine
-          const endColumn = raw.location?.end?.column ?? startColumn
-
-          diagnostics.push(
-            new AntiSlopDiagnostic({
-              filePath: relativePath,
-              absolutePath,
-              line: Math.max(1, startLine),
-              column: Math.max(1, startColumn),
-              endLine: Math.max(1, endLine),
-              endColumn: Math.max(1, endColumn),
-              ruleId: classified.ruleId,
-              category,
-              severity: raw.severity,
-              message: raw.message,
-            }),
-          )
-        }
-
-        return diagnostics
       })
 
-      return BiomeService.of({ check })
+      return BiomeService.of({ check, parseJson })
     }),
   )
 
   static readonly layerMock = (
-    diagnostics: ReadonlyArray<AntiSlopDiagnostic>,
+    diagnostics: ReadonlyArray<LintDiagnostic>,
   ): Layer.Layer<BiomeService> =>
     Layer.succeed(
       BiomeService,
       BiomeService.of({
         check: () => Effect.succeed(diagnostics),
+        parseJson: () => Effect.succeed(diagnostics),
       }),
     )
 }

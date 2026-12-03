@@ -14,8 +14,6 @@ export const PACKAGE_ROOT_DIR = fileURLToPath(new URL("../..", import.meta.url))
 export const defaultAntiSlopConfigPath = (): string =>
   `${PACKAGE_ROOT_DIR}/tools/biome/anti-slop/biome.json`
 
-export const antiSlopRulesDir = (): string => `${PACKAGE_ROOT_DIR}/tools/biome/anti-slop/rules`
-
 export const codeGraphWorkerScriptPath = (): string =>
   `${PACKAGE_ROOT_DIR}/tools/codegraph/hydrate-worker.mjs`
 
