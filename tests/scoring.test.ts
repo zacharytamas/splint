@@ -35,14 +35,17 @@ const ClaudeHookSchema = Schema.Struct({
 const decodeClaudeHook = Schema.decodeUnknownEffect(Schema.fromJsonString(ClaudeHookSchema))
 
 describe("scoring, formatting, and Claude Stop hook output", () => {
-  it.effect("computes weighted blastRadiusScore with caller factor and passive kind discount", () =>
-    Effect.sync(() => {
-      assert.strictEqual(computeBlastRadiusScore(3, 0), 2)
-      assert.strictEqual(computeBlastRadiusScore(3, 1), 6)
-      assert.strictEqual(computeBlastRadiusScore(3, 3), 12)
-      assert.strictEqual(computeBlastRadiusScore(1, 20, "interface"), 11)
-      assert.strictEqual(computeBlastRadiusScore(3, 16, "function"), 51)
-    }),
+  it.effect(
+    "computes weighted blastRadiusScore with caller factor, passive kind discount, and visibility factor",
+    () =>
+      Effect.sync(() => {
+        assert.strictEqual(computeBlastRadiusScore(3, 0), 2)
+        assert.strictEqual(computeBlastRadiusScore(3, 1), 6)
+        assert.strictEqual(computeBlastRadiusScore(3, 3), 12)
+        assert.strictEqual(computeBlastRadiusScore(3, 3, "function", false), 7)
+        assert.strictEqual(computeBlastRadiusScore(1, 20, "interface"), 11)
+        assert.strictEqual(computeBlastRadiusScore(3, 16, "function"), 51)
+      }),
   )
 
   it.effect(
@@ -87,6 +90,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
                 startLine: 2,
                 callLines: [5],
                 relationships: ["calls"],
+                snippet: "> 5 | const order = parseOrder(req.body)",
               }),
               new CallerEdge({
                 symbolName: "testRouteA",
@@ -225,6 +229,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
         assert.isTrue(md.includes("Symbol `describeCause`"))
         assert.isTrue(md.includes("Module Exports — `src/schemas.ts`"))
         assert.isTrue(md.includes("Decode JSON with OrderSchema inside `parseOrder`."))
+        assert.isTrue(md.includes("> 5 | const order = parseOrder(req.body)"))
         assert.isFalse(md.includes("## #2 `orderShape`"))
 
         const jsonText = formatter.formatJson(report, 1)

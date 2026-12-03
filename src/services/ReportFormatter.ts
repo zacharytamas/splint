@@ -28,11 +28,23 @@ const padLeft = (value: string, width: number): string =>
 const formatRulesShort = (rules: ReadonlyArray<string>): string =>
   rules.map((rule) => rule.replace(/^(?:anti-slop|biome|lint\/[a-z]+)\//, "")).join(", ")
 
-const formatCallerCell = (prodCount: number, testCount: number, compact: boolean): string => {
-  if (testCount === 0) {
-    return String(prodCount)
+const formatCallerCell = (
+  crossFileCount: number,
+  sameFileCount: number,
+  testCount: number,
+  compact: boolean,
+): string => {
+  const parts: Array<string> = []
+  if (sameFileCount > 0) {
+    parts.push(compact ? `${sameFileCount}L` : `${sameFileCount} local`)
   }
-  return compact ? `${prodCount} (+${testCount}t)` : `${prodCount} (+${testCount} test)`
+  if (testCount > 0) {
+    parts.push(compact ? `${testCount}t` : `${testCount} test`)
+  }
+  if (parts.length === 0) {
+    return String(crossFileCount)
+  }
+  return `${crossFileCount} (+${parts.join(", ")})`
 }
 
 const formatFilterSummary = (report: SplintReport): string => {
@@ -100,8 +112,13 @@ const renderLeaderboard = (report: SplintReport, limit?: number): string => {
     rank: `#${packet.rank}`,
     score: String(packet.blastRadiusScore),
     violations: String(packet.violations),
-    callers: formatCallerCell(packet.inboundCallerCount, packet.testCallerCount, true),
-    symbol: packet.symbolName,
+    callers: formatCallerCell(
+      packet.crossFileCallerCount,
+      packet.sameFileCallerCount,
+      packet.testCallerCount,
+      true,
+    ),
+    symbol: packet.isExported ? packet.symbolName : `${packet.symbolName} [priv]`,
     location: `${packet.filePath}:${packet.startLine}`,
     rules: formatRulesShort(packet.rules),
   }))
@@ -142,7 +159,7 @@ const renderLeaderboard = (report: SplintReport, limit?: number): string => {
 
   lines.push("")
   lines.push(
-    "Score formula: max(1, round(weightedViolations * callerFactor * kindFactor)) [diminishing repeats per rule]",
+    "Score formula: max(1, round(weightedViolations * callerFactor * kindFactor * visibilityFactor)) [cross-file callers = 1.0, same-file = 0.25]",
   )
   lines.push(
     `Next step: run \`splint check ${report.targetDir} --format agent-md --limit 10\` for hydrated repair packets.`,
@@ -239,22 +256,26 @@ const renderSharedEvidenceMarkdown = (shared: SharedEvidence): string => {
 const renderPacketMarkdown = (packet: RankedSymbolPacket): string => {
   const lines: Array<string> = []
   const sigText = packet.signature !== null ? ` \`${packet.signature}\`` : ""
+  const visTag = packet.isExported ? "" : ", private"
   lines.push(
-    `## #${packet.rank} \`${packet.symbolName}\` (${packet.symbolKind}) — Blast Radius: ${packet.blastRadiusScore}`,
+    `## #${packet.rank} \`${packet.symbolName}\` (${packet.symbolKind}${visTag}) — Blast Radius: ${packet.blastRadiusScore}`,
   )
   lines.push("")
   lines.push(
     `- **Location:** \`${packet.filePath}:${packet.startLine}-${packet.endLine}\`${sigText}`,
   )
-  const callerFactor = packet.inboundCallerCount > 0 ? packet.inboundCallerCount + 1 : 0.5
+  const weightedProd = packet.crossFileCallerCount + packet.sameFileCallerCount * 0.25
+  const callerFactor = weightedProd > 0 ? Math.round((weightedProd + 1) * 100) / 100 : 0.5
   const kindFactor =
     packet.symbolKind === "interface" || packet.symbolKind === "type_alias" ? 0.5 : 1
+  const visibilityFactor = packet.isExported ? 1 : 0.6
+  const visMath = visibilityFactor < 1 ? ` × ${visibilityFactor} private` : ""
   const testNote =
     packet.testCallerCount > 0
       ? ` (+${packet.testCallerCount} test caller(s) excluded from score)`
       : ""
   lines.push(
-    `- **Score:** \`round(${packet.weightedViolations} weighted × ${callerFactor} callerFactor × ${kindFactor} kindFactor) = ${packet.blastRadiusScore}\`${testNote}`,
+    `- **Score:** \`round(${packet.weightedViolations} weighted × ${callerFactor} callerFactor × ${kindFactor} kindFactor${visMath}) = ${packet.blastRadiusScore}\`${testNote}`,
   )
   lines.push(`- **Rules:** ${packet.rules.map((r) => `\`${r}\``).join(", ")}`)
   if (packet.referenceKeys.length > 0) {
@@ -284,16 +305,28 @@ const renderPacketMarkdown = (packet: RankedSymbolPacket): string => {
   }
 
   if (packet.callers.length > 0 || packet.testCallers.length > 0) {
-    lines.push(`### 1-Hop Production Callers (${packet.callers.length})`)
+    const scopeSummary =
+      packet.sameFileCallerCount > 0
+        ? ` — ${packet.crossFileCallerCount} cross-file, ${packet.sameFileCallerCount} same-file`
+        : ""
+    lines.push(`### 1-Hop Production Callers (${packet.inboundCallerCount}${scopeSummary})`)
     if (packet.callers.length === 0) {
       lines.push("- None (0 indexed production callers).")
     } else {
       for (const caller of packet.callers) {
         const callLineText =
           caller.callLines.length > 0 ? ` (calls at L${caller.callLines.join(", L")})` : ""
+        const sameFileTag = caller.filePath === packet.filePath ? " [same-file]" : ""
         lines.push(
-          `- \`${caller.symbolName}\` (${caller.kind}) in \`${caller.filePath}:${caller.startLine}\`${callLineText}`,
+          `- \`${caller.symbolName}\` (${caller.kind}) in \`${caller.filePath}:${caller.startLine}\`${callLineText}${sameFileTag}`,
         )
+        if (caller.snippet !== undefined && caller.snippet !== null) {
+          lines.push("  ```ts")
+          for (const snippetLine of caller.snippet.split("\n")) {
+            lines.push(`  ${snippetLine}`)
+          }
+          lines.push("  ```")
+        }
       }
     }
     if (packet.testCallers.length > 0) {
@@ -400,9 +433,17 @@ const renderAgentMarkdown = (report: SplintReport, limit?: number): string => {
   lines.push("| Rank | Score | Violations | Prod Callers | Symbol | Location | Rules |")
   lines.push("| ---: | ---: | ---: | ---: | --- | --- | --- |")
   for (const packet of visible) {
-    const callerCol = formatCallerCell(packet.inboundCallerCount, packet.testCallerCount, false)
+    const callerCol = formatCallerCell(
+      packet.crossFileCallerCount,
+      packet.sameFileCallerCount,
+      packet.testCallerCount,
+      false,
+    )
+    const symCell = packet.isExported
+      ? `\`${packet.symbolName}\``
+      : `\`${packet.symbolName}\` *(private)*`
     lines.push(
-      `| #${packet.rank} | **${packet.blastRadiusScore}** | ${packet.violations} | ${callerCol} | \`${packet.symbolName}\` | \`${packet.filePath}:${packet.startLine}\` | ${formatRulesShort(packet.rules)} |`,
+      `| #${packet.rank} | **${packet.blastRadiusScore}** | ${packet.violations} | ${callerCol} | ${symCell} | \`${packet.filePath}:${packet.startLine}\` | ${formatRulesShort(packet.rules)} |`,
     )
   }
   lines.push("")

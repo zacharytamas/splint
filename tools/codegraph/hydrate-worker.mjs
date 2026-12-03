@@ -2,17 +2,44 @@ import fs from "node:fs"
 import { createRequire } from "node:module"
 import path from "node:path"
 
-const SCHEMA_NAME_PATTERN = /(Schema|Codec|Decoder|Contract|Model|Dto|Entity)$/i
-const CONTRACT_FILE_PATTERN =
-  /(?:^|\/)(?:schemas?|types?|models?|domains?|contracts?|dtos?|entities|json)\.[cm]?tsx?$/i
+const PASCAL_SCHEMA_NAME_PATTERN = /^[A-Z][A-Za-z0-9]*(?:Schema|Codec|Decoder|Contract|Dto)$/
 const TEST_FILE_PATTERN =
   /(?:^|\/)(?:__tests__|tests?|spec)(?:\/|$)|\.(?:test|spec)\.[cm]?[jt]sx?$/i
 const PROXIMITY_ORDER = new Map([
-  ["same-file", 0],
-  ["imported", 1],
-  ["sibling", 2],
-  ["repo", 3],
+  ["caller-type", 0],
+  ["same-file", 1],
+  ["imported", 2],
+  ["sibling", 3],
+  ["repo", 4],
 ])
+const PASSIVE_TYPE_KINDS = new Set(["interface", "type_alias"])
+const MEMBER_NAME_IGNORE = new Set([
+  "export",
+  "readonly",
+  "public",
+  "private",
+  "protected",
+  "type",
+  "interface",
+  "class",
+  "function",
+  "const",
+  "let",
+  "var",
+  "return",
+  "if",
+  "else",
+  "for",
+  "while",
+  "switch",
+  "case",
+  "default",
+  "extends",
+  "implements",
+  "import",
+  "from",
+])
+const MAX_CALLER_SNIPPETS = 6
 
 function stripExtension(filePath) {
   return filePath.replace(/\.(?:[cm]?tsx?|[cm]?jsx?)$/, "")
@@ -21,6 +48,10 @@ function stripExtension(filePath) {
 function dirnamePosix(filePath) {
   const idx = filePath.lastIndexOf("/")
   return idx === -1 ? "" : filePath.slice(0, idx)
+}
+
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 
 function tokenizeIdentifier(input) {
@@ -36,22 +67,57 @@ function isSchemaOrTypeNode(node) {
   if (node.kind === "interface" || node.kind === "type_alias") {
     return true
   }
-  if (
-    node.kind === "function" ||
-    node.kind === "method" ||
-    node.kind === "import" ||
-    node.kind === "file"
-  ) {
+  if (node.kind !== "constant" && node.kind !== "variable") {
     return false
   }
-  if (SCHEMA_NAME_PATTERN.test(node.name)) {
+  const sig = node.signature ?? ""
+  if (sig.includes("Schema.")) {
     return true
   }
-  const sig = node.signature ?? ""
-  return sig.includes("Schema.")
+  return PASCAL_SCHEMA_NAME_PATTERN.test(node.name)
 }
 
-function findEnclosingSymbol(nodesInFile, line) {
+function createFileLineReader(targetDir) {
+  const cache = new Map()
+  return (relPath) => {
+    if (cache.has(relPath)) {
+      return cache.get(relPath)
+    }
+    try {
+      const absPath = path.join(targetDir, relPath)
+      const lines = fs.readFileSync(absPath, "utf8").split(/\r?\n/)
+      cache.set(relPath, lines)
+      return lines
+    } catch {
+      cache.set(relPath, null)
+      return null
+    }
+  }
+}
+
+function extractMemberNameFromLine(lineText) {
+  if (!lineText) {
+    return null
+  }
+  const trimmed = lineText.trim()
+  if (trimmed.length === 0 || trimmed.startsWith("//") || trimmed.startsWith("*")) {
+    return null
+  }
+  const match =
+    /^(?:readonly\s+|public\s+|private\s+|protected\s+|static\s+)*([A-Za-z_$][A-Za-z0-9_$]*)\s*\??\s*(?::|\()/.exec(
+      trimmed,
+    )
+  if (!match) {
+    return null
+  }
+  const candidate = match[1]
+  if (!candidate || MEMBER_NAME_IGNORE.has(candidate)) {
+    return null
+  }
+  return candidate
+}
+
+function findEnclosingSymbol(nodesInFile, line, fileLines) {
   let best = null
   let bestSpan = Number.POSITIVE_INFINITY
 
@@ -79,6 +145,18 @@ function findEnclosingSymbol(nodesInFile, line) {
     return null
   }
 
+  const startLineText = fileLines !== null ? (fileLines[best.startLine - 1] ?? "") : ""
+  const isExported = best.isExported === true || /^\s*export\b/.test(startLineText)
+
+  let memberName = null
+  if (PASSIVE_TYPE_KINDS.has(best.kind) && fileLines !== null) {
+    const diagLineText = fileLines[line - 1] ?? ""
+    const extracted = extractMemberNameFromLine(diagLineText)
+    if (extracted !== null && extracted !== best.name) {
+      memberName = extracted
+    }
+  }
+
   return {
     id: best.id,
     name: best.name,
@@ -88,37 +166,53 @@ function findEnclosingSymbol(nodesInFile, line) {
     startLine: best.startLine,
     endLine: best.endLine,
     signature: best.signature ?? null,
+    isExported,
+    memberName,
   }
 }
 
 function resolveImportedPaths(filePath, importNodes, knownFileStems) {
   const imported = new Set()
   const baseDir = dirnamePosix(filePath)
+  const knownStemsList = Array.from(knownFileStems.entries())
 
   for (const imp of importNodes) {
     if (imp.filePath !== filePath) {
       continue
     }
     const spec = imp.name
-    if (!spec.startsWith(".")) {
+    if (spec.startsWith(".")) {
+      const segments = (baseDir.length > 0 ? `${baseDir}/${spec}` : spec).split("/")
+      const normalized = []
+      for (const seg of segments) {
+        if (seg === "" || seg === ".") {
+          continue
+        }
+        if (seg === "..") {
+          normalized.pop()
+        } else {
+          normalized.push(seg)
+        }
+      }
+      const stem = stripExtension(normalized.join("/"))
+      const match = knownFileStems.get(stem) ?? knownFileStems.get(`${stem}/index`)
+      if (match !== undefined) {
+        imported.add(match)
+      }
       continue
     }
-    const segments = (baseDir.length > 0 ? `${baseDir}/${spec}` : spec).split("/")
-    const normalized = []
-    for (const seg of segments) {
-      if (seg === "" || seg === ".") {
-        continue
+
+    // Handle subpath imports like `#runtime/execution/tools.ts`
+    if (spec.startsWith("#") && spec.includes("/")) {
+      const afterAlias = stripExtension(spec.slice(spec.indexOf("/") + 1))
+      if (afterAlias.length > 0) {
+        const suffix = `/${afterAlias}`
+        for (const [stem, trackedPath] of knownStemsList) {
+          if (stem === afterAlias || stem.endsWith(suffix)) {
+            imported.add(trackedPath)
+          }
+        }
       }
-      if (seg === "..") {
-        normalized.pop()
-      } else {
-        normalized.push(seg)
-      }
-    }
-    const stem = stripExtension(normalized.join("/"))
-    const match = knownFileStems.get(stem) ?? knownFileStems.get(`${stem}/index`)
-    if (match !== undefined) {
-      imported.add(match)
     }
   }
 
@@ -130,6 +224,7 @@ function rankNearbySchemas(
   enclosingSymbol,
   importedFiles,
   schemaNodes,
+  callerTypeCounts,
   allowedScopes,
   limit,
 ) {
@@ -137,20 +232,26 @@ function rankNearbySchemas(
   const scopeSet = new Set(
     allowedScopes && allowedScopes.length > 0
       ? allowedScopes
-      : ["same-file", "imported", "sibling"],
+      : ["caller-type", "same-file", "imported"],
   )
   const focalTokens = new Set([
     ...tokenizeIdentifier(filePath),
     ...(enclosingSymbol !== null ? tokenizeIdentifier(enclosingSymbol.name) : []),
+    ...(enclosingSymbol?.memberName ? tokenizeIdentifier(enclosingSymbol.memberName) : []),
   ])
 
   const ranked = []
+  const seenIds = new Set()
 
   for (const node of schemaNodes) {
     if (enclosingSymbol !== null && node.id === enclosingSymbol.id) {
       continue
     }
+    if (seenIds.has(node.id)) {
+      continue
+    }
 
+    const callerRefCount = callerTypeCounts.get(node.id) ?? 0
     const nodeDir = dirnamePosix(node.filePath)
     const nodeTokens = tokenizeIdentifier(node.name)
     let overlap = 0
@@ -161,11 +262,13 @@ function rankNearbySchemas(
     }
 
     let proximity = null
-    if (node.filePath === filePath) {
+    if (callerRefCount > 0 && scopeSet.has("caller-type")) {
+      proximity = "caller-type"
+    } else if (node.filePath === filePath) {
       proximity = "same-file"
     } else if (importedFiles.has(node.filePath)) {
       proximity = "imported"
-    } else if (nodeDir === fileDir && (overlap > 0 || CONTRACT_FILE_PATTERN.test(node.filePath))) {
+    } else if (nodeDir === fileDir && overlap > 0) {
       proximity = "sibling"
     } else if (overlap > 0) {
       proximity = "repo"
@@ -175,6 +278,7 @@ function rankNearbySchemas(
       continue
     }
 
+    seenIds.add(node.id)
     ranked.push({
       candidate: {
         name: node.name,
@@ -184,6 +288,7 @@ function rankNearbySchemas(
         signature: node.signature ?? null,
         proximity,
       },
+      callerRefCount,
       overlap,
     })
   }
@@ -194,6 +299,9 @@ function rankNearbySchemas(
     if (proxA !== proxB) {
       return proxA - proxB
     }
+    if (a.callerRefCount !== b.callerRefCount) {
+      return b.callerRefCount - a.callerRefCount
+    }
     if (a.overlap !== b.overlap) {
       return b.overlap - a.overlap
     }
@@ -203,44 +311,116 @@ function rankNearbySchemas(
   return ranked.slice(0, limit ?? 6).map((item) => item.candidate)
 }
 
-function mapCallerRows(rows, limit) {
-  const prod = []
+function callerUsesMember(row, memberName, readFileLines) {
+  const lines = readFileLines(row.node.filePath)
+  if (lines === null) {
+    return true
+  }
+  const start = Math.max(1, row.node.startLine)
+  const end = Math.min(lines.length, Math.min(row.node.endLine, start + 120))
+  const escaped = escapeRegExp(memberName)
+  const accessPattern = new RegExp(
+    `(?:\\.${escaped}\\b|\\b${escaped}\\s*:|\\{\\s*[^}]*\\b${escaped}\\b)`,
+  )
+  for (let i = start; i <= end; i += 1) {
+    const lineText = lines[i - 1] ?? ""
+    if (accessPattern.test(lineText)) {
+      return true
+    }
+  }
+  return false
+}
+
+function readCallerSnippet(relPath, targetLine, readFileLines) {
+  const lines = readFileLines(relPath)
+  if (lines === null || targetLine < 1 || targetLine > lines.length) {
+    return null
+  }
+  const from = Math.max(1, targetLine - 1)
+  const to = Math.min(lines.length, targetLine + 2)
+  const width = String(to).length
+  const out = []
+  for (let i = from; i <= to; i += 1) {
+    const marker = i === targetLine ? ">" : " "
+    out.push(`${marker} ${String(i).padStart(width, " ")} | ${lines[i - 1] ?? ""}`)
+  }
+  return out.join("\n")
+}
+
+function mapCallerRows(rows, targetFilePath, memberName, wantSnippets, limit, readFileLines) {
+  const prodCrossFile = []
+  const prodSameFile = []
   const tests = []
+
   for (const row of rows) {
     const rels = Array.from(new Set(row.edges.map((e) => e.kind)))
     const relationships = rels.length > 0 ? rels : ["calls"]
     if (row.node.kind === "file" && relationships.every((rel) => rel === "imports")) {
       continue
     }
+    if (memberName !== null && !callerUsesMember(row, memberName, readFileLines)) {
+      continue
+    }
+
     const callLines = Array.from(
       new Set(row.edges.map((e) => e.line).filter((line) => Number.isInteger(line))),
     ).sort((a, b) => a - b)
 
     const mapped = {
+      nodeId: row.node.id,
       symbolName: row.node.name,
       kind: row.node.kind,
       filePath: row.node.filePath,
       startLine: row.node.startLine,
       callLines,
       relationships,
+      snippet: null,
     }
     if (TEST_FILE_PATTERN.test(row.node.filePath)) {
       tests.push(mapped)
+    } else if (row.node.filePath !== targetFilePath) {
+      prodCrossFile.push(mapped)
     } else {
-      prod.push(mapped)
+      prodSameFile.push(mapped)
     }
   }
+
+  const sortByLoc = (a, b) =>
+    a.filePath.localeCompare(b.filePath) ||
+    a.startLine - b.startLine ||
+    a.symbolName.localeCompare(b.symbolName)
+
+  prodCrossFile.sort(sortByLoc)
+  prodSameFile.sort(sortByLoc)
+  tests.sort(sortByLoc)
+
+  const allProd = [...prodCrossFile, ...prodSameFile]
   const hasLimit = limit !== undefined && limit > 0
-  const limitedProd = hasLimit ? prod.slice(0, limit) : prod
+  const limitedProd = hasLimit ? allProd.slice(0, limit) : allProd
   const limitedTests = hasLimit ? tests.slice(0, limit) : tests
+
+  if (wantSnippets) {
+    const snippetCount = Math.min(MAX_CALLER_SNIPPETS, limitedProd.length)
+    for (let i = 0; i < snippetCount; i += 1) {
+      const caller = limitedProd[i]
+      const focusLine = caller.callLines[0] ?? caller.startLine
+      caller.snippet = readCallerSnippet(caller.filePath, focusLine, readFileLines)
+    }
+  }
+
+  const stripInternal = ({ nodeId: _nodeId, ...rest }) => rest
+
   return {
-    callers: [...limitedProd, ...limitedTests],
-    totalProdCallers: prod.length,
+    callers: [...limitedProd.map(stripInternal), ...limitedTests.map(stripInternal)],
+    topProdCallerNodeIds: allProd.slice(0, 6).map((c) => c.nodeId),
+    totalProdCallers: allProd.length,
+    totalCrossFileCallers: prodCrossFile.length,
+    totalSameFileCallers: prodSameFile.length,
     totalTestCallers: tests.length,
   }
 }
 
-function mapCalleeRows(rows, limit, includeSignatures) {
+function mapCalleeRows(rows, limit, includeSignatures, scopeToLine) {
   const out = []
   for (const row of rows) {
     const rels = Array.from(new Set(row.edges.map((e) => e.kind)))
@@ -248,6 +428,13 @@ function mapCalleeRows(rows, limit, includeSignatures) {
     const callLines = Array.from(
       new Set(row.edges.map((e) => e.line).filter((line) => Number.isInteger(line))),
     ).sort((a, b) => a - b)
+
+    if (scopeToLine !== null) {
+      const touchesLine = callLines.some((line) => Math.abs(line - scopeToLine) <= 1)
+      if (!touchesLine) {
+        continue
+      }
+    }
 
     out.push({
       symbolName: row.node.name,
@@ -454,6 +641,7 @@ async function main() {
     const symbols = []
     const moduleExports = []
     const exampleImporters = []
+    const readFileLines = createFileLineReader(targetDir)
 
     if (mode !== "ensureIndexed") {
       if (locationPlans.length > 0) {
@@ -477,6 +665,7 @@ async function main() {
 
         const anyWantsNearbyTypes = locationPlans.some((p) => p.wantNearbyTypes)
         let schemaNodes = []
+        const schemaNodeMap = new Map()
         const importedByFile = new Map()
 
         if (anyWantsNearbyTypes) {
@@ -501,7 +690,6 @@ async function main() {
             }
           }
 
-          const schemaNodeMap = new Map()
           for (const node of cg.getNodesByKind("interface")) {
             schemaNodeMap.set(node.id, node)
           }
@@ -519,12 +707,23 @@ async function main() {
         const callersCache = new Map()
         const calleesCache = new Map()
 
+        const getCachedCallees = (nodeId) => {
+          if (!calleesCache.has(nodeId)) {
+            calleesCache.set(nodeId, cg.getCallSites(nodeId, "callees"))
+          }
+          return calleesCache.get(nodeId)
+        }
+
         for (const plan of locationPlans) {
           const fileNodes = nodesByFile.get(plan.filePath) ?? []
-          const enclosingSymbol = findEnclosingSymbol(fileNodes, plan.line)
+          const fileLines = readFileLines(plan.filePath)
+          const enclosingSymbol = findEnclosingSymbol(fileNodes, plan.line, fileLines)
 
           let callers = []
+          let topProdCallerNodeIds = []
           let totalProdCallers = 0
+          let totalCrossFileCallers = 0
+          let totalSameFileCallers = 0
           let totalTestCallers = 0
           if (plan.wantCallers && enclosingSymbol !== null) {
             if (!callersCache.has(enclosingSymbol.id)) {
@@ -532,33 +731,58 @@ async function main() {
             }
             const mappedCallers = mapCallerRows(
               callersCache.get(enclosingSymbol.id),
+              plan.filePath,
+              enclosingSymbol.memberName,
+              plan.wantCallerSnippets !== false,
               plan.callerLimit,
+              readFileLines,
             )
             callers = mappedCallers.callers
+            topProdCallerNodeIds = mappedCallers.topProdCallerNodeIds
             totalProdCallers = mappedCallers.totalProdCallers
+            totalCrossFileCallers = mappedCallers.totalCrossFileCallers
+            totalSameFileCallers = mappedCallers.totalSameFileCallers
             totalTestCallers = mappedCallers.totalTestCallers
           }
 
           let callees = []
           if (plan.wantCallees && enclosingSymbol !== null) {
-            if (!calleesCache.has(enclosingSymbol.id)) {
-              calleesCache.set(enclosingSymbol.id, cg.getCallSites(enclosingSymbol.id, "callees"))
-            }
+            const scopeToLine = PASSIVE_TYPE_KINDS.has(enclosingSymbol.kind) ? plan.line : null
             callees = mapCalleeRows(
-              calleesCache.get(enclosingSymbol.id),
+              getCachedCallees(enclosingSymbol.id),
               plan.calleeLimit,
               plan.wantCalleeSignatures,
+              scopeToLine,
             )
           }
 
           let nearbyTypes = []
           if (plan.wantNearbyTypes) {
+            const callerTypeCounts = new Map()
+            for (const callerNodeId of topProdCallerNodeIds) {
+              const callerCallees = getCachedCallees(callerNodeId)
+              const seenInCaller = new Set()
+              for (const row of callerCallees) {
+                const target = row.node
+                if (!isSchemaOrTypeNode(target) || seenInCaller.has(target.id)) {
+                  continue
+                }
+                seenInCaller.add(target.id)
+                if (!schemaNodeMap.has(target.id)) {
+                  schemaNodeMap.set(target.id, target)
+                  schemaNodes.push(target)
+                }
+                callerTypeCounts.set(target.id, (callerTypeCounts.get(target.id) ?? 0) + 1)
+              }
+            }
+
             const importedFiles = importedByFile.get(plan.filePath) ?? new Set()
             nearbyTypes = rankNearbySchemas(
               plan.filePath,
               enclosingSymbol,
               importedFiles,
               schemaNodes,
+              callerTypeCounts,
               plan.nearbyTypeScopes,
               plan.nearbyTypeLimit,
             )
@@ -570,6 +794,8 @@ async function main() {
               enclosingSymbol,
               callers,
               totalProdCallers,
+              totalCrossFileCallers,
+              totalSameFileCallers,
               totalTestCallers,
               callees,
               nearbyTypes,

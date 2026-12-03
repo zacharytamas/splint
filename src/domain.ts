@@ -27,6 +27,8 @@ export class SymbolRef extends Schema.Class<SymbolRef, { readonly brand: unique 
   startLine: Schema.Int,
   endLine: Schema.Int,
   signature: Schema.NullOr(Schema.String),
+  isExported: Schema.optional(Schema.Boolean),
+  memberName: Schema.optional(Schema.NullOr(Schema.String)),
 }) {}
 
 export class CallerEdge extends Schema.Class<CallerEdge, { readonly brand: unique symbol }>(
@@ -38,6 +40,7 @@ export class CallerEdge extends Schema.Class<CallerEdge, { readonly brand: uniqu
   startLine: Schema.Int,
   callLines: Schema.Array(Schema.Int),
   relationships: Schema.Array(Schema.String),
+  snippet: Schema.optional(Schema.NullOr(Schema.String)),
 }) {}
 
 export class CalleeEdge extends Schema.Class<CalleeEdge, { readonly brand: unique symbol }>(
@@ -52,7 +55,13 @@ export class CalleeEdge extends Schema.Class<CalleeEdge, { readonly brand: uniqu
   signature: Schema.NullOr(Schema.String),
 }) {}
 
-export const SchemaProximity = Schema.Literals(["same-file", "imported", "sibling", "repo"])
+export const SchemaProximity = Schema.Literals([
+  "caller-type",
+  "same-file",
+  "imported",
+  "sibling",
+  "repo",
+])
 export type SchemaProximity = (typeof SchemaProximity)["Type"]
 
 export class SchemaCandidate extends Schema.Class<
@@ -134,6 +143,8 @@ export class SymbolContext extends Schema.Class<SymbolContext, { readonly brand:
   enclosingSymbol: Schema.NullOr(SymbolRef),
   callers: Schema.Array(CallerEdge),
   totalProdCallers: Schema.optional(Schema.Int),
+  totalCrossFileCallers: Schema.optional(Schema.Int),
+  totalSameFileCallers: Schema.optional(Schema.Int),
   totalTestCallers: Schema.optional(Schema.Int),
   callees: Schema.Array(CalleeEdge),
   nearbyTypes: Schema.Array(SchemaCandidate),
@@ -172,12 +183,15 @@ export class RankedSymbolPacket extends Schema.Class<
   filePath: Schema.String,
   symbolName: Schema.String,
   symbolKind: Schema.String,
+  isExported: Schema.Boolean,
   startLine: Schema.Int,
   endLine: Schema.Int,
   signature: Schema.NullOr(Schema.String),
   violations: Schema.Int,
   weightedViolations: Schema.Finite,
   inboundCallerCount: Schema.Int,
+  crossFileCallerCount: Schema.Int,
+  sameFileCallerCount: Schema.Int,
   testCallerCount: Schema.Int,
   blastRadiusScore: Schema.Int,
   rules: Schema.Array(Schema.String),

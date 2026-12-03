@@ -92,6 +92,7 @@ export const buildBatchRequest = (
       readonly filePath: string
       readonly line: number
       wantCallers: boolean
+      wantCallerSnippets: boolean
       callerLimit: { unlimited: boolean; limit: number | undefined }
       wantCallees: boolean
       wantCalleeSignatures: boolean
@@ -125,6 +126,7 @@ export const buildBatchRequest = (
         filePath: diag.filePath,
         line: diag.line,
         wantCallers: false,
+        wantCallerSnippets: false,
         callerLimit: { unlimited: false, limit: undefined },
         wantCallees: false,
         wantCalleeSignatures: false,
@@ -148,6 +150,9 @@ export const buildBatchRequest = (
           if (req.includeTests === true) {
             handlerRequestsTestCallers = true
           }
+          if (req.includeSnippets !== false) {
+            locPlan.wantCallerSnippets = true
+          }
           mergeOptionalLimit(locPlan.callerLimit, req.limit)
           break
         case "Callees":
@@ -159,7 +164,7 @@ export const buildBatchRequest = (
           break
         case "NearbyTypes":
           locPlan.wantNearbyTypes = true
-          for (const scope of req.scopes ?? ["same-file", "imported", "sibling"]) {
+          for (const scope of req.scopes ?? ["caller-type", "same-file", "imported"]) {
             locPlan.nearbyTypeScopes.add(scope)
           }
           mergeOptionalLimit(locPlan.nearbyTypeLimit, req.limit)
@@ -213,6 +218,7 @@ export const buildBatchRequest = (
     filePath: plan.filePath,
     line: plan.line,
     wantCallers: plan.wantCallers,
+    wantCallerSnippets: plan.wantCallerSnippets,
     callerLimit: plan.callerLimit.unlimited ? undefined : plan.callerLimit.limit,
     wantCallees: plan.wantCallees,
     wantCalleeSignatures: plan.wantCalleeSignatures,
@@ -420,8 +426,12 @@ export const hydrateDiagnostics = Effect.fn("splint.hydrateDiagnostics")(functio
       }
     }
 
-    const symbolName = symbol?.name ?? "<module>"
-    const groupKey = `${diagnostic.filePath}::${symbolName}::${symbolStart}`
+    const baseSymbolName = symbol?.name ?? "<module>"
+    const displaySymbolName =
+      symbol?.memberName !== undefined && symbol.memberName !== null
+        ? `${baseSymbolName}.${symbol.memberName}`
+        : baseSymbolName
+    const groupKey = `${diagnostic.filePath}::${displaySymbolName}::${symbolStart}`
 
     const existing = symbolLinesByGroup.get(groupKey)
     if (existing === undefined) {

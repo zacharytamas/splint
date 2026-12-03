@@ -29,6 +29,7 @@ export interface LocationHydrationPlan {
   readonly filePath: string
   readonly line: number
   readonly wantCallers: boolean
+  readonly wantCallerSnippets?: boolean | undefined
   readonly callerLimit?: number | undefined
   readonly wantCallees: boolean
   readonly wantCalleeSignatures?: boolean | undefined

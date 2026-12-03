@@ -14,12 +14,15 @@ interface SymbolAccumulator {
   readonly filePath: string
   readonly symbolName: string
   readonly symbolKind: string
+  isExported: boolean
   startLine: number
   endLine: number
   signature: string | null
   readonly rules: Set<string>
   readonly callersByKey: Map<string, CallerEdge>
   totalProdCallers: number
+  totalCrossFileCallers: number
+  totalSameFileCallers: number
   totalTestCallers: number
   readonly calleesByKey: Map<string, CalleeEdge>
   readonly typesByKey: Map<string, SchemaCandidate>
@@ -70,10 +73,12 @@ export const computeBlastRadiusScore = (
   weightedViolations: number,
   effectiveCallerCount: number,
   symbolKind = "function",
+  isExported = true,
 ): number => {
   const callerFactor = effectiveCallerCount > 0 ? effectiveCallerCount + 1 : 0.5
   const kindFactor = PASSIVE_SYMBOL_KINDS.has(symbolKind) ? 0.5 : 1
-  return Math.max(1, Math.round(weightedViolations * callerFactor * kindFactor))
+  const visibilityFactor = isExported ? 1 : 0.6
+  return Math.max(1, Math.round(weightedViolations * callerFactor * kindFactor * visibilityFactor))
 }
 
 const pruneSharedEvidence = (
@@ -115,8 +120,13 @@ export const buildSplintReport = (params: {
 
   for (const item of params.hydratedDiagnostics) {
     const symbol = item.context.enclosingSymbol
-    const symbolName = symbol?.name ?? "<module>"
+    const baseName = symbol?.name ?? "<module>"
+    const symbolName =
+      symbol?.memberName !== undefined && symbol.memberName !== null
+        ? `${baseName}.${symbol.memberName}`
+        : baseName
     const symbolKind = symbol?.kind ?? "file"
+    const isExported = symbol?.isExported ?? true
     const startLine = symbol?.startLine ?? item.diagnostic.line
     const endLine = symbol?.endLine ?? item.diagnostic.endLine
     const groupKey = `${item.diagnostic.filePath}::${symbolName}::${startLine}`
@@ -127,12 +137,15 @@ export const buildSplintReport = (params: {
         filePath: item.diagnostic.filePath,
         symbolName,
         symbolKind,
+        isExported,
         startLine,
         endLine,
         signature: symbol?.signature ?? null,
         rules: new Set<string>(),
         callersByKey: new Map<string, CallerEdge>(),
         totalProdCallers: 0,
+        totalCrossFileCallers: 0,
+        totalSameFileCallers: 0,
         totalTestCallers: 0,
         calleesByKey: new Map<string, CalleeEdge>(),
         typesByKey: new Map<string, SchemaCandidate>(),
@@ -143,6 +156,7 @@ export const buildSplintReport = (params: {
       }
       buckets.set(groupKey, acc)
     } else {
+      acc.isExported = acc.isExported || isExported
       acc.startLine = Math.min(acc.startLine, startLine)
       acc.endLine = Math.max(acc.endLine, endLine)
       if (acc.sourceSnippet === null && item.sourceSnippet !== null) {
@@ -169,6 +183,18 @@ export const buildSplintReport = (params: {
     if (item.context.totalProdCallers !== undefined) {
       acc.totalProdCallers = Math.max(acc.totalProdCallers, item.context.totalProdCallers)
     }
+    if (item.context.totalCrossFileCallers !== undefined) {
+      acc.totalCrossFileCallers = Math.max(
+        acc.totalCrossFileCallers,
+        item.context.totalCrossFileCallers,
+      )
+    }
+    if (item.context.totalSameFileCallers !== undefined) {
+      acc.totalSameFileCallers = Math.max(
+        acc.totalSameFileCallers,
+        item.context.totalSameFileCallers,
+      )
+    }
     if (item.context.totalTestCallers !== undefined) {
       acc.totalTestCallers = Math.max(acc.totalTestCallers, item.context.totalTestCallers)
     }
@@ -192,7 +218,16 @@ export const buildSplintReport = (params: {
     const allCallers = Array.from(acc.callersByKey.values()).sort((a, b) =>
       `${a.filePath}:${a.startLine}`.localeCompare(`${b.filePath}:${b.startLine}`),
     )
-    const callers = allCallers.filter((caller) => !isTestFilePath(caller.filePath))
+    const callers = allCallers
+      .filter((caller) => !isTestFilePath(caller.filePath))
+      .sort((a, b) => {
+        const aCross = a.filePath !== acc.filePath ? 0 : 1
+        const bCross = b.filePath !== acc.filePath ? 0 : 1
+        if (aCross !== bCross) {
+          return aCross - bCross
+        }
+        return `${a.filePath}:${a.startLine}`.localeCompare(`${b.filePath}:${b.startLine}`)
+      })
     const testCallers = allCallers.filter((caller) => isTestFilePath(caller.filePath))
     const callees = Array.from(acc.calleesByKey.values()).sort((a, b) =>
       `${a.filePath}:${a.startLine}`.localeCompare(`${b.filePath}:${b.startLine}`),
@@ -206,27 +241,40 @@ export const buildSplintReport = (params: {
     })
     const violations = sortedDiagnostics.length
     const weightedViolations = computeWeightedViolations(sortedDiagnostics)
+    const visibleCrossFile = callers.filter((c) => c.filePath !== acc.filePath).length
+    const visibleSameFile = callers.filter((c) => c.filePath === acc.filePath).length
     const inboundCallerCount = Math.max(callers.length, acc.totalProdCallers)
+    const sameFileCallerCount = Math.max(visibleSameFile, acc.totalSameFileCallers)
+    const crossFileCallerCount = Math.max(
+      visibleCrossFile,
+      acc.totalCrossFileCallers,
+      Math.max(0, inboundCallerCount - sameFileCallerCount),
+    )
     const testCallerCount = Math.max(testCallers.length, acc.totalTestCallers)
+    const weightedProdCallers = crossFileCallerCount + sameFileCallerCount * 0.25
     const effectiveCallers = params.includeTestCallers
-      ? inboundCallerCount + testCallerCount
-      : inboundCallerCount
+      ? weightedProdCallers + testCallerCount
+      : weightedProdCallers
     const blastRadiusScore = computeBlastRadiusScore(
       weightedViolations,
       effectiveCallers,
       acc.symbolKind,
+      acc.isExported,
     )
 
     return {
       filePath: acc.filePath,
       symbolName: acc.symbolName,
       symbolKind: acc.symbolKind,
+      isExported: acc.isExported,
       startLine: acc.startLine,
       endLine: acc.endLine,
       signature: acc.signature,
       violations,
       weightedViolations,
       inboundCallerCount,
+      crossFileCallerCount,
+      sameFileCallerCount,
       testCallerCount,
       blastRadiusScore,
       rules: Array.from(acc.rules).sort(),
@@ -349,10 +397,15 @@ export const filterSplintReport = (
     const rules = Array.from(new Set(diagnostics.map((d) => d.handlerId))).sort()
     const referenceKeys = Array.from(new Set(diagnostics.flatMap((d) => d.referenceKeys))).sort()
     const checklist = Array.from(new Set(diagnostics.flatMap((d) => d.checklist)))
+    const weightedProdCallers = packet.crossFileCallerCount + packet.sameFileCallerCount * 0.25
+    const scoredCallers = includeTestCallers
+      ? weightedProdCallers + packet.testCallerCount
+      : weightedProdCallers
     const blastRadiusScore = computeBlastRadiusScore(
       weightedViolations,
-      effectiveCallers,
+      scoredCallers,
       packet.symbolKind,
+      packet.isExported,
     )
 
     matched.push(

@@ -20,6 +20,7 @@ export type EvidenceRequest =
   | {
       readonly _tag: "Callers"
       readonly includeTests?: boolean | undefined
+      readonly includeSnippets?: boolean | undefined
       readonly limit?: number | undefined
     }
   | {
@@ -51,10 +52,12 @@ export const evidence = {
   enclosingSymbol: (): EvidenceRequest => ({ _tag: "EnclosingSymbol" }),
   callers: (options?: {
     readonly includeTests?: boolean | undefined
+    readonly includeSnippets?: boolean | undefined
     readonly limit?: number | undefined
   }): EvidenceRequest => ({
     _tag: "Callers",
     includeTests: options?.includeTests,
+    includeSnippets: options?.includeSnippets,
     limit: options?.limit,
   }),
   callees: (options?: {
