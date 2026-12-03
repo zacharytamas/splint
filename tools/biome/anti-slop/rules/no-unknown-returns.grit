@@ -1,17 +1,75 @@
 language js(typescript)
 
 or {
-  JsFunctionDeclaration(return_type_annotation=TsReturnTypeAnnotation(ty=$ret)),
-  JsMethodClassMember(return_type_annotation=TsReturnTypeAnnotation(ty=$ret)),
-  JsMethodObjectMember(return_type_annotation=TsReturnTypeAnnotation(ty=$ret)),
+  JsFunctionDeclaration(return_type_annotation=TsReturnTypeAnnotation(ty=$ret)) as $f where {
+    or {
+      $f <: within JsExport(),
+      and {
+        $f <: JsFunctionDeclaration(id=$name),
+        $f <: within JsModule(items=contains JsExport(export_clause=or {
+          JsExportNamedClause(specifiers=contains or {
+            JsExportNamedShorthandSpecifier(name=$name),
+            JsExportNamedSpecifier(local_name=$name)
+          }),
+          JsExportDefaultExpressionClause(expression=$name)
+        }))
+      }
+    }
+  },
+  JsMethodClassMember(return_type_annotation=TsReturnTypeAnnotation(ty=$ret)) as $m where {
+    not $m <: JsMethodClassMember(name=JsPrivateClassMemberName()),
+    not $m <: JsMethodClassMember(modifiers=contains TsAccessibilityModifier() as $mod where { $mod <: r"^(?:private|protected)$" }),
+    or {
+      $m <: within JsExport(),
+      and {
+        $m <: within JsClassDeclaration(id=$clsName),
+        $m <: within JsModule(items=contains JsExport(export_clause=or {
+          JsExportNamedClause(specifiers=contains or {
+            JsExportNamedShorthandSpecifier(name=$clsName),
+            JsExportNamedSpecifier(local_name=$clsName)
+          }),
+          JsExportDefaultExpressionClause(expression=$clsName)
+        }))
+      }
+    }
+  },
+  JsMethodObjectMember(return_type_annotation=TsReturnTypeAnnotation(ty=$ret)) as $om where {
+    or {
+      $om <: within JsExport(),
+      and {
+        $om <: within JsVariableDeclarator(id=$varName),
+        $om <: within JsModule(items=contains JsExport(export_clause=or {
+          JsExportNamedClause(specifiers=contains or {
+            JsExportNamedShorthandSpecifier(name=$varName),
+            JsExportNamedSpecifier(local_name=$varName)
+          }),
+          JsExportDefaultExpressionClause(expression=$varName)
+        }))
+      }
+    }
+  },
   or {
     JsFunctionExpression(return_type_annotation=TsReturnTypeAnnotation(ty=$ret)),
     JsArrowFunctionExpression(return_type_annotation=TsReturnTypeAnnotation(ty=$ret))
   } as $fn where {
     not $fn <: within JsCallExpression(callee=or { `Effect.try`, `Effect.tryPromise` }, arguments=JsCallArguments(args=[$fn, ...])),
-    not $fn <: within JsCallExpression(callee=or { `Effect.try`, `Effect.tryPromise` }, arguments=JsCallArguments(args=[JsObjectExpression(members=contains JsPropertyObjectMember(name=`try`, value=$fn)), ...]))
+    not $fn <: within JsCallExpression(callee=or { `Effect.try`, `Effect.tryPromise` }, arguments=JsCallArguments(args=[JsObjectExpression(members=contains JsPropertyObjectMember(name=`try`, value=$fn)), ...])),
+    or {
+      $fn <: within JsExport(),
+      and {
+        $fn <: within JsVariableDeclarator(id=$varName),
+        $fn <: within JsModule(items=contains JsExport(export_clause=or {
+          JsExportNamedClause(specifiers=contains or {
+            JsExportNamedShorthandSpecifier(name=$varName),
+            JsExportNamedSpecifier(local_name=$varName)
+          }),
+          JsExportDefaultExpressionClause(expression=$varName)
+        }))
+      }
+    }
   }
 } as $function where {
+  not $function <: within JsFunctionBody(),
   $ret <: or {
     `unknown`,
     `Promise<unknown>`,
@@ -22,5 +80,5 @@ or {
     `Effect.fn.Return<unknown, $_>`,
     `Effect.fn.Return<unknown, $_, $_>`
   },
-  register_diagnostic(span=$function, message="This function exposes `unknown` to its caller. Parse the value at its boundary and return a named domain type.", severity="error")
+  register_diagnostic(span=$function, message="This exported function exposes `unknown` to its caller. Parse the value at its boundary and return a named domain type.", severity="error")
 }

@@ -30,7 +30,7 @@ const TYPESCRIPT_BOUNDARY_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
       intent:
         "Type assertions bypass TypeScript's typechecker without performing any runtime check. If the underlying data drifts or comes from untrusted I/O, the lie propagates silently until it crashes far from the source.",
       avoid:
-        "Do not chain casts (`as unknown as T`), wrap the cast in a helper function, or add `// biome-ignore`.",
+        "Do not chain casts (`as unknown as T`), launder casts through generic `<T>(x: T): T` wrappers (`return ... as T`), or add `// biome-ignore`.",
       preferred:
         "Validate/decode untrusted data once at the I/O boundary using the repo's schema/validation library (e.g. Zod, Effect Schema, Valibot) or tighten upstream types so TypeScript proves compatibility without `as`.",
       remediationHint:
@@ -172,15 +172,15 @@ const ANTI_SLOP_PLUGIN_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
     match: { category: "plugin", message: "exposes `unknown` to its caller" },
     weight: HIGH_WEIGHT,
     plan: () => ({
-      title: "Never return `unknown` (or `Promise<unknown>`) to callers",
+      title: "Never return `unknown` (or `Promise<unknown>`) from exported APIs",
       intent:
-        "Returning `unknown` pushes parsing responsibility onto every single inbound caller, multiplying ad-hoc casts and `typeof` checks across the codebase.",
+        "Returning `unknown` across a module boundary pushes parsing responsibility onto every inbound caller, multiplying ad-hoc casts and `typeof` checks across the codebase.",
       avoid:
-        "Do not change the return type to `any`, `Record<string, unknown>`, or `object`, and do not leave parsing to the callers.",
+        "Do not change the return type to `any`, `Record<string, unknown>`, or `object`; do not evade the rule with out-parameters (`resolveInto(..., out)`) or generic `<T>(x: T): T` cast wrappers (`return ... as T`).",
       preferred:
-        "Decode and validate inside this function using a domain schema/type so every inbound caller receives a concrete contract.",
+        "Decode and validate inside this function using a domain schema/type so every inbound caller receives a concrete contract. If this is an intentionally generic low-level boundary, propose a scoped exemption (`biome.json` `overrides` + `splint.config.ts`) instead of contorting the signature.",
       remediationHint:
-        "Parse and validate inside this function using a domain schema/type so every inbound caller receives a concrete contract.",
+        "Parse and validate inside this exported function using a domain schema/type so every inbound caller receives a concrete contract.",
       evidence: BOUNDARY_EVIDENCE,
     }),
   }),
@@ -220,14 +220,17 @@ const ANTI_SLOP_PLUGIN_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
   defineHandler({
     id: "anti-slop/no-reflect-apply",
     match: { category: "plugin", message: "Replace `Reflect.apply`" },
-    weight: HIGH_WEIGHT,
+    weight: MEDIUM_WEIGHT,
     plan: () => ({
-      title: "Avoid dynamic `Reflect.apply` dispatch",
-      intent: "`Reflect.apply` bypasses parameter and return-type checking for function calls.",
-      avoid: "Do not replace `Reflect.apply` with `fn.apply` on an untyped `Function`.",
-      preferred: "Call a typed function or method behind a named interface or discriminated union.",
+      title: "Avoid dynamic `Reflect.apply` dispatch on untyped functions",
+      intent:
+        "Using `Reflect.apply` on bare `Function` bypasses parameter and return-type checking. (For intentional prototype-safe forwarding in proxy traps or call-gating wrappers where `target` is typed, prefer a scoped exemption in `biome.json` `overrides` + `splint.config.ts` over degrading runtime safety.)",
+      avoid:
+        "Do not replace `Reflect.apply` with `fn.apply` on an untyped `Function` or contort call-gating logic.",
+      preferred:
+        "Call a typed function or interface method directly when possible, or exempt genuine proxy/runtime forwarding boundaries explicitly.",
       remediationHint:
-        "Replace `Reflect.apply` with a directly typed function or interface method call.",
+        "Replace `Reflect.apply` with a directly typed function call, or exempt genuine proxy/forwarding boundaries explicitly.",
       evidence: CALLER_CALLEE_EVIDENCE,
     }),
   }),
@@ -238,7 +241,7 @@ const ANTI_SLOP_PLUGIN_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
     plan: () => ({
       title: "Avoid dynamic `Reflect.get` property reads on structured values",
       intent:
-        "`Reflect.get` returns untyped values and treats structured domain objects like untyped property bags. (For intentional cast-free probes on `unknown`/`object` boundaries such as cross-realm thenable checks, exempt that boundary in `splint.config.ts`.)",
+        "`Reflect.get` returns untyped values and treats structured domain objects like untyped property bags. (For intentional cast-free probes on `unknown`/`object` boundaries such as cross-realm thenable checks, exempt that boundary in `biome.json` `overrides` + `splint.config.ts`.)",
       avoid: "Do not swap `Reflect.get(obj, key)` for `(obj as Record<string, unknown>)[key]`.",
       preferred:
         "Decode dynamic input into a named domain interface/schema at the boundary, then access typed properties directly.",
@@ -274,7 +277,7 @@ const ANTI_SLOP_PLUGIN_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
     plan: () => ({
       title: "Replace untyped dictionaries (`Record<string, unknown>` / `any` / `object`)",
       intent:
-        "Broad dictionary types erase key names and value contracts, forcing consumers to index with magic strings and perform ad-hoc runtime checks or casts. (If an external spec genuinely mandates an open user-owned bag, exempt that boundary explicitly in `splint.config.ts`.)",
+        "Broad dictionary types erase key names and value contracts, forcing consumers to index with magic strings and perform ad-hoc runtime checks or casts. (If an external spec genuinely mandates an open user-owned bag, exempt that boundary explicitly in `biome.json` `overrides` + `splint.config.ts`.)",
       avoid: "Do not substitute `{ [key: string]: unknown }` for structured domain records.",
       preferred:
         "Accept or return a named domain interface/schema with explicit properties (or a typed `Record<K, ConcreteValue>` if keys are genuinely dynamic).",
@@ -384,7 +387,6 @@ const CORE_ANTI_SLOP_IDS: ReadonlySet<string> = new Set([
   "anti-slop/no-chained-type-assertions",
   "anti-slop/no-json-parse-assertion",
   "anti-slop/no-module-mocking",
-  "anti-slop/no-reflect-apply",
   "anti-slop/no-try-catch-in-effect-gen",
   "anti-slop/no-unknown-returns",
 ])

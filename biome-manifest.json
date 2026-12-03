@@ -32,7 +32,6 @@
         "no-chained-type-assertions",
         "no-json-parse-assertion",
         "no-module-mocking",
-        "no-reflect-apply",
         "no-try-catch-in-effect-gen",
         "no-unknown-returns"
       ],

@@ -93,48 +93,58 @@ describe("GritQL anti-slop rules", () => {
       ).pipe(Effect.provide(LiveBiomeLayer)),
   )
 
-  it.live("flags async functions, methods, and Effect.Effect<unknown, ...> returns", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem
-        const path = yield* Path.Path
-        const biome = yield* BiomeService
-        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-rule-unknown-" })
-        const srcDir = path.join(dir, "src")
-        yield* fs.makeDirectory(srcDir, { recursive: true })
-        yield* makeTempBiomeConfig(dir)
+  it.live(
+    "flags exported unknown returns while skipping private helpers, inner closures, and Effect.try thunks",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const path = yield* Path.Path
+          const biome = yield* BiomeService
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-rule-unknown-" })
+          const srcDir = path.join(dir, "src")
+          yield* fs.makeDirectory(srcDir, { recursive: true })
+          yield* makeTempBiomeConfig(dir)
 
-        yield* fs.writeFileString(
-          path.join(srcDir, "returns.ts"),
-          [
-            'import { Effect } from "effect"',
-            "export async function loadAsync(): Promise<unknown> { return 1 }",
-            "export const arrowAsync = async (): Promise<unknown> => 2",
-            "export const loadEffect = (): Effect.Effect<unknown> => Effect.succeed(3)",
-            "export class Loader { fetch(): unknown { return 4 } }",
-            "export const safeTry = (raw: string) => Effect.try({ try: (): unknown => JSON.parse(raw), catch: String })",
-            "export const safeTryGeneric = (raw: string) => Effect.try<unknown, string>({ try: (): unknown => JSON.parse(raw), catch: String })",
-            "export const leakyInnerTry = (raw: string) => Effect.try({ try: () => { const inner = (): unknown => JSON.parse(raw); return inner() }, catch: String })",
-            "export const safeJsonHardening = (raw: string) => JSON.parse(raw) as unknown",
-            "export const unsafeJsonCast = (raw: string) => JSON.parse(raw) as { id: string }",
-          ].join("\n"),
-        )
+          yield* fs.writeFileString(
+            path.join(srcDir, "returns.ts"),
+            [
+              'import { Effect } from "effect"', // 1
+              "export async function loadAsync(): Promise<unknown> { return 1 }", // 2 FLAG
+              "export const arrowAsync = async (): Promise<unknown> => 2", // 3 FLAG
+              "export const loadEffect = (): Effect.Effect<unknown> => Effect.succeed(3)", // 4 FLAG
+              "export class Loader {", // 5
+              "  fetch(): unknown { return 4 }", // 6 FLAG
+              "  private internal(): unknown { return 5 }", // 7 SKIP
+              "  #secret(): unknown { return 6 }", // 8 SKIP
+              "}", // 9
+              "function privateHelper(): unknown { return 7 }", // 10 SKIP
+              "export function outer(): string { const inner = (): unknown => 8; return String(inner()) }", // 11 SKIP
+              "function lateExport(): unknown { return 9 }", // 12 FLAG
+              "export { lateExport }", // 13
+              "export const safeTry = (raw: string) => Effect.try({ try: (): unknown => JSON.parse(raw), catch: String })", // 14 SKIP
+              "export const safeTryGeneric = (raw: string) => Effect.try<unknown, string>({ try: (): unknown => JSON.parse(raw), catch: String })", // 15 SKIP
+              "export const safeJsonHardening = (raw: string) => JSON.parse(raw) as unknown", // 16 SKIP
+              "export const unsafeJsonCast = (raw: string) => JSON.parse(raw) as { id: string }", // 17 FLAG json-parse
+              "void privateHelper", // 18
+            ].join("\n"),
+          )
 
-        const diagnostics = yield* biome.check(dir)
-        const unknownReturnLines = diagnostics
-          .filter((d) => d.message.includes("exposes `unknown` to its caller"))
-          .map((d) => d.line)
-          .sort((a, b) => a - b)
+          const diagnostics = yield* biome.check(dir)
+          const unknownReturnLines = diagnostics
+            .filter((d) => d.message.includes("exposes `unknown` to its caller"))
+            .map((d) => d.line)
+            .sort((a, b) => a - b)
 
-        assert.deepStrictEqual(unknownReturnLines, [2, 3, 4, 5, 8])
+          assert.deepStrictEqual(unknownReturnLines, [2, 3, 4, 6, 12])
 
-        const jsonParseLines = diagnostics
-          .filter((d) => d.message.includes("Avoid asserting `JSON.parse(...)` directly"))
-          .map((d) => d.line)
-          .sort((a, b) => a - b)
+          const jsonParseLines = diagnostics
+            .filter((d) => d.message.includes("Avoid asserting `JSON.parse(...)` directly"))
+            .map((d) => d.line)
+            .sort((a, b) => a - b)
 
-        assert.deepStrictEqual(jsonParseLines, [10])
-      }),
-    ).pipe(Effect.provide(LiveBiomeLayer)),
+          assert.deepStrictEqual(jsonParseLines, [17])
+        }),
+      ).pipe(Effect.provide(LiveBiomeLayer)),
   )
 })
