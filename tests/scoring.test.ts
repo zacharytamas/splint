@@ -1,0 +1,210 @@
+import { assert, describe, it } from "@effect/vitest"
+import { Effect, Schema } from "effect"
+import {
+  AntiSlopDiagnostic,
+  CallerEdge,
+  HydratedDiagnostic,
+  IndexSummary,
+  SchemaCandidate,
+  SlopReport,
+  SymbolContext,
+  SymbolRef,
+} from "../src/domain.js"
+import { classifyDiagnostic } from "../src/rulesCatalog.js"
+import { buildSlopReport, computeBlastRadiusScore, extractLineSnippet } from "../src/scoring.js"
+import { ReportFormatter } from "../src/services/ReportFormatter.js"
+
+const decodeReportJson = Schema.decodeUnknownEffect(Schema.fromJsonString(SlopReport))
+
+describe("scoring and rule classification", () => {
+  it.effect("computes blastRadiusScore = violations * max(1, inboundCallerCount)", () =>
+    Effect.sync(() => {
+      assert.strictEqual(computeBlastRadiusScore(3, 0), 3)
+      assert.strictEqual(computeBlastRadiusScore(3, 1), 3)
+      assert.strictEqual(computeBlastRadiusScore(2, 2), 4)
+      assert.strictEqual(computeBlastRadiusScore(3, 3), 9)
+    }),
+  )
+
+  it.effect("classifies vendored biome-anti-slop, native Biome, and Effect v4 GritQL rules", () =>
+    Effect.sync(() => {
+      assert.strictEqual(
+        classifyDiagnostic(
+          "plugin",
+          "This function exposes `unknown` to its caller. Parse the value at its boundary and return a named domain type.",
+        )?.ruleId,
+        "anti-slop/no-unknown-returns",
+      )
+      assert.strictEqual(
+        classifyDiagnostic(
+          "plugin",
+          "Avoid asserting `JSON.parse(...)` directly. Decode JSON payloads with Effect `Schema.decodeUnknownEffect` and `Schema.fromJsonString` so malformed input becomes a typed error.",
+        )?.ruleId,
+        "anti-slop/no-json-parse-assertion",
+      )
+      assert.strictEqual(
+        classifyDiagnostic(
+          "plugin",
+          "Avoid raw `try/catch` inside `Effect.gen` or `Effect.fn`. Wrap throwing code in `Effect.try` / `Effect.tryPromise` and recover with typed `Effect.catchTag` or `Effect.catch`.",
+        )?.ruleId,
+        "anti-slop/no-try-catch-in-effect-gen",
+      )
+      assert.strictEqual(
+        classifyDiagnostic("lint/nursery/noUnsafeTypeAssertion", "Avoid unsafe type assertions.")
+          ?.ruleId,
+        "biome/noUnsafeTypeAssertion",
+      )
+      assert.isUndefined(classifyDiagnostic("format", "Formatter would have printed..."))
+    }),
+  )
+
+  it.effect("ranks load-bearing symbols above leaf symbols with more violations", () =>
+    Effect.gen(function* () {
+      const loadBearingDiag = new HydratedDiagnostic({
+        diagnostic: new AntiSlopDiagnostic({
+          filePath: "src/parser.ts",
+          absolutePath: "/repo/src/parser.ts",
+          line: 4,
+          column: 1,
+          endLine: 4,
+          endColumn: 40,
+          ruleId: "anti-slop/no-unknown-returns",
+          category: "plugin",
+          severity: "error",
+          message: "This function exposes `unknown` to its caller.",
+        }),
+        context: new SymbolContext({
+          enclosingSymbol: new SymbolRef({
+            id: "fn:parse",
+            name: "parseOrder",
+            qualifiedName: "parseOrder",
+            kind: "function",
+            filePath: "src/parser.ts",
+            startLine: 3,
+            endLine: 10,
+            signature: "(raw: string): unknown",
+          }),
+          callers: [
+            new CallerEdge({
+              symbolName: "routeA",
+              kind: "function",
+              filePath: "src/routes/a.ts",
+              startLine: 2,
+              callLines: [5],
+              relationships: ["calls"],
+            }),
+            new CallerEdge({
+              symbolName: "routeB",
+              kind: "function",
+              filePath: "src/routes/b.ts",
+              startLine: 2,
+              callLines: [7],
+              relationships: ["calls"],
+            }),
+            new CallerEdge({
+              symbolName: "routeC",
+              kind: "function",
+              filePath: "src/routes/c.ts",
+              startLine: 2,
+              callLines: [9],
+              relationships: ["calls"],
+            }),
+          ],
+          callees: [],
+          nearbySchemas: [
+            new SchemaCandidate({
+              name: "OrderSchema",
+              kind: "constant",
+              filePath: "src/schemas.ts",
+              startLine: 1,
+              signature: null,
+              proximity: "imported",
+            }),
+          ],
+        }),
+        sourceSnippet: "> 4 | export function parseOrder(raw: string): unknown {",
+        remediationHint: "Parse with OrderSchema.",
+      })
+
+      const leafDiagA = new HydratedDiagnostic({
+        diagnostic: new AntiSlopDiagnostic({
+          filePath: "src/leaf.ts",
+          absolutePath: "/repo/src/leaf.ts",
+          line: 2,
+          column: 10,
+          endLine: 2,
+          endColumn: 30,
+          ruleId: "anti-slop/no-chained-type-assertions",
+          category: "plugin",
+          severity: "error",
+          message: "This assertion chain discards type evidence.",
+        }),
+        context: new SymbolContext({
+          enclosingSymbol: new SymbolRef({
+            id: "fn:leaf",
+            name: "debugLeaf",
+            qualifiedName: "debugLeaf",
+            kind: "function",
+            filePath: "src/leaf.ts",
+            startLine: 1,
+            endLine: 4,
+            signature: "(x: string): string",
+          }),
+          callers: [],
+          callees: [],
+          nearbySchemas: [],
+        }),
+        sourceSnippet: "> 2 | return (x as unknown) as string",
+        remediationHint: "Remove chained assertion.",
+      })
+
+      const leafDiagB = new HydratedDiagnostic({
+        ...leafDiagA,
+        diagnostic: new AntiSlopDiagnostic({
+          ...leafDiagA.diagnostic,
+          line: 3,
+          ruleId: "biome/noUnsafeTypeAssertion",
+        }),
+      })
+
+      const report = buildSlopReport({
+        targetDir: "/repo",
+        indexSummary: new IndexSummary({
+          action: "mock",
+          fileCount: 5,
+          nodeCount: 20,
+          edgeCount: 15,
+        }),
+        hydratedDiagnostics: [leafDiagA, leafDiagB, loadBearingDiag],
+      })
+
+      assert.strictEqual(report.totalDiagnostics, 3)
+      assert.strictEqual(report.totalSymbols, 2)
+      assert.strictEqual(report.packets[0]?.symbolName, "parseOrder")
+      assert.strictEqual(report.packets[0]?.blastRadiusScore, 3)
+      assert.strictEqual(report.packets[0]?.inboundCallerCount, 3)
+      assert.strictEqual(report.packets[1]?.symbolName, "debugLeaf")
+      assert.strictEqual(report.packets[1]?.blastRadiusScore, 2)
+
+      const formatter = yield* ReportFormatter
+      const md = formatter.formatAgentMarkdown(report)
+      assert.isTrue(md.includes("OrderSchema"))
+      assert.isTrue(md.includes("routeA"))
+
+      const jsonText = formatter.formatJson(report)
+      const roundTripped = yield* decodeReportJson(jsonText)
+      assert.strictEqual(roundTripped.packets[0]?.symbolName, "parseOrder")
+    }).pipe(Effect.provide(ReportFormatter.layer)),
+  )
+
+  it.effect("extracts numbered source snippets with > markers on offending lines", () =>
+    Effect.sync(() => {
+      const src = ["line1", "line2", "line3", "line4"].join("\n")
+      const snippet = extractLineSnippet(src, 2, 3, new Set([2]), 1)
+      assert.strictEqual(
+        snippet,
+        ["  1 | line1", "> 2 | line2", "  3 | line3", "  4 | line4"].join("\n"),
+      )
+    }),
+  )
+})
