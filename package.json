@@ -10,6 +10,7 @@
     },
     "./biome": "./biome-manifest.json",
     "./biome/anti-slop": "./tools/biome/anti-slop/preset.json",
+    "./biome/anti-slop-strict": "./tools/biome/anti-slop/strict.json",
     "./biome/typescript-boundary": "./tools/biome/typescript-boundary/preset.json"
   },
   "files": [

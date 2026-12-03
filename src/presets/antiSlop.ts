@@ -6,14 +6,14 @@ const LOW_WEIGHT = 0.5
 
 const BOUNDARY_EVIDENCE = [
   evidence.enclosingSymbol(),
-  evidence.callers({ includeTests: false }),
+  evidence.callers({ includeTests: false, includeSnippets: true }),
   evidence.callees({ includeSignatures: true }),
-  evidence.nearbyTypes({ scopes: ["same-file", "imported", "sibling"], limit: 6 }),
+  evidence.nearbyTypes({ scopes: ["caller-type", "same-file", "imported"], limit: 6 }),
 ] as const
 
 const CALLER_CALLEE_EVIDENCE = [
   evidence.enclosingSymbol(),
-  evidence.callers({ includeTests: false }),
+  evidence.callers({ includeTests: false, includeSnippets: true }),
   evidence.callees({ includeSignatures: true }),
 ] as const
 
@@ -251,15 +251,15 @@ const ANTI_SLOP_PLUGIN_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
     match: { category: "plugin", message: "`typeof` check narrows a representation" },
     weight: MEDIUM_WEIGHT,
     plan: () => ({
-      title: "Parse at the boundary instead of ad-hoc `typeof` narrowing",
+      title: "Prefer boundary decoding or tagged unions over ad-hoc `typeof` narrowing",
       intent:
-        "Scattered `typeof` checks test low-level JS representations rather than proving a domain contract, and usually indicate that untrusted data leaked past the boundary unparsed.",
+        "Scattered `typeof` checks test low-level JS representations rather than domain contracts. They usually indicate either untrusted input leaking past a boundary unparsed or an untagged internal union (e.g. `string | ErrorToken`) that would be clearer as a discriminated union / `Result`.",
       avoid:
-        "Do not merely move `typeof` into a custom `isNumber`/`isRecord` helper — fix the upstream type boundary instead.",
+        "Do not merely move `typeof` into a custom `isNumber`/`isRecord` wrapper around unparsed data.",
       preferred:
-        "Parse untrusted payloads once at the I/O boundary using a schema/decoder, then accept the concrete domain type here.",
+        "If the value is untrusted I/O, decode it once at the boundary into a domain schema. If it comes from an internal helper returning an untagged union (check outbound callee signatures), consider returning a discriminated union or tagged `Effect` / `Option`.",
       remediationHint:
-        "Decode input once at the boundary into a domain type/schema so this function receives concrete types without `typeof` checks.",
+        "Decode untrusted input at the boundary, or return a discriminated union / tagged result from the upstream callee instead of narrowing with `typeof`.",
       evidence: BOUNDARY_EVIDENCE,
     }),
   }),
@@ -269,16 +269,16 @@ const ANTI_SLOP_PLUGIN_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
       category: "plugin",
       message: "dictionary value type gives callers no concrete contract",
     },
-    weight: MEDIUM_WEIGHT,
+    weight: LOW_WEIGHT,
     plan: () => ({
       title: "Replace untyped dictionaries (`Record<string, unknown>` / `any` / `object`)",
       intent:
-        "Broad dictionary types erase key names and value contracts, forcing consumers to index with magic strings and perform ad-hoc runtime checks or casts.",
-      avoid: "Do not substitute `{ [key: string]: unknown }` for structured records.",
+        "Broad dictionary types erase key names and value contracts, forcing consumers to index with magic strings and perform ad-hoc runtime checks or casts. (If an external spec genuinely mandates an open user-owned bag, exempt that boundary explicitly in `splint.config.ts`.)",
+      avoid: "Do not substitute `{ [key: string]: unknown }` for structured domain records.",
       preferred:
         "Accept or return a named domain interface/schema with explicit properties (or a typed `Record<K, ConcreteValue>` if keys are genuinely dynamic).",
       remediationHint:
-        "Replace `Record<string, unknown>` with a named domain interface/schema or a dictionary with a concrete value type.",
+        "Replace `Record<string, unknown>` with a named domain interface/schema, or exempt explicitly if mandated by an external dynamic-bag contract.",
       evidence: BOUNDARY_EVIDENCE,
     }),
   }),
@@ -386,6 +386,10 @@ export const presets = {
   }),
   antiSlop: (): SplintPreset => ({
     name: "anti-slop",
+    handlers: [...TYPESCRIPT_BOUNDARY_HANDLERS, ...ANTI_SLOP_PLUGIN_HANDLERS],
+  }),
+  antiSlopStrict: (): SplintPreset => ({
+    name: "anti-slop-strict",
     handlers: [...TYPESCRIPT_BOUNDARY_HANDLERS, ...ANTI_SLOP_PLUGIN_HANDLERS],
   }),
 } as const

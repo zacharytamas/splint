@@ -4,6 +4,7 @@
   "configs": [
     {
       "anti-slop": "./tools/biome/anti-slop/preset.json",
+      "anti-slop-strict": "./tools/biome/anti-slop/strict.json",
       "typescript-boundary": "./tools/biome/typescript-boundary/preset.json"
     }
   ],
@@ -28,6 +29,15 @@
     ],
     "presets": {
       "anti-slop": [
+        "no-chained-type-assertions",
+        "no-json-parse-assertion",
+        "no-module-mocking",
+        "no-reflect-apply",
+        "no-reflect-get",
+        "no-try-catch-in-effect-gen",
+        "no-unknown-returns"
+      ],
+      "anti-slop-strict": [
         "no-chained-type-assertions",
         "no-conditional-empty-object-spread",
         "no-json-parse-assertion",
