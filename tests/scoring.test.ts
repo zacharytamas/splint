@@ -21,6 +21,7 @@ import {
 import {
   buildSplintReport,
   computeBlastRadiusScore,
+  countBlockingDiagnostics,
   extractLineSnippet,
   filterSplintReport,
   isTestFilePath,
@@ -261,5 +262,82 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
       const snippet = extractLineSnippet("a\nb\nc", 2, 2, new Set([2]), 1)
       assert.strictEqual(snippet, "  1 | a\n> 2 | b\n  3 | c")
     }),
+  )
+
+  it.effect(
+    "treats warning-only reports as non-blocking by default and blocking with failOnWarnings",
+    () =>
+      Effect.gen(function* () {
+        const warnDiag = new HydratedDiagnostic({
+          diagnostic: new LintDiagnostic({
+            filePath: "src/warn.ts",
+            absolutePath: "/repo/src/warn.ts",
+            line: 2,
+            column: 1,
+            endLine: 2,
+            endColumn: 20,
+            ruleId: "lint/style/useTemplate",
+            category: "lint/style/useTemplate",
+            severity: "warning",
+            message: "Prefer template literals.",
+            sourceLine: 'export const x = "a" + b',
+          }),
+          handlerId: "lint/style/useTemplate",
+          ruleWeight: 1,
+          context: new SymbolContext({
+            enclosingSymbol: new SymbolRef({
+              id: "c:x",
+              name: "x",
+              qualifiedName: "x",
+              kind: "constant",
+              filePath: "src/warn.ts",
+              startLine: 2,
+              endLine: 2,
+              signature: null,
+              isExported: true,
+            }),
+            callers: [],
+            callees: [],
+            nearbyTypes: [],
+          }),
+          referenceKeys: [],
+          sourceSnippet: '> 2 | export const x = "a" + b',
+          remediationHint: null,
+          checklist: [],
+        })
+
+        const report = buildSplintReport({
+          targetDir: "/repo",
+          configSource: null,
+          indexSummary: new IndexSummary({
+            action: "mock",
+            fileCount: 1,
+            nodeCount: 1,
+            edgeCount: 0,
+          }),
+          hydratedDiagnostics: [warnDiag],
+          ruleGuide: [],
+          sharedEvidence: new SharedEvidence({
+            symbols: [],
+            moduleExports: [],
+            exampleImporters: [],
+          }),
+        })
+
+        assert.strictEqual(countBlockingDiagnostics(report, false), 0)
+        assert.strictEqual(countBlockingDiagnostics(report, true), 1)
+
+        const formatter = yield* ReportFormatter
+        assert.strictEqual(formatter.formatClaudeHook(report), "")
+        const blockingHook = formatter.formatClaudeHook(report, undefined, {
+          failOnWarnings: true,
+        })
+        const parsed = yield* decodeClaudeHook(blockingHook)
+        assert.strictEqual(parsed.decision, "block")
+
+        const md = formatter.formatAgentMarkdown(report)
+        assert.isTrue(md.includes("(0 errors, 1 warning)"))
+        assert.isTrue(md.includes("(warning) Prefer template literals."))
+      }).pipe(Effect.provide(ReportFormatter.layer)),
   )
 })

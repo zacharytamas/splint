@@ -5,7 +5,13 @@ import {
   SharedEvidence,
   SplintReport,
 } from "../domain.js"
-import { computeScoreBreakdown, SAME_FILE_CALLER_WEIGHT } from "../scoring.js"
+import {
+  computeScoreBreakdown,
+  countBlockingDiagnostics,
+  countReportSeverities,
+  isBlockingSeverity,
+  SAME_FILE_CALLER_WEIGHT,
+} from "../scoring.js"
 
 const encodeReportJson = Schema.encodeSync(Schema.fromJsonString(SplintReport, { space: 2 }))
 
@@ -300,8 +306,11 @@ const renderPacketMarkdown = (packet: RankedSymbolPacket, includeTestCallers: bo
 
   lines.push("### Diagnostics")
   for (const item of packet.diagnostics) {
+    const sevPrefix = isBlockingSeverity(item.diagnostic.severity)
+      ? ""
+      : `(${item.diagnostic.severity}) `
     lines.push(
-      `- \`${item.diagnostic.filePath}:${item.diagnostic.line}:${item.diagnostic.column}\` [\`${item.handlerId}\`] ${item.diagnostic.message}`,
+      `- \`${item.diagnostic.filePath}:${item.diagnostic.line}:${item.diagnostic.column}\` [\`${item.handlerId}\`] ${sevPrefix}${item.diagnostic.message}`,
     )
     if (item.remediationHint !== null) {
       lines.push(`  - *Fix guidance:* ${item.remediationHint}`)
@@ -433,8 +442,18 @@ const renderAgentMarkdown = (report: SplintReport, limit?: number): string => {
   lines.push(
     `- **Graph Index:** ${report.indexSummary.fileCount} files, ${report.indexSummary.nodeCount} symbols, ${report.indexSummary.edgeCount} edges (${report.indexSummary.action})`,
   )
+  const sevCounts = countReportSeverities(report)
+  const sevBreakdown =
+    sevCounts.warnings > 0
+      ? ` (${sevCounts.errors} error${sevCounts.errors === 1 ? "" : "s"}, ${sevCounts.warnings} warning${sevCounts.warnings === 1 ? "" : "s"})`
+      : ""
   lines.push(
-    `- **Summary:** ${report.totalDiagnostics} diagnostic(s) across ${report.totalSymbols} symbol(s), ordered highest blast radius first${sliceSuffix}${formatFilterSummary(report)}.`,
+    `- **Summary:** ${report.totalDiagnostics} diagnostic(s)${sevBreakdown} across ${report.totalSymbols} symbol(s), ordered highest blast radius first${sliceSuffix}${formatFilterSummary(report)}.`,
+  )
+  lines.push("")
+
+  lines.push(
+    "- **Repair discipline:** Fix the underlying type boundary. Never evade rules with out-parameters (`fooInto(..., out)`), generic `<T>(x: T): T` cast wrappers (`as T`), widened types (`Record<string, unknown>` / `object`), or blind `biome-ignore`. If a flagged site is a genuinely untyped low-level runtime/proxy boundary, propose a scoped exemption (`biome.json` `overrides` + `splint.config.ts`) instead of contorting the code.",
   )
   lines.push("")
 
@@ -495,16 +514,20 @@ const renderJson = (report: SplintReport, limit?: number): string =>
 const renderClaudeHook = (
   report: SplintReport,
   limit?: number,
-  options?: { readonly scopedToChanges?: boolean | undefined },
+  options?: {
+    readonly scopedToChanges?: boolean | undefined
+    readonly failOnWarnings?: boolean | undefined
+  },
 ): string => {
-  if (report.totalDiagnostics === 0) {
+  const blockingCount = countBlockingDiagnostics(report, options?.failOnWarnings === true)
+  if (blockingCount === 0) {
     return ""
   }
   const markdown = renderAgentMarkdown(report, limit)
   const scopeText = options?.scopedToChanges ? " in your changes" : ""
   return encodeClaudeHookBlock({
     decision: "block",
-    reason: `Splint found ${report.totalDiagnostics} remaining lint diagnostic(s)${scopeText}. Fix them before finishing:\n\n${markdown}`,
+    reason: `Splint found ${blockingCount} blocking lint diagnostic(s)${scopeText}. Fix the underlying type boundaries before finishing (do not evade rules with out-parameters, generic \`<T>(x: T): T\` cast wrappers, or blind \`biome-ignore\`; propose a scoped exemption if a low-level boundary is genuinely untyped):\n\n${markdown}`,
   })
 }
 
@@ -520,7 +543,10 @@ export class ReportFormatter extends Context.Service<
     readonly formatClaudeHook: (
       report: SplintReport,
       limit?: number,
-      options?: { readonly scopedToChanges?: boolean | undefined },
+      options?: {
+        readonly scopedToChanges?: boolean | undefined
+        readonly failOnWarnings?: boolean | undefined
+      },
     ) => string
     readonly formatClaudeHookNotice: (message: string) => string
   }

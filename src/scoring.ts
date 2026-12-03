@@ -54,6 +54,37 @@ export interface ScoreBreakdown {
 export const isTestFilePath = (filePath: string): boolean =>
   TEST_FILE_PATTERN.test(filePath.replaceAll("\\", "/"))
 
+export const isBlockingSeverity = (severity: string): boolean => {
+  const normalized = severity.toLowerCase()
+  return normalized === "error" || normalized === "fatal"
+}
+
+export const countReportSeverities = (
+  report: SplintReport,
+): { readonly errors: number; readonly warnings: number; readonly other: number } => {
+  let errors = 0
+  let warnings = 0
+  let other = 0
+  for (const packet of report.packets) {
+    for (const item of packet.diagnostics) {
+      const sev = item.diagnostic.severity.toLowerCase()
+      if (sev === "error" || sev === "fatal") {
+        errors += 1
+      } else if (sev === "warning") {
+        warnings += 1
+      } else {
+        other += 1
+      }
+    }
+  }
+  return { errors, warnings, other }
+}
+
+export const countBlockingDiagnostics = (report: SplintReport, failOnWarnings = false): number => {
+  const counts = countReportSeverities(report)
+  return failOnWarnings ? counts.errors + counts.warnings : counts.errors
+}
+
 export const computeWeightedViolations = (
   diagnostics: ReadonlyArray<HydratedDiagnostic>,
 ): number => {

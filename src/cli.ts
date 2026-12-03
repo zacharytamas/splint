@@ -1,14 +1,32 @@
 #!/usr/bin/env node
+import fs from "node:fs"
+import path from "node:path"
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Console, Effect, Layer, Option, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { parseExcludePatterns } from "./configLoader.js"
 import { analyzeRepository, hydrateFromBiomeJson } from "./pipeline.js"
-import { filterSplintReport } from "./scoring.js"
+import { countBlockingDiagnostics, filterSplintReport } from "./scoring.js"
 import { BiomeService } from "./services/BiomeService.js"
 import { CodeGraphService } from "./services/CodeGraphService.js"
 import { GitDiffService } from "./services/GitDiffService.js"
+import { PACKAGE_ROOT_DIR } from "./services/ProcessRunner.js"
 import { ReportFormatter } from "./services/ReportFormatter.js"
+
+const PackageVersionSchema = Schema.Struct({
+  version: Schema.String,
+})
+const decodePackageVersion = Schema.decodeUnknownOption(Schema.fromJsonString(PackageVersionSchema))
+
+const readPackageVersion = (): string => {
+  try {
+    const raw = fs.readFileSync(path.join(PACKAGE_ROOT_DIR, "package.json"), "utf8")
+    const decoded = decodePackageVersion(raw)
+    return Option.isSome(decoded) ? decoded.value.version : "0.0.0"
+  } catch {
+    return "0.0.0"
+  }
+}
 
 class StdinReadError extends Schema.TaggedError<
   StdinReadError,
@@ -164,6 +182,11 @@ const exitZeroFlag = Flag.Boolean("exit-zero").pipe(
   Flag.withDefault(false),
 )
 
+const failOnWarningsFlag = Flag.Boolean("fail-on-warnings").pipe(
+  Flag.withDescription("Treat Biome warning-level diagnostics as blocking (exit 1 / block hook)"),
+  Flag.withDefault(false),
+)
+
 const hookFlag = Flag.Literals("hook", ["claude"]).pipe(
   Flag.withDescription("Emit harness-specific Stop hook JSON output (e.g. --hook claude)"),
   Flag.optional,
@@ -196,6 +219,7 @@ const rankCommand = Command.make(
       Flag.withDefault(false),
     ),
     failOnViolations: failOnViolationsFlag,
+    failOnWarnings: failOnWarningsFlag,
   },
   Effect.fn("splint.rank")(function* ({
     dir,
@@ -213,6 +237,7 @@ const rankCommand = Command.make(
     includeTestCallers,
     json,
     failOnViolations,
+    failOnWarnings,
   }) {
     const formatter = yield* ReportFormatter
     const excludePatterns = parseExcludePatterns(exclude.length > 0 ? [exclude] : [])
@@ -246,7 +271,7 @@ const rankCommand = Command.make(
 
     yield* Console.log(output)
 
-    if (failOnViolations && report.totalDiagnostics > 0) {
+    if (failOnViolations && countBlockingDiagnostics(report, failOnWarnings) > 0) {
       yield* Effect.sync(() => {
         process.exitCode = 1
       })
@@ -291,6 +316,7 @@ const checkCommand = Command.make(
     ),
     hook: hookFlag,
     exitZero: exitZeroFlag,
+    failOnWarnings: failOnWarningsFlag,
   },
   Effect.fn("splint.check")(function* ({
     dir,
@@ -309,6 +335,7 @@ const checkCommand = Command.make(
     format,
     hook,
     exitZero,
+    failOnWarnings,
   }) {
     const formatter = yield* ReportFormatter
     const hookMode = Option.getOrUndefined(hook)
@@ -361,6 +388,7 @@ const checkCommand = Command.make(
       })
       const hookJson = formatter.formatClaudeHook(report, Option.getOrUndefined(limit), {
         scopedToChanges: changed || diff,
+        failOnWarnings,
       })
       if (hookJson.length > 0) {
         yield* Console.log(hookJson)
@@ -389,7 +417,7 @@ const checkCommand = Command.make(
 
     yield* Console.log(output)
 
-    if (!exitZero && report.totalDiagnostics > 0) {
+    if (!exitZero && countBlockingDiagnostics(report, failOnWarnings) > 0) {
       yield* Effect.sync(() => {
         process.exitCode = 1
       })
@@ -429,6 +457,7 @@ const hydrateCommand = Command.make(
     ),
     hook: hookFlag,
     exitZero: exitZeroFlag,
+    failOnWarnings: failOnWarningsFlag,
   },
   Effect.fn("splint.hydrate")(function* ({
     dir,
@@ -442,6 +471,7 @@ const hydrateCommand = Command.make(
     format,
     hook,
     exitZero,
+    failOnWarnings,
   }) {
     const formatter = yield* ReportFormatter
     const rawJson = yield* readStdinText().pipe(
@@ -479,7 +509,9 @@ const hydrateCommand = Command.make(
         file: Option.getOrUndefined(file),
         includeTestCallers,
       })
-      const hookJson = formatter.formatClaudeHook(report, Option.getOrUndefined(limit))
+      const hookJson = formatter.formatClaudeHook(report, Option.getOrUndefined(limit), {
+        failOnWarnings,
+      })
       if (hookJson.length > 0) {
         yield* Console.log(hookJson)
       }
@@ -507,7 +539,7 @@ const hydrateCommand = Command.make(
 
     yield* Console.log(output)
 
-    if (!exitZero && report.totalDiagnostics > 0) {
+    if (!exitZero && countBlockingDiagnostics(report, failOnWarnings) > 0) {
       yield* Effect.sync(() => {
         process.exitCode = 1
       })
@@ -535,7 +567,7 @@ const AppLayer = Layer.mergeAll(
 const cli = rootCommand.pipe(
   Command.withSubcommands([rankCommand, checkCommand, hydrateCommand]),
   Command.run({
-    version: "0.2.0",
+    version: readPackageVersion(),
   }),
   Effect.provide(AppLayer),
 )
