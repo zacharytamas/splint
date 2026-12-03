@@ -192,6 +192,20 @@ describe("handlers, config loading, and git diff parsing", () => {
         )
         assert.strictEqual(badCfgTag, "ConfigError")
 
+        const typoDir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-typo-cfg-" })
+        yield* fs.writeFileString(
+          path.join(typoDir, "splint.config.ts"),
+          "export default { extends: [] }\n",
+        )
+        const typoMsg = yield* loadSplintConfig(typoDir).pipe(
+          Effect.match({
+            onFailure: (err) => err.message,
+            onSuccess: () => "ok",
+          }),
+        )
+        assert.isTrue(typoMsg.includes("Unknown config key"))
+        assert.isTrue(typoMsg.includes('Did you mean "presets"'))
+
         const throwingHandler = defineHandler({
           id: "repo/exploding-handler",
           match: "lint/nursery/noUnsafeTypeAssertion",

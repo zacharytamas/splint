@@ -134,6 +134,16 @@ const validateLoadedConfig = (
       })
     }
 
+    const allowedKeys = new Set(["presets", "handlers", "exclude"])
+    const unknownKeys = Object.keys(candidate).filter((key) => !allowedKeys.has(key))
+    if (unknownKeys.length > 0) {
+      const hint = unknownKeys.includes("extends") ? ' Did you mean "presets"?' : ""
+      return yield* new ConfigError({
+        message: `Unknown config key(s): ${unknownKeys.join(", ")}. Allowed top-level keys are: presets, handlers, exclude.${hint}`,
+        configPath,
+      })
+    }
+
     let loadedPresets: Array<SplintPreset> | undefined
     if (Predicate.hasProperty(candidate, "presets") && candidate.presets !== undefined) {
       if (!Array.isArray(candidate.presets) || !candidate.presets.every(isSplintPreset)) {
