@@ -320,4 +320,114 @@ describe("end-to-end splint analysis", () => {
       assert.isTrue(result.stdout.includes("## Shared Reference Evidence"))
     }).pipe(Effect.provide(LiveLayer)),
   )
+
+  it.live(
+    "loads Biome 2.6 biome-manifest.json configs and plugin presets via extends and overrides",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const path = yield* Path.Path
+          const extDir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-biome-manifest-" })
+          const srcDir = path.join(extDir, "src")
+          const lintDir = path.join(extDir, "lint")
+          const nodeModulesDir = path.join(extDir, "node_modules")
+          yield* fs.makeDirectory(srcDir, { recursive: true })
+          yield* fs.makeDirectory(lintDir, { recursive: true })
+          yield* fs.makeDirectory(nodeModulesDir, { recursive: true })
+          yield* fs.symlink(PACKAGE_ROOT_DIR, path.join(nodeModulesDir, "splint"))
+
+          yield* fs.writeFileString(
+            path.join(extDir, "package.json"),
+            JSON.stringify({ name: "manifest-consumer", type: "module" }),
+          )
+          yield* fs.writeFileString(
+            path.join(lintDir, "ban-legacy-helper.grit"),
+            [
+              "language js(typescript)",
+              "`legacyHelper($...)` as $call where {",
+              '  register_diagnostic(span=$call, message="Use modernHelper instead of legacyHelper.", severity="error")',
+              "}",
+            ].join("\n"),
+          )
+          yield* fs.writeFileString(
+            path.join(extDir, "splint.config.ts"),
+            [
+              'import { defineConfig, defineHandler, evidence, presets } from "splint"',
+              "export default defineConfig({",
+              "  presets: [presets.antiSlop()],",
+              "  handlers: [",
+              "    defineHandler({",
+              '      id: "repo/no-legacy-helper",',
+              '      match: { category: "plugin", message: "Use modernHelper" },',
+              "      weight: 2,",
+              "      plan: () => ({",
+              '        title: "Replace legacyHelper",',
+              '        intent: "legacyHelper is deprecated.",',
+              "        evidence: [evidence.enclosingSymbol()],",
+              "      }),",
+              "    }),",
+              "  ],",
+              "})",
+            ].join("\n"),
+          )
+          yield* fs.writeFileString(
+            path.join(srcDir, "app.ts"),
+            [
+              "declare function legacyHelper(): string",
+              "export function parseThing(raw: string): unknown {",
+              "  void legacyHelper()",
+              "  return JSON.parse(raw) as { id: string }",
+              "}",
+            ].join("\n"),
+          )
+
+          // Mode 1: extends ["splint/configs/anti-slop"] + repo overrides plugin
+          yield* fs.writeFileString(
+            path.join(extDir, "biome.json"),
+            JSON.stringify(
+              {
+                root: true,
+                extends: ["splint/configs/anti-slop"],
+                overrides: [{ includes: ["src/**"], plugins: ["./lint/ban-legacy-helper.grit"] }],
+              },
+              null,
+              2,
+            ),
+          )
+          const extendsReport = yield* analyzeRepository(extDir)
+          const extendsRules = extendsReport.packets.flatMap((p) => p.rules)
+          assert.isTrue(extendsRules.includes("anti-slop/no-unknown-returns"))
+          assert.isTrue(extendsRules.includes("anti-slop/no-json-parse-assertion"))
+          assert.isTrue(extendsRules.includes("repo/no-legacy-helper"))
+          assert.isTrue(
+            extendsReport.ruleGuide.some(
+              (entry) => entry.ruleId === "anti-slop/no-unknown-returns",
+            ),
+          )
+
+          // Mode 2: scoped overrides using plugins: ["splint/presets/anti-slop", ...]
+          yield* fs.writeFileString(
+            path.join(extDir, "biome.json"),
+            JSON.stringify(
+              {
+                root: true,
+                overrides: [
+                  {
+                    includes: ["src/**"],
+                    plugins: ["splint/presets/anti-slop", "./lint/ban-legacy-helper.grit"],
+                  },
+                ],
+              },
+              null,
+              2,
+            ),
+          )
+          const pluginPresetReport = yield* analyzeRepository(extDir)
+          const pluginPresetRules = pluginPresetReport.packets.flatMap((p) => p.rules)
+          assert.isTrue(pluginPresetRules.includes("anti-slop/no-unknown-returns"))
+          assert.isTrue(pluginPresetRules.includes("repo/no-legacy-helper"))
+        }),
+      ).pipe(Effect.provide(LiveLayer)),
+  )
 })

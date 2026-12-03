@@ -7,9 +7,13 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    }
+    },
+    "./biome": "./biome-manifest.json",
+    "./biome/anti-slop": "./tools/biome/anti-slop/preset.json",
+    "./biome/typescript-boundary": "./tools/biome/typescript-boundary/preset.json"
   },
   "files": [
+    "biome-manifest.json",
     "dist",
     "tools"
   ],

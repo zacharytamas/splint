@@ -1,0 +1,48 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/manifest_schema.json",
+  "version": 1,
+  "configs": [
+    {
+      "anti-slop": "./tools/biome/anti-slop/preset.json",
+      "typescript-boundary": "./tools/biome/typescript-boundary/preset.json"
+    }
+  ],
+  "plugins": {
+    "rules": [
+      {
+        "no-chained-type-assertions": "./tools/biome/anti-slop/rules/no-chained-type-assertions.grit",
+        "no-conditional-empty-object-spread": "./tools/biome/anti-slop/rules/no-conditional-empty-object-spread.grit",
+        "no-json-parse-assertion": "./tools/biome/anti-slop/rules/no-json-parse-assertion.grit",
+        "no-known-value-widening": "./tools/biome/anti-slop/rules/no-known-value-widening.grit",
+        "no-module-mocking": "./tools/biome/anti-slop/rules/no-module-mocking.grit",
+        "no-object-parameters": "./tools/biome/anti-slop/rules/no-object-parameters.grit",
+        "no-reflect-apply": "./tools/biome/anti-slop/rules/no-reflect-apply.grit",
+        "no-reflect-get": "./tools/biome/anti-slop/rules/no-reflect-get.grit",
+        "no-runtime-typeof": "./tools/biome/anti-slop/rules/no-runtime-typeof.grit",
+        "no-shape-in-symbol-names": "./tools/biome/anti-slop/rules/no-shape-in-symbol-names.grit",
+        "no-try-catch-in-effect-gen": "./tools/biome/anti-slop/rules/no-try-catch-in-effect-gen.grit",
+        "no-unknown-returns": "./tools/biome/anti-slop/rules/no-unknown-returns.grit",
+        "no-unknown-type-aliases": "./tools/biome/anti-slop/rules/no-unknown-type-aliases.grit",
+        "no-unsafe-dictionary-type": "./tools/biome/anti-slop/rules/no-unsafe-dictionary-type.grit"
+      }
+    ],
+    "presets": {
+      "anti-slop": [
+        "no-chained-type-assertions",
+        "no-conditional-empty-object-spread",
+        "no-json-parse-assertion",
+        "no-known-value-widening",
+        "no-module-mocking",
+        "no-object-parameters",
+        "no-reflect-apply",
+        "no-reflect-get",
+        "no-runtime-typeof",
+        "no-shape-in-symbol-names",
+        "no-try-catch-in-effect-gen",
+        "no-unknown-returns",
+        "no-unknown-type-aliases",
+        "no-unsafe-dictionary-type"
+      ]
+    }
+  }
+}

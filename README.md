@@ -106,6 +106,51 @@ If no `splint.config.ts` exists in a repo, `splint` defaults to `presets.typescr
 
 ---
 
+## Using `splint`'s Bundled Biome Presets (Biome 2.6+)
+
+`splint` ships a native Biome 2.6 [`biome-manifest.json`](./biome-manifest.json) so your IDE, `biome check`, and `splint check` share the exact same rules with zero copied `.grit` files. Install `splint` as a devDependency (`pnpm add -D splint`), then enable its Biome rules in your `biome.json`:
+
+- **Full `anti-slop` preset (TypeScript boundary rules + all 14 GritQL plugins):**
+
+  ```json
+  {
+    "extends": ["splint/configs/anti-slop"]
+  }
+  ```
+
+- **Built-in TypeScript boundary rules only** (pairs with `presets.typescriptBoundary()`):
+
+  ```json
+  {
+    "extends": ["splint/configs/typescript-boundary"]
+  }
+  ```
+
+- **Scoped inside a `biome.json` `overrides` block** (keeps your own relative `.grit` plugins intact):
+
+  ```json
+  {
+    "overrides": [
+      {
+        "includes": ["packages/runtime/src/**", "!packages/runtime/src/untrusted.ts"],
+        "plugins": ["./packages/runtime/lint/my-rule.grit", "splint/presets/anti-slop"]
+      }
+    ]
+  }
+  ```
+
+- **Cherry-pick individual GritQL rules:**
+
+  ```json
+  {
+    "plugins": ["splint/no-unknown-returns", "splint/no-chained-type-assertions"]
+  }
+  ```
+
+Pair that with `presets: [presets.antiSlop()]` in `splint.config.ts` so every emitted rule gets severity weights, CodeGraph hydration, and a `Rule Guide` entry.
+
+---
+
 ## Always-On End-of-Turn `Stop` Hook (Ratchet Mode)
 
 To keep an agent's turn completely free of new violations without interrupting mid-refactor edits or distracting it with legacy debt:
