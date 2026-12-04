@@ -4,13 +4,13 @@
 
 A bare linter diagnostic tells an agent _what_ failed on a line — forcing it to burn 5–15 grep/read turns finding callers, callees, replacement helpers, or approved imports before making its first edit.
 
-**`splint`** sits beside your repository's existing **`biome.json`** and/or **`.oxlintrc.json` / `oxlint.config.ts`**. It auto-detects your repo's configured linter(s), runs your repo's own rules (native Biome/Oxlint rules, Oxlint type-aware rules, and custom plugins), matches diagnostics to **declarative rule handlers** in `splint.config.ts`, executes **one batched O(1) pass** against a local CodeGraph index, and emits deduplicated, agent-ready repair packets — either on demand or automatically as an **end-of-turn `Stop` hook** so no violations survive a turn.
+**`splint`** sits beside your repository's existing **`biome.json` / `biome.jsonc`** and/or **`.oxlintrc.json` / `oxlint.config.ts`**. It auto-detects your repo's configured linter(s), runs your repo's own rules (native Biome and Oxlint rules, Oxlint type-aware rules, Biome GritQL plugins, and Oxlint JS plugins), matches diagnostics to **declarative rule handlers** in `splint.config.ts`, executes **one batched O(1) pass** against a local CodeGraph index, and emits deduplicated, agent-ready repair packets — either on demand or automatically as an **end-of-turn `Stop` hook** so no violations survive a turn.
 
 ---
 
 ## Install & Quick Start
 
-Requires Node.js >= 22.12 and Biome >= 2.6.
+Requires Node.js >= 22.12 plus Biome (>= 2.6) and/or Oxlint (also install `oxlint-tsgolint` if using `--oxlint-type-aware`).
 
 ```bash
 pnpm add -D @zacharytamas/splint
@@ -35,7 +35,7 @@ pnpm exec oxlint --format=json . \
 # Splint Repair Packets
 
 - **Summary:** 13 diagnostic(s) across 12 symbol(s), ordered highest blast radius first (showing top 1 of 12).
-- **Repair discipline:** Fix the underlying type boundary. Never evade rules with out-parameters (`fooInto(..., out)`), generic `<T>(x: T): T` cast wrappers (`as T`), widened types (`Record<string, unknown>` / `object`), or blind `biome-ignore`.
+- **Repair discipline:** Fix the underlying type boundary. Never evade rules with out-parameters (`fooInto(..., out)`), generic `<T>(x: T): T` cast wrappers (`as T`), widened types (`Record<string, unknown>` / `object`), or blind inline linter-ignore comments.
 
 ## Priority Leaderboard
 
@@ -83,13 +83,20 @@ _Showing usage snippets for 6 of 10 callers (distributed across files)._
 
 ## Configuration (`splint.config.ts`)
 
-Your repository's **`biome.json`** stays the single source of truth for _what_ fails, which `.grit` plugins run, and which files are excluded. Add a `splint.config.ts` (or `.mts`/`.mjs`/`.js`) beside it to define **rule-specific hydration handlers** — pure functions returning declarative `evidence.*` requests that `splint` batches and deduplicates automatically:
+Your repository's linter config (**`biome.json` / `biome.jsonc`** and/or **`.oxlintrc.json` / `.oxlintrc.jsonc` / `oxlint.config.ts`**) stays the single source of truth for _what_ fails, which plugins run, and which files are excluded.
+
+By default (`--linter auto`), `splint` walks up to the repository root to detect configured Biome and/or Oxlint configs and runs whichever linter(s) are present — including both in parallel when a repo uses both. You can also pin linters explicitly via `linters` in `splint.config.ts` or `--linter` on the CLI.
+
+Add a `splint.config.ts` (or `.mts`/`.mjs`/`.js`) to define **rule-specific hydration handlers** — pure functions returning declarative `evidence.*` requests that `splint` batches and deduplicates automatically across both Biome and Oxlint diagnostics:
 
 ```ts
 import { defineConfig, evidence, presets } from "@zacharytamas/splint"
 
 export default defineConfig({
-  // Optional built-in presets:
+  // Optional: pin linters explicitly instead of auto-detecting repo configs
+  // linters: ["biome", { name: "oxlint", typeAware: true }],
+
+  // Optional built-in presets (all match both Biome and Oxlint rule IDs):
   //   presets.typescriptBoundary() | presets.antiSlop() | presets.antiSlopStrict()
   presets: [presets.typescriptBoundary()],
 
@@ -98,10 +105,13 @@ export default defineConfig({
 
   // Repo-specific handlers (first match wins, checked before presets)
   handlers: [
-    // Custom GritQL plugin rule -> attach canonical helper source once
+    // Custom plugin rule (Oxlint JS plugin or Biome GritQL plugin) -> attach canonical helper once
     {
       id: "repo/describe-thrown-value",
-      match: { category: "plugin", message: /Use describeCause/ },
+      match: [
+        "repo/describe-thrown-value",
+        { linter: "biome", category: "plugin", message: /Use describeCause/ },
+      ],
       weight: 2,
       plan: () => ({
         title: "Use centralized describeCause helper",
@@ -112,10 +122,13 @@ export default defineConfig({
       }),
     },
 
-    // Native Biome rule -> attach approved module exports + live in-repo example
+    // Native rule across Biome & Oxlint -> attach approved module exports + live in-repo example
     {
       id: "repo/platform-import",
-      match: { category: "lint/style/noRestrictedImports", message: /Use #platform/ },
+      match: {
+        category: ["lint/style/noRestrictedImports", "eslint/no-restricted-imports"],
+        message: /Use #platform/,
+      },
       weight: 3,
       plan: () => ({
         title: "Route runtime imports through #platform",
@@ -130,7 +143,7 @@ export default defineConfig({
     // Return `null` to programmatically exempt an intentional boundary
     {
       id: "repo/exempt-untrusted",
-      match: { category: "plugin", message: "`typeof`" },
+      match: { category: ["plugin", "anti-slop/no-unknown-returns"], message: /untrusted/ },
       include: ["src/untrusted.ts"],
       plan: () => null,
     },
@@ -150,15 +163,19 @@ export default defineConfig({
 | `evidence.moduleExports(filePath)`                              | Exported API surface of an approved module (deduplicated)                                    |
 | `evidence.exampleImporters(specifier, { limit? })`              | Live non-test in-repo examples already importing `specifier` (deduplicated)                  |
 
-If no `splint.config.ts` exists in a repo, `splint` defaults to `presets.typescriptBoundary()`. Any Biome diagnostic that matches no handler falls back cleanly to just its enclosing symbol + source snippet (no speculative guesses).
+If no `splint.config.ts` exists in a repo, `splint` defaults to `presets.typescriptBoundary()`. Any linter diagnostic that matches no handler falls back cleanly to just its enclosing symbol + source snippet (no speculative guesses).
 
 ---
 
-## Using `splint`'s Bundled Biome Presets (Biome 2.6+)
+## Bundled Presets & Plugins
 
-`@zacharytamas/splint` ships a native Biome 2.6 [`biome-manifest.json`](./biome-manifest.json) so your IDE, `biome check`, and `splint check` share the exact same rules with zero copied `.grit` files.
+`@zacharytamas/splint` ships first-class shareable presets and custom `anti-slop` rule implementations for both **Biome** and **Oxlint**. Both share the same 5 core `anti-slop` rules (`no-chained-type-assertions`, `no-json-parse-assertion`, `no-module-mocking`, `no-try-catch-in-effect-gen`, and exported-only `no-unknown-returns`) and pair with `presets.typescriptBoundary()` or `presets.antiSlop()` in `splint.config.ts` so every emitted rule gets weighted blast-radius scoring, CodeGraph hydration, and a `Rule Guide` entry.
 
-- **Core `anti-slop` preset** (TypeScript boundary rules + 5 high-signal GritQL plugins: `no-chained-type-assertions`, `no-json-parse-assertion`, `no-module-mocking`, `no-try-catch-in-effect-gen`, and exported-only `no-unknown-returns`):
+### Biome (2.6+)
+
+Ships a native Biome 2.6 [`biome-manifest.json`](./biome-manifest.json) so your IDE, `biome check`, and `splint check` share the exact same rules with zero copied `.grit` files.
+
+- **Core `anti-slop` preset** (TypeScript boundary rules + the 5 core GritQL plugins):
 
   ```json
   {
@@ -166,7 +183,7 @@ If no `splint.config.ts` exists in a repo, `splint` defaults to `presets.typescr
   }
   ```
 
-- **Strict `anti-slop-strict` preset** (adds the 9 stricter syntax heuristics such as `no-unsafe-dictionary-type`, `no-runtime-typeof`, `no-reflect-get`, and `no-reflect-apply`):
+- **Strict `anti-slop-strict` preset** (adds 9 stricter syntax heuristics such as `no-unsafe-dictionary-type`, `no-runtime-typeof`, `no-reflect-get`, and `no-reflect-apply`; pair with `presets.antiSlopStrict()`):
 
   ```json
   {
@@ -209,13 +226,9 @@ If no `splint.config.ts` exists in a repo, `splint` defaults to `presets.typescr
   }
   ```
 
-Pair `@zacharytamas/splint/configs/anti-slop` with `presets: [presets.antiSlop()]` (or `@zacharytamas/splint/configs/anti-slop-strict` with `presets: [presets.antiSlopStrict()]`) in `splint.config.ts` so every emitted rule gets severity weights, CodeGraph hydration, and a `Rule Guide` entry.
+### Oxlint
 
----
-
-## Using `splint`'s Bundled Oxlint Presets & JS Plugin
-
-`@zacharytamas/splint` ships shareable Oxlint presets plus a JS plugin (using the standard ESLint v9 `{ meta, rules }` plugin format) implementing the 5 core `anti-slop` rules (`no-chained-type-assertions`, `no-json-parse-assertion`, `no-module-mocking`, `no-try-catch-in-effect-gen`, and exported-only `no-unknown-returns`):
+Ships shareable Oxlint presets (TypeScript and JSON) plus a JS plugin (using the standard ESLint v9 `{ meta, rules }` plugin format) implementing the 5 core `anti-slop` rules.
 
 - **TypeScript config (`oxlint.config.ts`):**
 
@@ -224,7 +237,8 @@ Pair `@zacharytamas/splint/configs/anti-slop` with `presets: [presets.antiSlop()
   import { oxlintConfigs } from "@zacharytamas/splint/oxlint/configs"
 
   export default defineConfig({
-    // Pass `{ typeAware: true }` if you have `oxlint-tsgolint` installed
+    // Also available: oxlintConfigs.typescriptBoundary(), oxlintConfigs.typeAware()
+    // Pass `{ typeAware: true }` to include `oxlint-tsgolint` type-aware boundary rules
     extends: [oxlintConfigs.antiSlop()],
   })
   ```
@@ -251,8 +265,6 @@ Pair `@zacharytamas/splint/configs/anti-slop` with `presets: [presets.antiSlop()
   }
   ```
 
-Pair with `presets: [presets.antiSlop()]` in `splint.config.ts` so every `anti-slop/*` and `typescript/*` rule gets weighted blast-radius scoring, CodeGraph hydration, and `Rule Guide` guidance.
-
 ---
 
 ## Always-On End-of-Turn `Stop` Hook (Ratchet Mode)
@@ -276,9 +288,9 @@ To keep an agent's turn completely free of new violations without interrupting m
 }
 ```
 
-- **Clean turn (or warning-only turn):** outputs nothing, exits `0` immediately (CodeGraph is skipped completely when Biome reports 0 diagnostics on the changed files).
-- **Error-level violations remaining in touched symbols:** outputs Claude Code's `{ "decision": "block", "reason": "<hydrated Markdown repair packets>" }` JSON so the agent fixes them before ending the turn. Pass `--fail-on-warnings` if you also want Biome warnings to block.
-- **Loop & error safety:** reads Claude Code's hook stdin payload and skips re-blocking when `stop_hook_active` is `true`; fails open with a visible `systemMessage` + `stderr` note if an internal git/Biome/CodeGraph error occurs.
+- **Clean turn (or warning-only turn):** outputs nothing, exits `0` immediately (CodeGraph is skipped completely when your linter(s) report 0 diagnostics on the changed files).
+- **Error-level violations remaining in touched symbols:** outputs Claude Code's `{ "decision": "block", "reason": "<hydrated Markdown repair packets>" }` JSON so the agent fixes them before ending the turn. Pass `--fail-on-warnings` if you also want linter warnings to block.
+- **Loop & error safety:** reads Claude Code's hook stdin payload and skips re-blocking when `stop_hook_active` is `true`; fails open with a visible `systemMessage` + `stderr` note if an internal git/linter/CodeGraph error occurs.
 - **Local graph index:** on the first run with diagnostics, CodeGraph creates a local gitignored `.codegraph/` SQLite index in the target directory (subsequent runs reuse/sync it incrementally).
 - For other harnesses (Codex, Cursor, CI, pre-commit): use `splint check . --changed --diff --format agent-md` (exits `1` automatically on error-level findings, `2` on tool/config errors; pass `--exit-zero` to always exit `0`).
 
@@ -288,7 +300,7 @@ To keep an agent's turn completely free of new violations without interrupting m
 
 ### `splint check [dir]`
 
-Runs the target repo's Biome linter and emits hydrated repair packets (`--format agent-md | json` or `--hook claude`). Exits `0` when clean (or with `--exit-zero`), `1` when error-level diagnostics remain (or warnings with `--fail-on-warnings`), and `2` on tool/config errors.
+Runs the target repo's configured linter(s) (Biome, Oxlint, or both) and emits hydrated repair packets (`--format agent-md | json` or `--hook claude`). Exits `0` when clean (or with `--exit-zero`), `1` when error-level diagnostics remain (or warnings with `--fail-on-warnings`), and `2` on tool/config errors.
 
 ### `splint rank [dir]`
 
@@ -313,13 +325,13 @@ Reads Biome (`biome lint --reporter=json`) or Oxlint (`oxlint --format=json`) ou
 | `--base <ref>`           | Git base ref for `--changed` / `--diff`                                                 | working tree vs `HEAD`         |
 | `--files <csv>`          | Explicit comma-separated file list to lint                                              | all files                      |
 | `-l, --limit <n>`        | Cap output to top `n` ranked symbols                                                    | all                            |
-| `--rule <id>`            | Filter by handler ID or Biome category                                                  | all                            |
+| `--rule <id>`            | Filter by handler ID or linter rule category                                            | all                            |
 | `--min-callers <n>`      | Require at least `n` effective callers                                                  | `0`                            |
 | `--file <substring>`     | Only include files matching `<substring>`                                               | all                            |
 | `--exclude <patterns>`   | Comma-separated path globs/prefixes to exclude                                          | none                           |
 | `--include-test-callers` | Include test-file callers in blast-radius scoring                                       | `false`                        |
 | `--hook claude`          | Emit Claude Code `Stop` hook block JSON (`check` / `hydrate`)                           | off                            |
-| `--fail-on-warnings`     | Treat Biome warning-level diagnostics as blocking (exit `1` / block Stop hook)          | `false`                        |
+| `--fail-on-warnings`     | Treat warning-level diagnostics as blocking (exit `1` / block Stop hook)                | `false`                        |
 | `--exit-zero`            | Exit with code `0` even when actionable diagnostics remain (`check` / `hydrate`)        | `false` (exits `1` on errors)  |
 | `--fail-on-violations`   | Exit with code `1` when blocking diagnostics remain (`rank`)                            | `false`                        |
 
@@ -332,7 +344,8 @@ Built with **Effect v4** (`effect`), **TypeScript 7**, and **`@effect/tsgo`**:
 - `src/handlers.ts` — Declarative `defineConfig`, `defineHandler`, `evidence.*` builders, glob/matcher engine, and `planDiagnosticEffect`.
 - `src/presets/antiSlop.ts` — Exported `presets.typescriptBoundary()`, `presets.antiSlop()`, and `presets.antiSlopStrict()`.
 - `src/configLoader.ts` — Loads `splint.config.ts/.mts/.mjs/.js` via `tsx/esm/api` with strict top-level key & Effect `Predicate` validation.
-- `src/services/BiomeService.ts` — Runs the target repo's own Biome binary/config (walking up monorepo parents, with fallback to bundled Biome) and decodes Biome JSON via Effect `Schema.fromJsonString`.
+- `src/services/LinterService.ts`, `src/services/LinterAdapter.ts`, `src/services/BiomeService.ts`, `src/services/OxlintService.ts` — Auto-detects configured linters, resolves repo binaries/configs (walking up monorepo parents), runs Biome and/or Oxlint, and decodes JSON reports via Effect `Schema.fromJsonString`.
+- `biome-manifest.json`, `tools/biome/`, `tools/oxlint/`, `src/oxlint/plugin.ts`, & `src/oxlint/configs.ts` — Shareable Biome and Oxlint presets plus custom `anti-slop` rule implementations.
 - `src/services/GitDiffService.ts` — Parses `git diff --unified=0` hunks (including fresh repos with no commits) and untracked files for `--changed` / `--diff` ratchet mode.
 - `src/hydrationLogic.ts` — Pure typed hydration logic: visibility & nested-closure detection, member-level scoping, round-robin caller snippets, `package.json` `#alias` import resolution, and order-independent `caller-type` ranking.
 - `src/services/CodeGraphService.ts` & `tools/codegraph/hydrate-worker.mjs` — Single O(1) batched CodeGraph SDK pass feeding `hydrationLogic.ts` and shared reference evidence.
@@ -364,4 +377,4 @@ See [AGENTS.md](./AGENTS.md) for Effect v4 conventions and agent guidelines, and
 
 Licensed under the [MIT License](./LICENSE).
 
-Built on [Biome](https://biomejs.dev/) and [CodeGraph](https://github.com/colbymchenry/codegraph). The optional `anti-slop` GritQL rules adapt concepts and wording from [dmmulroy/anti-slop](https://github.com/dmmulroy/anti-slop) (MIT) — see [tools/biome/anti-slop/THIRD_PARTY_NOTICES.md](./tools/biome/anti-slop/THIRD_PARTY_NOTICES.md).
+The optional `anti-slop` rules (Biome GritQL plugins and Oxlint JS plugin) adapt concepts and wording from [dmmulroy/anti-slop](https://github.com/dmmulroy/anti-slop) (MIT) — see [tools/biome/anti-slop/THIRD_PARTY_NOTICES.md](./tools/biome/anti-slop/THIRD_PARTY_NOTICES.md).

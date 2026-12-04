@@ -398,10 +398,9 @@ const ANTI_SLOP_PLUGIN_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
     id: "anti-slop/no-reflect-apply",
     match: { category: "plugin", message: "Replace `Reflect.apply`" },
     weight: MEDIUM_WEIGHT,
-    plan: () => ({
+    plan: (diag) => ({
       title: "Avoid dynamic `Reflect.apply` dispatch on untyped functions",
-      intent:
-        "Using `Reflect.apply` on bare `Function` bypasses parameter and return-type checking. (For intentional prototype-safe forwarding in proxy traps or call-gating wrappers where `target` is typed, prefer a scoped exemption in `biome.json` `overrides` + `splint.config.ts` over degrading runtime safety.)",
+      intent: `Using \`Reflect.apply\` on bare \`Function\` bypasses parameter and return-type checking. (For intentional prototype-safe forwarding in proxy traps or call-gating wrappers where \`target\` is typed, prefer a scoped exemption in ${resolveLinterMetadata(diag.activeLinters ?? [diag.linter]).exemptionConfig} over degrading runtime safety.)`,
       avoid:
         "Do not replace `Reflect.apply` with `fn.apply` on an untyped `Function` or contort call-gating logic.",
       preferred:
@@ -415,10 +414,9 @@ const ANTI_SLOP_PLUGIN_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
     id: "anti-slop/no-reflect-get",
     match: { category: "plugin", message: "Replace `Reflect.get`" },
     weight: MEDIUM_WEIGHT,
-    plan: () => ({
+    plan: (diag) => ({
       title: "Avoid dynamic `Reflect.get` property reads on structured values",
-      intent:
-        "`Reflect.get` returns untyped values and treats structured domain objects like untyped property bags. (For intentional cast-free probes on `unknown`/`object` boundaries such as cross-realm thenable checks, exempt that boundary in `biome.json` `overrides` + `splint.config.ts`.)",
+      intent: `\`Reflect.get\` returns untyped values and treats structured domain objects like untyped property bags. (For intentional cast-free probes on \`unknown\`/\`object\` boundaries such as cross-realm thenable checks, exempt that boundary in ${resolveLinterMetadata(diag.activeLinters ?? [diag.linter]).exemptionConfig}.)`,
       avoid: "Do not swap `Reflect.get(obj, key)` for `(obj as Record<string, unknown>)[key]`.",
       preferred:
         "Decode dynamic input into a named domain interface/schema at the boundary, then access typed properties directly.",
@@ -451,10 +449,9 @@ const ANTI_SLOP_PLUGIN_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
       message: "dictionary value type gives callers no concrete contract",
     },
     weight: LOW_WEIGHT,
-    plan: () => ({
+    plan: (diag) => ({
       title: "Replace untyped dictionaries (`Record<string, unknown>` / `any` / `object`)",
-      intent:
-        "Broad dictionary types erase key names and value contracts, forcing consumers to index with magic strings and perform ad-hoc runtime checks or casts. (If an external spec genuinely mandates an open user-owned bag, exempt that boundary explicitly in `biome.json` `overrides` + `splint.config.ts`.)",
+      intent: `Broad dictionary types erase key names and value contracts, forcing consumers to index with magic strings and perform ad-hoc runtime checks or casts. (If an external spec genuinely mandates an open user-owned bag, exempt that boundary explicitly in ${resolveLinterMetadata(diag.activeLinters ?? [diag.linter]).exemptionConfig}.)`,
       avoid: "Do not substitute `{ [key: string]: unknown }` for structured domain records.",
       preferred:
         "Accept or return a named domain interface/schema with explicit properties (or a typed `Record<K, ConcreteValue>` if keys are genuinely dynamic).",

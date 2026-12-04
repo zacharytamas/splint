@@ -238,7 +238,7 @@ const main = () => {
     console.log(`3/5 Running @arethetypeswrong/cli on ${tarballs[0]} (${tarballSizeKb} kB)...`)
     runStep("attw", localBin("attw"), [tarballPath, "--profile", "esm-only"])
 
-    console.log("4/5 Auditing packed tarball contents, exports, and Biome manifest...")
+    console.log("4/5 Auditing packed tarball contents, exports, and linter presets...")
     const extractDir = path.join(tmpDir, "extracted")
     fs.mkdirSync(extractDir, { recursive: true })
     extractTgz(tarballPath, extractDir)
