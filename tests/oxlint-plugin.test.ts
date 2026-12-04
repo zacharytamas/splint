@@ -351,11 +351,18 @@ describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
                 ]),
               ),
             ),
-            // FLAG public method, public arrow field, and abstract method; SKIP private/protected/#secret
+            // FLAG public method, public arrow/Effect.fn fields, and abstract method; SKIP private/protected/#secret
             exportNamed(
               classDecl("Loader", [
                 methodDef(id("fetch"), fnExpr(returnType(unknownType)), "public"),
                 propDef(id("loadField"), arrowFn(returnType(unknownType)), "public"),
+                propDef(
+                  id("loadEffectField"),
+                  call(call(member(id("Effect"), id("fn"))), [
+                    fnExpr(returnType(effectFnReturnUnknown)),
+                  ]),
+                  "public",
+                ),
                 propDef(id("privateField"), arrowFn(returnType(unknownType)), "private"),
                 abstractMethodDef(id("abstractFetch"), returnType(unknownType), "public"),
                 methodDef(id("internal"), fnExpr(returnType(unknownType)), "private"),
@@ -365,13 +372,21 @@ describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
             ),
             // FLAG: export declare function declaredFn(): unknown
             exportNamed(declareFn("declaredFn", returnType(unknownType))),
-            // FLAG: export const api = { fetch: (): unknown => ... } as const satisfies Api
+            // FLAG: export const api = { fetch: ..., loadEffect: Effect.fnUntraced(...) } as const satisfies Api
             exportNamed(
               varDecl(
                 "api",
                 satisfiesExpr(
                   asExpr(
-                    objExpr([prop(id("fetch"), arrowFn(returnType(unknownType)))]),
+                    objExpr([
+                      prop(id("fetch"), arrowFn(returnType(unknownType))),
+                      prop(
+                        id("loadEffect"),
+                        call(member(id("Effect"), id("fnUntraced")), [
+                          fnExpr(returnType(effectFnReturnUnknown)),
+                        ]),
+                      ),
+                    ]),
                     typeRef(id("const")),
                   ),
                   typeRef(id("Api")),
@@ -394,7 +409,7 @@ describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
         }
 
         visitor.Program?.(program)
-        assert.strictEqual(messages.length, 9)
+        assert.strictEqual(messages.length, 11)
         assert.isTrue(messages.every((m) => m.includes("exposes `unknown` to its caller")))
       }),
   )

@@ -270,6 +270,26 @@ const checkExportedFunctionReturn = (
   }
 }
 
+const checkExportedCallableValue = (
+  expr: AstNode,
+  reportNode: AstNode | null,
+  context: RuleContext,
+): boolean => {
+  const unwrapped = unwrapExportValueWrappers(expr)
+  if (isFunctionLike(unwrapped)) {
+    checkExportedFunctionReturn(unwrapped, reportNode ?? unwrapped, context)
+    return true
+  }
+  if (isCallExpression(unwrapped) && isEffectGenBoundaryCall(unwrapped)) {
+    const fnArg = unwrapped.arguments[0]
+    if (fnArg !== undefined && isAstNode(fnArg) && isFunctionLike(fnArg)) {
+      checkExportedFunctionReturn(fnArg, reportNode ?? fnArg, context)
+      return true
+    }
+  }
+  return false
+}
+
 const checkExportedClassMethods = (clsNode: ClassLikeNode, context: RuleContext): void => {
   for (const member of clsNode.body.body) {
     if (isMethodDefinition(member)) {
@@ -294,21 +314,17 @@ const checkExportedClassMethods = (clsNode: ClassLikeNode, context: RuleContext)
         continue
       }
       if (member.value !== undefined && member.value !== null && isAstNode(member.value)) {
-        const unwrapped = unwrapExportValueWrappers(member.value)
-        if (isFunctionLike(unwrapped)) {
-          checkExportedFunctionReturn(unwrapped, member, context)
-        }
+        checkExportedCallableValue(member.value, member, context)
       }
     }
   }
 }
 
 const checkExportedValueExpression = (expr: AstNode, context: RuleContext): void => {
-  const unwrapped = unwrapExportValueWrappers(expr)
-  if (isFunctionLike(unwrapped)) {
-    checkExportedFunctionReturn(unwrapped, unwrapped, context)
+  if (checkExportedCallableValue(expr, null, context)) {
     return
   }
+  const unwrapped = unwrapExportValueWrappers(expr)
   if (isClassLike(unwrapped)) {
     checkExportedClassMethods(unwrapped, context)
     return
@@ -318,17 +334,7 @@ const checkExportedValueExpression = (expr: AstNode, context: RuleContext): void
       if (!isProperty(prop)) {
         continue
       }
-      const value = unwrapExportValueWrappers(prop.value)
-      if (isFunctionLike(value)) {
-        checkExportedFunctionReturn(value, prop, context)
-      }
-    }
-    return
-  }
-  if (isCallExpression(unwrapped) && isEffectGenBoundaryCall(unwrapped)) {
-    const fnArg = unwrapped.arguments[0]
-    if (fnArg !== undefined && isAstNode(fnArg) && isFunctionLike(fnArg)) {
-      checkExportedFunctionReturn(fnArg, fnArg, context)
+      checkExportedCallableValue(prop.value, prop, context)
     }
   }
 }

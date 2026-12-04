@@ -17,13 +17,17 @@ import {
   planDiagnostic,
   resolveHandlers,
 } from "../src/handlers.js"
+import { analyzeRepository } from "../src/pipeline.js"
 import { presets } from "../src/presets/antiSlop.js"
 import { buildSplintReport, filterSplintReport } from "../src/scoring.js"
 import { BiomeService } from "../src/services/BiomeService.js"
+import { MockCodeGraphLayer } from "../src/services/CodeGraphService.js"
+import { GitDiffService } from "../src/services/GitDiffService.js"
 import {
   detectConfiguredLinters,
   detectJsonLinterFormat,
   LinterService,
+  type LinterTargetConfig,
   parseLinterOption,
   resolveLinterTargets,
 } from "../src/services/LinterService.js"
@@ -260,6 +264,20 @@ describe("Oxlint support and multi-linter orchestration", () => {
           })
           assert.deepStrictEqual(resolvedTargets, [
             { name: "oxlint", configPath: undefined, typeAware: true },
+          ])
+
+          // CLI `--linter oxlint` preserves configured `configPath` and `typeAware` from splint.config.ts
+          const selectedWithConfig = resolveLinterTargets({
+            explicitTargets: [{ name: "oxlint" }],
+            configTargets: [
+              { name: "biome", configPath: "/repo/biome.json" },
+              { name: "oxlint", configPath: "/repo/custom.oxlint.json", typeAware: true },
+            ],
+            detectedLinters: [],
+            oxlintTypeAware: false,
+          })
+          assert.deepStrictEqual(selectedWithConfig, [
+            { name: "oxlint", configPath: "/repo/custom.oxlint.json", typeAware: true },
           ])
 
           const biomeDiag = new LintDiagnostic({
@@ -667,6 +685,63 @@ describe("Oxlint support and multi-linter orchestration", () => {
           assert.isTrue(first.message.includes("--config"))
           assert.isTrue(first.message.includes("src/index.ts"))
           assert.isFalse(first.message.includes("README.md"))
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  )
+
+  it.effect(
+    "resolves relative configPath entries against loaded splint.config.ts dir and auto-detects when linters is []",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const path = yield* Path.Path
+          const extDir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-rel-cfg-" })
+
+          yield* fs.writeFileString(
+            path.join(extDir, "splint.config.ts"),
+            'export default { linters: [{ name: "oxlint", configPath: "./config/oxlint.json", typeAware: true }] }\n',
+          )
+
+          const seenTargets: Array<ReadonlyArray<LinterTargetConfig>> = []
+          const SpyLinterLayer = Layer.succeed(
+            LinterService,
+            LinterService.of({
+              detectLinters: () => Effect.succeed(["oxlint"]),
+              check: (_targetDir, options) => {
+                seenTargets.push(options?.targets ?? [])
+                return Effect.succeed({
+                  linters: (options?.targets ?? []).map((t) => t.name),
+                  diagnostics: [],
+                })
+              },
+              parseJson: () => Effect.succeed({ linter: null, diagnostics: [] }),
+            }),
+          )
+          const TestLayer = Layer.mergeAll(
+            SpyLinterLayer,
+            MockCodeGraphLayer({ contextsByLocation: new Map() }),
+            GitDiffService.layerMock({ changedFiles: [], changedLinesByFile: new Map() }),
+          ).pipe(Layer.provideMerge(NodeServices.layer))
+
+          yield* analyzeRepository(extDir).pipe(Effect.provide(TestLayer))
+          assert.strictEqual(seenTargets.length, 1)
+          assert.deepStrictEqual(seenTargets[0], [
+            {
+              name: "oxlint",
+              configPath: path.join(extDir, "config", "oxlint.json"),
+              typeAware: true,
+            },
+          ])
+
+          // Empty `linters: []` still falls back to auto-detection (`["oxlint"]`), not hardcoded Biome
+          const emptyDir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-empty-linters-" })
+          yield* fs.writeFileString(
+            path.join(emptyDir, "splint.config.ts"),
+            "export default { linters: [] }\n",
+          )
+          const emptyReport = yield* analyzeRepository(emptyDir).pipe(Effect.provide(TestLayer))
+          assert.deepStrictEqual(emptyReport.linters, ["oxlint"])
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   )

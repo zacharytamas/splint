@@ -193,16 +193,29 @@ export const resolveLinterTargets = (params: {
   readonly oxlintTypeAware?: boolean | undefined
 }): ReadonlyArray<LinterTargetConfig> => {
   const baseTargets = new Map<LinterKind, LinterTargetConfig>()
+  const configByKind = new Map<LinterKind, LinterTargetConfig>()
+  for (const entry of params.configTargets ?? []) {
+    if (!configByKind.has(entry.name)) {
+      configByKind.set(entry.name, entry)
+    }
+  }
 
-  const seed =
-    params.explicitTargets !== undefined && params.explicitTargets.length > 0
-      ? params.explicitTargets
-      : params.configTargets !== undefined && params.configTargets.length > 0
-        ? params.configTargets
-        : undefined
+  const hasExplicit = params.explicitTargets !== undefined && params.explicitTargets.length > 0
+  const hasConfig = params.configTargets !== undefined && params.configTargets.length > 0
 
-  if (seed !== undefined) {
-    for (const entry of seed) {
+  if (hasExplicit) {
+    for (const entry of params.explicitTargets ?? []) {
+      if (!baseTargets.has(entry.name)) {
+        const configured = configByKind.get(entry.name)
+        baseTargets.set(entry.name, {
+          name: entry.name,
+          configPath: entry.configPath ?? configured?.configPath,
+          typeAware: entry.typeAware ?? configured?.typeAware,
+        })
+      }
+    }
+  } else if (hasConfig) {
+    for (const entry of params.configTargets ?? []) {
       if (!baseTargets.has(entry.name)) {
         baseTargets.set(entry.name, entry)
       }

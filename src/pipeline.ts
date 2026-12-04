@@ -546,12 +546,22 @@ export const analyzeRepository = Effect.fn("splint.analyzeRepository")(function*
 
   const resolvedTarget = path.resolve(targetDir)
   const loaded = yield* resolveSplintConfig(resolvedTarget, options)
+  const configBaseDir =
+    loaded.configPath !== null ? path.dirname(loaded.configPath) : resolvedTarget
   const configTargets =
-    loaded.config.linters !== undefined ? normalizeLinterEntries(loaded.config.linters) : undefined
-  const detectedLinters =
-    options?.linters !== undefined || configTargets !== undefined
-      ? []
-      : yield* linterService.detectLinters(resolvedTarget)
+    loaded.config.linters !== undefined
+      ? normalizeLinterEntries(loaded.config.linters).map((entry) =>
+          entry.configPath !== undefined && !path.isAbsolute(entry.configPath)
+            ? { ...entry, configPath: path.resolve(configBaseDir, entry.configPath) }
+            : entry,
+        )
+      : undefined
+  const hasExplicitTargets =
+    (options?.linters !== undefined && options.linters.length > 0) ||
+    (configTargets !== undefined && configTargets.length > 0)
+  const detectedLinters = hasExplicitTargets
+    ? []
+    : yield* linterService.detectLinters(resolvedTarget)
   const targets = resolveLinterTargets({
     explicitTargets: options?.linters,
     configTargets,
