@@ -1,5 +1,38 @@
 import { Schema } from "effect"
 
+export const LinterKind = Schema.Literals(["biome", "oxlint"])
+export type LinterKind = (typeof LinterKind)["Type"]
+
+export interface LinterMetadata {
+  readonly ignoreDirective: string
+  readonly inlineIgnoreComment: string
+  readonly exemptionConfig: string
+}
+
+export const LINTER_METADATA: Readonly<Record<LinterKind, LinterMetadata>> = {
+  biome: {
+    ignoreDirective: "blind `biome-ignore`",
+    inlineIgnoreComment: "`// biome-ignore`",
+    exemptionConfig: "`biome.json` `overrides` + `splint.config.ts`",
+  },
+  oxlint: {
+    ignoreDirective: "blind `oxlint-disable`",
+    inlineIgnoreComment: "`// oxlint-disable-next-line`",
+    exemptionConfig: "`.oxlintrc.json` `overrides` + `splint.config.ts`",
+  },
+}
+
+const NEUTRAL_LINTER_METADATA: LinterMetadata = {
+  ignoreDirective: "blind inline linter-ignore comments",
+  inlineIgnoreComment: "inline linter-ignore comments",
+  exemptionConfig: "linter config `overrides` + `splint.config.ts`",
+}
+
+export const resolveLinterMetadata = (linters: ReadonlyArray<LinterKind>): LinterMetadata => {
+  const soleLinter = linters.length === 1 ? linters[0] : undefined
+  return soleLinter !== undefined ? LINTER_METADATA[soleLinter] : NEUTRAL_LINTER_METADATA
+}
+
 export class LintDiagnostic extends Schema.Class<LintDiagnostic, { readonly brand: unique symbol }>(
   "splint/domain/LintDiagnostic",
 )({
@@ -14,6 +47,8 @@ export class LintDiagnostic extends Schema.Class<LintDiagnostic, { readonly bran
   severity: Schema.String,
   message: Schema.String,
   sourceLine: Schema.NullOr(Schema.String),
+  linter: LinterKind,
+  help: Schema.NullOr(Schema.String),
 }) {}
 
 export class SymbolRef extends Schema.Class<SymbolRef, { readonly brand: unique symbol }>(
@@ -252,6 +287,7 @@ export class SplintReport extends Schema.Class<SplintReport, { readonly brand: u
 )({
   targetDir: Schema.String,
   configSource: Schema.NullOr(Schema.String),
+  linters: Schema.Array(LinterKind),
   indexSummary: IndexSummary,
   totalDiagnostics: Schema.Int,
   excludedDiagnostics: Schema.Int,
@@ -273,14 +309,15 @@ export class DiagnosticLocation extends Schema.Class<
   line: Schema.Int,
 }) {}
 
-export class BiomeError extends Schema.TaggedError<BiomeError, { readonly brand: unique symbol }>()(
-  "BiomeError",
-  {
-    message: Schema.String,
-    exitCode: Schema.NullOr(Schema.Int),
-    stderr: Schema.String,
-  },
-) {}
+export class LinterError extends Schema.TaggedError<
+  LinterError,
+  { readonly brand: unique symbol }
+>()("LinterError", {
+  linter: Schema.Literals(["biome", "oxlint", "auto"]),
+  message: Schema.String,
+  exitCode: Schema.NullOr(Schema.Int),
+  stderr: Schema.String,
+}) {}
 
 export class CodeGraphError extends Schema.TaggedError<
   CodeGraphError,

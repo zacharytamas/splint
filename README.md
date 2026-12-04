@@ -1,10 +1,10 @@
 # splint
 
-**Rule-aware Biome diagnostic hydration for coding agents**, backed by [CodeGraph](https://github.com/colbymchenry/codegraph).
+**Rule-aware linter diagnostic hydration (Biome & Oxlint) for coding agents**, backed by [CodeGraph](https://github.com/colbymchenry/codegraph).
 
 A bare linter diagnostic tells an agent _what_ failed on a line — forcing it to burn 5–15 grep/read turns finding callers, callees, replacement helpers, or approved imports before making its first edit.
 
-**`splint`** sits beside your repository's existing **`biome.json`**. It runs your repo's own Biome rules (native rules + any custom `.grit` plugins), matches diagnostics to **declarative rule handlers** in `splint.config.ts`, executes **one batched O(1) pass** against a local CodeGraph index, and emits deduplicated, agent-ready repair packets — either on demand or automatically as an **end-of-turn `Stop` hook** so no violations survive a turn.
+**`splint`** sits beside your repository's existing **`biome.json`** and/or **`.oxlintrc.json` / `oxlint.config.ts`**. It auto-detects your repo's configured linter(s), runs your repo's own rules (native Biome/Oxlint rules, Oxlint type-aware rules, and custom plugins), matches diagnostics to **declarative rule handlers** in `splint.config.ts`, executes **one batched O(1) pass** against a local CodeGraph index, and emits deduplicated, agent-ready repair packets — either on demand or automatically as an **end-of-turn `Stop` hook** so no violations survive a turn.
 
 ---
 
@@ -21,8 +21,11 @@ pnpm exec splint rank .
 # 2. Emit hydrated Markdown repair packets (exits 1 on error-level findings, 2 on tool/config errors)
 pnpm exec splint check . --format agent-md --limit 5
 
-# 3. Pipe Biome JSON directly into splint
+# 3. Pipe Biome or Oxlint JSON directly into splint (format is auto-detected)
 pnpm exec biome lint --reporter=json --max-diagnostics=none . \
+  | pnpm exec splint hydrate .
+
+pnpm exec oxlint --format=json . \
   | pnpm exec splint hydrate .
 ```
 
@@ -210,6 +213,48 @@ Pair `@zacharytamas/splint/configs/anti-slop` with `presets: [presets.antiSlop()
 
 ---
 
+## Using `splint`'s Bundled Oxlint Presets & JS Plugin
+
+`@zacharytamas/splint` ships shareable Oxlint presets plus a JS plugin (using the standard ESLint v9 `{ meta, rules }` plugin format) implementing the 5 core `anti-slop` rules (`no-chained-type-assertions`, `no-json-parse-assertion`, `no-module-mocking`, `no-try-catch-in-effect-gen`, and exported-only `no-unknown-returns`):
+
+- **TypeScript config (`oxlint.config.ts`):**
+
+  ```ts
+  import { defineConfig } from "oxlint"
+  import { oxlintConfigs } from "@zacharytamas/splint/oxlint/configs"
+
+  export default defineConfig({
+    // Pass `{ typeAware: true }` if you have `oxlint-tsgolint` installed
+    extends: [oxlintConfigs.antiSlop()],
+  })
+  ```
+
+- **JSON config (`.oxlintrc.json`):**
+
+  ```json
+  {
+    "extends": ["./node_modules/@zacharytamas/splint/tools/oxlint/anti-slop.json"]
+  }
+  ```
+
+  Other JSON presets: `typescript-boundary.json` (native syntax rules) and `type-aware.json` (native + `oxlint-tsgolint` type-aware boundary rules).
+
+- **Use the JS plugin directly in Oxlint (`jsPlugins`):**
+
+  ```json
+  {
+    "jsPlugins": ["@zacharytamas/splint/oxlint/plugin"],
+    "rules": {
+      "anti-slop/no-unknown-returns": "error",
+      "anti-slop/no-chained-type-assertions": "error"
+    }
+  }
+  ```
+
+Pair with `presets: [presets.antiSlop()]` in `splint.config.ts` so every `anti-slop/*` and `typescript/*` rule gets weighted blast-radius scoring, CodeGraph hydration, and `Rule Guide` guidance.
+
+---
+
 ## Always-On End-of-Turn `Stop` Hook (Ratchet Mode)
 
 To keep an agent's turn completely free of new violations without interrupting mid-refactor edits or distracting it with legacy debt, wire `splint` as a Claude Code `Stop` hook in `.claude/settings.json`:
@@ -251,28 +296,32 @@ Prints a terminal blast-radius leaderboard (or `--json`) weighted by handler sev
 
 ### `splint hydrate [dir]`
 
-Reads `biome lint --reporter=json` from `stdin` and hydrates it with `splint.config.ts` + CodeGraph. Shares `check`'s exit-code semantics.
+Reads Biome (`biome lint --reporter=json`) or Oxlint (`oxlint --format=json`) output from `stdin` (auto-detected by default, or override with `--from biome|oxlint`) and hydrates it with `splint.config.ts` + CodeGraph. Shares `check`'s exit-code semantics.
 
 ### Shared Flags
 
-| Flag                     | Description                                                                             | Default                       |
-| ------------------------ | --------------------------------------------------------------------------------------- | ----------------------------- |
-| `--config <path>`        | Explicit path to `splint.config.ts/.mjs/.js`                                            | auto-discovered in `[dir]`    |
-| `--biome-config <path>`  | Override the target repo's `biome.json` (`rank` / `check`)                              | repo's own `biome.json`       |
-| `--changed`              | Only scan git-modified and untracked files                                              | `false`                       |
-| `--diff`                 | Ratchet mode: only report enclosing symbols touched by `git diff` (implies `--changed`) | `false`                       |
-| `--base <ref>`           | Git base ref for `--changed` / `--diff`                                                 | working tree vs `HEAD`        |
-| `--files <csv>`          | Explicit comma-separated file list to lint                                              | all files                     |
-| `-l, --limit <n>`        | Cap output to top `n` ranked symbols                                                    | all                           |
-| `--rule <id>`            | Filter by handler ID or Biome category                                                  | all                           |
-| `--min-callers <n>`      | Require at least `n` effective callers                                                  | `0`                           |
-| `--file <substring>`     | Only include files matching `<substring>`                                               | all                           |
-| `--exclude <patterns>`   | Comma-separated path globs/prefixes to exclude                                          | none                          |
-| `--include-test-callers` | Include test-file callers in blast-radius scoring                                       | `false`                       |
-| `--hook claude`          | Emit Claude Code `Stop` hook block JSON (`check` / `hydrate`)                           | off                           |
-| `--fail-on-warnings`     | Treat Biome warning-level diagnostics as blocking (exit `1` / block Stop hook)          | `false`                       |
-| `--exit-zero`            | Exit with code `0` even when actionable diagnostics remain (`check` / `hydrate`)        | `false` (exits `1` on errors) |
-| `--fail-on-violations`   | Exit with code `1` when blocking diagnostics remain (`rank`)                            | `false`                       |
+| Flag                     | Description                                                                             | Default                        |
+| ------------------------ | --------------------------------------------------------------------------------------- | ------------------------------ |
+| `--config <path>`        | Explicit path to `splint.config.ts/.mjs/.js`                                            | auto-discovered in `[dir]`     |
+| `--linter <spec>`        | Linter(s) to run: `auto`, `biome`, `oxlint`, or `biome,oxlint` (`rank` / `check`)       | `auto` (runs detected configs) |
+| `--biome-config <path>`  | Override the target repo's `biome.json` (also enables `biome` in `auto` mode)           | repo's own `biome.json`        |
+| `--oxlint-config <path>` | Override `.oxlintrc.json` / `oxlint.config.ts` (also enables `oxlint` in `auto` mode)   | repo's own Oxlint config       |
+| `--oxlint-type-aware`    | Pass `--type-aware` to Oxlint (also enables `oxlint` in `auto` mode)                    | `false`                        |
+| `--from <format>`        | Stdin JSON format for `hydrate` (`auto`, `biome`, `oxlint`)                             | `auto`                         |
+| `--changed`              | Only scan git-modified and untracked files                                              | `false`                        |
+| `--diff`                 | Ratchet mode: only report enclosing symbols touched by `git diff` (implies `--changed`) | `false`                        |
+| `--base <ref>`           | Git base ref for `--changed` / `--diff`                                                 | working tree vs `HEAD`         |
+| `--files <csv>`          | Explicit comma-separated file list to lint                                              | all files                      |
+| `-l, --limit <n>`        | Cap output to top `n` ranked symbols                                                    | all                            |
+| `--rule <id>`            | Filter by handler ID or Biome category                                                  | all                            |
+| `--min-callers <n>`      | Require at least `n` effective callers                                                  | `0`                            |
+| `--file <substring>`     | Only include files matching `<substring>`                                               | all                            |
+| `--exclude <patterns>`   | Comma-separated path globs/prefixes to exclude                                          | none                           |
+| `--include-test-callers` | Include test-file callers in blast-radius scoring                                       | `false`                        |
+| `--hook claude`          | Emit Claude Code `Stop` hook block JSON (`check` / `hydrate`)                           | off                            |
+| `--fail-on-warnings`     | Treat Biome warning-level diagnostics as blocking (exit `1` / block Stop hook)          | `false`                        |
+| `--exit-zero`            | Exit with code `0` even when actionable diagnostics remain (`check` / `hydrate`)        | `false` (exits `1` on errors)  |
+| `--fail-on-violations`   | Exit with code `1` when blocking diagnostics remain (`rank`)                            | `false`                        |
 
 ---
 

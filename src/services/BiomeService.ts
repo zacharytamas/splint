@@ -1,12 +1,14 @@
 import { Context, Effect, FileSystem, Layer, Path, Schema } from "effect"
 import { ChildProcessSpawner } from "effect/process"
-import { BiomeError, LintDiagnostic } from "../domain.js"
-import { normalizePath } from "../handlers.js"
+import { LintDiagnostic, LinterError } from "../domain.js"
 import {
-  formatCommandFailureMessage,
-  resolveLocalBinary,
-  runCommandOutput,
-} from "./ProcessRunner.js"
+  findConfigUpwards,
+  type LinterAdapter,
+  resolveDiagnosticPath,
+  runLinterAdapter,
+} from "./LinterAdapter.js"
+
+const BIOME_CONFIG_CANDIDATES = ["biome.json", "biome.jsonc"] as const
 
 const BiomePositionSchema = Schema.Struct({
   line: Schema.Int,
@@ -19,48 +21,38 @@ const BiomeLocationSchema = Schema.Struct({
   end: Schema.optional(BiomePositionSchema),
 })
 
-const BiomeRawDiagnosticSchema = Schema.Struct({
+export const BiomeRawDiagnosticSchema = Schema.Struct({
   severity: Schema.String,
   message: Schema.String,
   category: Schema.optional(Schema.String),
   location: Schema.optional(BiomeLocationSchema),
 })
 
-const BiomeReportSchema = Schema.Struct({
+export const BiomeReportSchema = Schema.Struct({
   diagnostics: Schema.Array(BiomeRawDiagnosticSchema),
 })
+
+export type BiomeReport = (typeof BiomeReportSchema)["Type"]
 
 const decodeBiomeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(BiomeReportSchema))
 
 const isActionableBiomeCategory = (category: string): boolean =>
   category === "plugin" || category.startsWith("lint/")
 
-export const parseBiomeReportJson = Effect.fn("BiomeService.parseBiomeReportJson")(function* (
-  rawJson: string,
+export const detectBiomeConfigPath = (
+  targetDir: string,
+): Effect.Effect<string | null, never, FileSystem.FileSystem | Path.Path> =>
+  findConfigUpwards(targetDir, BIOME_CONFIG_CANDIDATES)
+
+export const normalizeBiomeReport = Effect.fn("BiomeService.normalizeBiomeReport")(function* (
+  report: BiomeReport,
   targetDir: string,
   options?: { readonly inputBaseDir?: string | undefined },
-): Effect.fn.Return<ReadonlyArray<LintDiagnostic>, BiomeError, FileSystem.FileSystem | Path.Path> {
-  const fs = yield* FileSystem.FileSystem
+): Effect.fn.Return<ReadonlyArray<LintDiagnostic>, never, FileSystem.FileSystem | Path.Path> {
   const path = yield* Path.Path
   const resolvedTarget = path.resolve(targetDir)
   const resolvedInputBase =
     options?.inputBaseDir !== undefined ? path.resolve(options.inputBaseDir) : resolvedTarget
-  const trimmed = rawJson.trim()
-
-  if (trimmed.length === 0) {
-    return []
-  }
-
-  const report = yield* decodeBiomeJson(trimmed).pipe(
-    Effect.mapError(
-      (parseErr) =>
-        new BiomeError({
-          message: `Failed to decode Biome JSON report: ${parseErr.message}`,
-          exitCode: null,
-          stderr: "",
-        }),
-    ),
-  )
 
   const diagnostics: Array<LintDiagnostic> = []
 
@@ -75,18 +67,11 @@ export const parseBiomeReportJson = Effect.fn("BiomeService.parseBiomeReportJson
       continue
     }
 
-    let absolutePath: string
-    if (path.isAbsolute(rawFilePath)) {
-      absolutePath = rawFilePath
-    } else if (resolvedInputBase !== resolvedTarget) {
-      const fromInputBase = path.resolve(resolvedInputBase, rawFilePath)
-      const existsFromBase = yield* fs.exists(fromInputBase).pipe(Effect.orElseSucceed(() => false))
-      absolutePath = existsFromBase ? fromInputBase : path.resolve(resolvedTarget, rawFilePath)
-    } else {
-      absolutePath = path.resolve(resolvedTarget, rawFilePath)
-    }
-
-    const relativePath = normalizePath(path.relative(resolvedTarget, absolutePath))
+    const { absolutePath, relativePath } = yield* resolveDiagnosticPath(
+      rawFilePath,
+      resolvedTarget,
+      resolvedInputBase,
+    )
     const startLine = raw.location?.start?.line ?? 1
     const startColumn = raw.location?.start?.column ?? 1
     const endLine = raw.location?.end?.line ?? startLine
@@ -105,12 +90,64 @@ export const parseBiomeReportJson = Effect.fn("BiomeService.parseBiomeReportJson
         severity: raw.severity,
         message: raw.message,
         sourceLine: null,
+        linter: "biome",
+        help: null,
       }),
     )
   }
 
   return diagnostics
 })
+
+export const parseBiomeReportJson = Effect.fn("BiomeService.parseBiomeReportJson")(function* (
+  rawJson: string,
+  targetDir: string,
+  options?: { readonly inputBaseDir?: string | undefined },
+): Effect.fn.Return<ReadonlyArray<LintDiagnostic>, LinterError, FileSystem.FileSystem | Path.Path> {
+  const trimmed = rawJson.trim()
+  if (trimmed.length === 0) {
+    return []
+  }
+
+  const report = yield* decodeBiomeJson(trimmed).pipe(
+    Effect.mapError(
+      (parseErr) =>
+        new LinterError({
+          linter: "biome",
+          message: `Failed to decode Biome JSON report: ${parseErr.message}`,
+          exitCode: null,
+          stderr: "",
+        }),
+    ),
+  )
+
+  return yield* normalizeBiomeReport(report, targetDir, options)
+})
+
+export const biomeAdapter: LinterAdapter = {
+  kind: "biome",
+  displayName: "Biome",
+  binaryName: "biome",
+  configCandidates: BIOME_CONFIG_CANDIDATES,
+  buildArgs: (target, files, path) => {
+    if (files !== undefined && files.length === 0) {
+      return null
+    }
+    const targets = files !== undefined && files.length > 0 ? [...files] : ["."]
+    const args: Array<string> = [
+      "lint",
+      "--reporter=json",
+      "--max-diagnostics=none",
+      "--no-errors-on-unmatched",
+    ]
+    if (target.configPath !== undefined) {
+      args.push(`--config-path=${path.resolve(target.configPath)}`)
+    }
+    args.push(...targets)
+    return args
+  },
+  parseJson: parseBiomeReportJson,
+}
 
 export interface BiomeCheckOptions {
   readonly biomeConfigPath?: string | undefined
@@ -123,12 +160,12 @@ export class BiomeService extends Context.Service<
     readonly check: (
       targetDir: string,
       options?: BiomeCheckOptions,
-    ) => Effect.Effect<ReadonlyArray<LintDiagnostic>, BiomeError>
+    ) => Effect.Effect<ReadonlyArray<LintDiagnostic>, LinterError>
     readonly parseJson: (
       rawJson: string,
       targetDir: string,
       options?: { readonly inputBaseDir?: string | undefined },
-    ) => Effect.Effect<ReadonlyArray<LintDiagnostic>, BiomeError>
+    ) => Effect.Effect<ReadonlyArray<LintDiagnostic>, LinterError>
   }
 >()("splint/services/BiomeService") {
   static readonly layer: Layer.Layer<
@@ -142,104 +179,32 @@ export class BiomeService extends Context.Service<
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const fs = yield* FileSystem.FileSystem
 
-      const resolveBiomeBinary = Effect.fn("BiomeService.resolveBiomeBinary")(function* (
-        targetDir: string,
-      ) {
-        let current = path.resolve(targetDir)
-        while (true) {
-          const candidate = path.join(current, "node_modules", ".bin", "biome")
-          const exists = yield* fs.exists(candidate).pipe(Effect.orElseSucceed(() => false))
-          if (exists) {
-            return candidate
-          }
-          const parent = path.dirname(current)
-          if (parent === current) {
-            break
-          }
-          current = parent
-        }
-        return yield* resolveLocalBinary("biome").pipe(
-          Effect.provideService(FileSystem.FileSystem, fs),
-          Effect.provideService(Path.Path, path),
-        )
-      })
-
-      const parseJson = Effect.fn("BiomeService.parseJson")(function* (
-        rawJson: string,
-        targetDir: string,
-        options?: { readonly inputBaseDir?: string | undefined },
-      ): Effect.fn.Return<ReadonlyArray<LintDiagnostic>, BiomeError> {
-        return yield* parseBiomeReportJson(rawJson, targetDir, options).pipe(
-          Effect.provideService(FileSystem.FileSystem, fs),
-          Effect.provideService(Path.Path, path),
-        )
-      })
-
-      const check = Effect.fn("BiomeService.check")(function* (
-        targetDir: string,
-        options?: BiomeCheckOptions,
-      ): Effect.fn.Return<ReadonlyArray<LintDiagnostic>, BiomeError> {
-        const resolvedTarget = path.resolve(targetDir)
-        if (options?.files !== undefined && options.files.length === 0) {
-          return []
-        }
-
-        const biomeBin = yield* resolveBiomeBinary(resolvedTarget)
-        const targets =
-          options?.files !== undefined && options.files.length > 0 ? [...options.files] : ["."]
-
-        const args: Array<string> = [
-          "lint",
-          "--reporter=json",
-          "--max-diagnostics=none",
-          "--no-errors-on-unmatched",
-        ]
-        if (options?.biomeConfigPath !== undefined) {
-          args.push(`--config-path=${path.resolve(options.biomeConfigPath)}`)
-        }
-        args.push(...targets)
-
-        const result = yield* runCommandOutput(biomeBin, args, { cwd: resolvedTarget }).pipe(
+      const provideEnv = <A, E>(
+        eff: Effect.Effect<
+          A,
+          E,
+          ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
+        >,
+      ): Effect.Effect<A, E> =>
+        eff.pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-          Effect.mapError(
-            (err) =>
-              new BiomeError({
-                message: err.message,
-                exitCode: null,
-                stderr: "",
-              }),
-          ),
+          Effect.provideService(FileSystem.FileSystem, fs),
+          Effect.provideService(Path.Path, path),
         )
 
-        const trimmedStdout = result.stdout.trim()
-        const trimmedStderr = result.stderr.trim()
-        if (trimmedStdout.length === 0) {
-          if (result.exitCode === 0) {
-            return []
-          }
-          return yield* new BiomeError({
-            message: formatCommandFailureMessage(
-              `Biome (${biomeBin}) produced no JSON output (exit code ${result.exitCode}).`,
-              trimmedStderr,
+      return BiomeService.of({
+        check: (targetDir, options) =>
+          provideEnv(
+            runLinterAdapter(
+              biomeAdapter,
+              targetDir,
+              { name: "biome", configPath: options?.biomeConfigPath },
+              options?.files,
             ),
-            exitCode: result.exitCode,
-            stderr: trimmedStderr,
-          })
-        }
-
-        return yield* parseJson(trimmedStdout, resolvedTarget).pipe(
-          Effect.mapError(
-            (err) =>
-              new BiomeError({
-                message: formatCommandFailureMessage(err.message, trimmedStderr),
-                exitCode: result.exitCode,
-                stderr: trimmedStderr,
-              }),
           ),
-        )
+        parseJson: (rawJson, targetDir, options) =>
+          provideEnv(parseBiomeReportJson(rawJson, targetDir, options)),
       })
-
-      return BiomeService.of({ check, parseJson })
     }),
   )
 

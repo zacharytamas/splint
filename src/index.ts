@@ -1,12 +1,22 @@
 export * from "./configLoader.js"
 export * from "./domain.js"
 export * from "./handlers.js"
+export {
+  OXLINT_ANTI_SLOP_PLUGIN_SPECIFIER,
+  type OxlintBuiltinPlugin,
+  type OxlintConfigPreset,
+  oxlintConfigs,
+} from "./oxlint/configs.js"
+export { antiSlopPlugin } from "./oxlint/plugin.js"
 export * from "./pipeline.js"
 export { presets } from "./presets/antiSlop.js"
 export * from "./scoring.js"
 export {
   type BiomeCheckOptions,
   BiomeService,
+  biomeAdapter,
+  detectBiomeConfigPath,
+  normalizeBiomeReport,
   parseBiomeReportJson,
 } from "./services/BiomeService.js"
 export {
@@ -27,4 +37,32 @@ export {
   parseUnifiedDiffLines,
   rangeOverlaps,
 } from "./services/GitDiffService.js"
+export {
+  findConfigUpwards,
+  type LinterAdapter,
+  type LinterTargetConfig,
+  resolveRepoBinary,
+  runLinterAdapter,
+} from "./services/LinterAdapter.js"
+export {
+  detectConfiguredLinters,
+  detectJsonLinterFormat,
+  LINTER_ADAPTERS,
+  type LinterCheckOptions,
+  type LinterCheckResult,
+  type LinterInputFormat,
+  type LinterParseResult,
+  LinterService,
+  parseLinterOption,
+  resolveLinterTargets,
+} from "./services/LinterService.js"
+export {
+  detectOxlintConfigPath,
+  normalizeOxlintReport,
+  normalizeOxlintRuleCode,
+  type OxlintCheckOptions,
+  OxlintService,
+  oxlintAdapter,
+  parseOxlintReportJson,
+} from "./services/OxlintService.js"
 export { ReportFormatter } from "./services/ReportFormatter.js"

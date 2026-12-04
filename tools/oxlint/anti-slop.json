@@ -1,0 +1,18 @@
+{
+  "plugins": ["typescript"],
+  "jsPlugins": ["@zacharytamas/splint/oxlint/plugin"],
+  "rules": {
+    "typescript/no-explicit-any": "error",
+    "typescript/no-non-null-assertion": "error",
+    "typescript/no-empty-object-type": "error",
+    "typescript/no-wrapper-object-types": "error",
+    "typescript/no-unsafe-function-type": "error",
+    "typescript/no-unnecessary-type-constraint": "error",
+    "typescript/prefer-as-const": "error",
+    "anti-slop/no-chained-type-assertions": "error",
+    "anti-slop/no-json-parse-assertion": "error",
+    "anti-slop/no-module-mocking": "error",
+    "anti-slop/no-try-catch-in-effect-gen": "error",
+    "anti-slop/no-unknown-returns": "error"
+  }
+}

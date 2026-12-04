@@ -12,10 +12,16 @@ import {
   symbolRefKey,
 } from "../src/domain.js"
 import { defineConfig, defineHandler, evidence } from "../src/handlers.js"
-import { analyzeRepository, buildBatchRequest, hydrateFromBiomeJson } from "../src/pipeline.js"
+import {
+  analyzeRepository,
+  buildBatchRequest,
+  hydrateFromBiomeJson,
+  hydrateFromLinterJson,
+} from "../src/pipeline.js"
 import { BiomeService, parseBiomeReportJson } from "../src/services/BiomeService.js"
 import { MockCodeGraphLayer } from "../src/services/CodeGraphService.js"
 import { GitDiffService } from "../src/services/GitDiffService.js"
+import { LinterService } from "../src/services/LinterService.js"
 
 describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
   it.effect(
@@ -35,6 +41,8 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
             severity: "error",
             message: "Avoid unsafe type assertions.",
             sourceLine: "return x as Loaded",
+            linter: "biome",
+            help: null,
           }),
           new LintDiagnostic({
             filePath: "src/turn.ts",
@@ -48,6 +56,8 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
             severity: "error",
             message: "Avoid unsafe type assertions.",
             sourceLine: "return old as Legacy",
+            linter: "biome",
+            help: null,
           }),
           new LintDiagnostic({
             filePath: "src/untrusted.ts",
@@ -61,6 +71,8 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
             severity: "error",
             message: "A `typeof` check narrows a representation.",
             sourceLine: "typeof cause === 'object'",
+            linter: "biome",
+            help: null,
           }),
         ]
 
@@ -108,7 +120,7 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
         const refKey = symbolRefKey("src/registry.ts", "validateDefinition")
 
         const TestLayer = Layer.mergeAll(
-          BiomeService.layerMock(diagnostics),
+          LinterService.layerMock(diagnostics),
           MockCodeGraphLayer({
             contextsByLocation: new Map([
               [locationKey("src/turn.ts", 12), touchedSym],
@@ -192,6 +204,8 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
           severity: "error",
           message: "Rule A",
           sourceLine: null,
+          linter: "biome",
+          help: null,
         })
         const diagB = new LintDiagnostic({
           filePath: "src/a.ts",
@@ -205,6 +219,8 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
           severity: "error",
           message: "Rule B",
           sourceLine: null,
+          linter: "biome",
+          help: null,
         })
 
         const built = buildBatchRequest([
@@ -263,6 +279,8 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
         severity: "error",
         message: "Unexpected any",
         sourceLine: null,
+        linter: "biome",
+        help: null,
       })
 
       const ctx = new SymbolContext({
@@ -293,7 +311,7 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
       })
 
       const TestLayer = Layer.mergeAll(
-        BiomeService.layerMock([diag]),
+        LinterService.layerMock([diag]),
         MockCodeGraphLayer({
           contextsByLocation: new Map([[locationKey("src/core.ts", 5), ctx]]),
         }),
@@ -382,5 +400,56 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
         assert.strictEqual(report.indexSummary.action, "skipped")
         assert.strictEqual(report.totalDiagnostics, 0)
       }),
+  )
+
+  it.effect("hydrates piped Oxlint JSON via hydrateFromLinterJson with auto-detection", () =>
+    Effect.gen(function* () {
+      const oxlintDiag = new LintDiagnostic({
+        filePath: "src/parser.ts",
+        absolutePath: "/virtual/src/parser.ts",
+        line: 5,
+        column: 10,
+        endLine: 5,
+        endColumn: 20,
+        ruleId: "typescript/no-unsafe-return",
+        category: "typescript/no-unsafe-return",
+        severity: "error",
+        message: "Unsafe return of an `any` typed value.",
+        sourceLine: null,
+        linter: "oxlint",
+        help: "Validate the return value before returning.",
+      })
+
+      const ctx = new SymbolContext({
+        enclosingSymbol: new SymbolRef({
+          id: "fn:parse",
+          name: "parsePayload",
+          qualifiedName: "parsePayload",
+          kind: "function",
+          filePath: "src/parser.ts",
+          startLine: 1,
+          endLine: 10,
+          signature: "(raw: string): Payload",
+        }),
+        callers: [],
+        callees: [],
+        nearbyTypes: [],
+      })
+
+      const TestLayer = Layer.mergeAll(
+        LinterService.layerMock([oxlintDiag], ["oxlint"]),
+        MockCodeGraphLayer({
+          contextsByLocation: new Map([[locationKey("src/parser.ts", 5), ctx]]),
+        }),
+      ).pipe(Layer.provideMerge(NodeServices.layer))
+
+      const report = yield* hydrateFromLinterJson("/virtual", '{"diagnostics":[]}', {
+        splintConfigOverride: defineConfig({}),
+      }).pipe(Effect.provide(TestLayer))
+
+      assert.deepStrictEqual(report.linters, ["oxlint"])
+      assert.strictEqual(report.totalDiagnostics, 1)
+      assert.strictEqual(report.packets[0]?.symbolName, "parsePayload")
+    }),
   )
 })

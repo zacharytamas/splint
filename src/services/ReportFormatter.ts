@@ -1,7 +1,9 @@
 import { Context, Layer, Schema } from "effect"
 import {
+  type LinterKind,
   type RankedSymbolPacket,
   type RuleGuideEntry,
+  resolveLinterMetadata,
   SharedEvidence,
   SplintReport,
 } from "../domain.js"
@@ -43,7 +45,21 @@ const padLeft = (value: string, width: number): string =>
   value.length >= width ? value : `${" ".repeat(width - value.length)}${value}`
 
 const formatRulesShort = (rules: ReadonlyArray<string>): string =>
-  rules.map((rule) => rule.replace(/^(?:anti-slop|biome|lint\/[a-z]+)\//, "")).join(", ")
+  rules
+    .map((rule) =>
+      rule.replace(/^(?:anti-slop|biome|oxlint|ts|typescript|eslint|lint\/[a-z]+)\//, ""),
+    )
+    .join(", ")
+
+const formatLinterPhrasing = (
+  linters: ReadonlyArray<LinterKind>,
+): { readonly ignoreDirective: string; readonly exemptionConfig: string } => {
+  const meta = resolveLinterMetadata(linters)
+  return {
+    ignoreDirective: meta.ignoreDirective,
+    exemptionConfig: meta.exemptionConfig,
+  }
+}
 
 const formatCallerCell = (
   crossFileCount: number,
@@ -103,6 +119,9 @@ const renderLeaderboard = (report: SplintReport, limit?: number): string => {
   const lines: Array<string> = []
   lines.push("SPLINT BLAST-RADIUS LEADERBOARD")
   lines.push(`Target: ${report.targetDir}`)
+  if (report.linters.length > 0) {
+    lines.push(`Linter: ${report.linters.join(", ")}`)
+  }
   if (report.configSource !== null) {
     lines.push(`Config: ${report.configSource}`)
   }
@@ -436,6 +455,9 @@ const renderAgentMarkdown = (report: SplintReport, limit?: number): string => {
   lines.push("# Splint Repair Packets")
   lines.push("")
   lines.push(`- **Target:** \`${report.targetDir}\``)
+  if (report.linters.length > 0) {
+    lines.push(`- **Linters:** ${report.linters.map((l) => `\`${l}\``).join(", ")}`)
+  }
   if (report.configSource !== null) {
     lines.push(`- **Config:** \`${report.configSource}\``)
   }
@@ -452,8 +474,9 @@ const renderAgentMarkdown = (report: SplintReport, limit?: number): string => {
   )
   lines.push("")
 
+  const phrasing = formatLinterPhrasing(report.linters)
   lines.push(
-    "- **Repair discipline:** Fix the underlying type boundary. Never evade rules with out-parameters (`fooInto(..., out)`), generic `<T>(x: T): T` cast wrappers (`as T`), widened types (`Record<string, unknown>` / `object`), or blind `biome-ignore`. If a flagged site is a genuinely untyped low-level runtime/proxy boundary, propose a scoped exemption (`biome.json` `overrides` + `splint.config.ts`) instead of contorting the code.",
+    `- **Repair discipline:** Fix the underlying type boundary. Never evade rules with out-parameters (\`fooInto(..., out)\`), generic \`<T>(x: T): T\` cast wrappers (\`as T\`), widened types (\`Record<string, unknown>\` / \`object\`), or ${phrasing.ignoreDirective}. If a flagged site is a genuinely untyped low-level runtime/proxy boundary, propose a scoped exemption (${phrasing.exemptionConfig}) instead of contorting the code.`,
   )
   lines.push("")
 
@@ -525,9 +548,10 @@ const renderClaudeHook = (
   }
   const markdown = renderAgentMarkdown(report, limit)
   const scopeText = options?.scopedToChanges ? " in your changes" : ""
+  const phrasing = formatLinterPhrasing(report.linters)
   return encodeClaudeHookBlock({
     decision: "block",
-    reason: `Splint found ${blockingCount} blocking lint diagnostic(s)${scopeText}. Fix the underlying type boundaries before finishing (do not evade rules with out-parameters, generic \`<T>(x: T): T\` cast wrappers, or blind \`biome-ignore\`; propose a scoped exemption if a low-level boundary is genuinely untyped):\n\n${markdown}`,
+    reason: `Splint found ${blockingCount} blocking lint diagnostic(s)${scopeText}. Fix the underlying type boundaries before finishing (do not evade rules with out-parameters, generic \`<T>(x: T): T\` cast wrappers, or ${phrasing.ignoreDirective}; propose a scoped exemption if a low-level boundary is genuinely untyped):\n\n${markdown}`,
   })
 }
 

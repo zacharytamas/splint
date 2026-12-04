@@ -1,15 +1,17 @@
 import { register } from "node:module"
 import { pathToFileURL } from "node:url"
-import { Effect, FileSystem, Path, Predicate } from "effect"
+import { Effect, FileSystem, Path, Predicate, Schema } from "effect"
 import { tsImport } from "tsx/esm/api"
-import { ConfigError } from "./domain.js"
+import { ConfigError, LinterKind } from "./domain.js"
 import {
   type DiagnosticHandler,
   isValidMatcher,
   type SplintConfig,
+  type SplintLinterEntry,
   type SplintPreset,
 } from "./handlers.js"
 import { presets } from "./presets/antiSlop.js"
+import type { LinterTargetConfig } from "./services/LinterAdapter.js"
 import { PACKAGE_ROOT_DIR } from "./services/ProcessRunner.js"
 
 const CONFIG_CANDIDATES = [
@@ -96,6 +98,35 @@ const isDiagnosticHandler = (value: unknown): value is DiagnosticHandler => {
   return true
 }
 
+const NonEmptyTrimmedStringSchema = Schema.String.check(
+  Schema.makeFilter((value) => value.trim().length > 0),
+)
+
+const SplintLinterObjectEntrySchema = Schema.Struct({
+  name: LinterKind,
+  configPath: Schema.optional(NonEmptyTrimmedStringSchema),
+  typeAware: Schema.optional(Schema.Boolean),
+})
+
+const SplintLintersSchema = Schema.Array(Schema.Union([LinterKind, SplintLinterObjectEntrySchema]))
+
+const decodeSplintLinters = Schema.decodeUnknownEffect(SplintLintersSchema, {
+  onExcessProperty: "error",
+})
+
+export const normalizeLinterEntries = (
+  entries: ReadonlyArray<SplintLinterEntry>,
+): ReadonlyArray<LinterTargetConfig> =>
+  entries.map((entry) =>
+    Predicate.isString(entry)
+      ? { name: entry }
+      : {
+          name: entry.name,
+          configPath: entry.configPath,
+          typeAware: entry.typeAware,
+        },
+  )
+
 const isSplintPreset = (value: unknown): value is SplintPreset => {
   if (!Predicate.isObject(value)) {
     return false
@@ -134,14 +165,28 @@ const validateLoadedConfig = (
       })
     }
 
-    const allowedKeys = new Set(["presets", "handlers", "exclude"])
+    const allowedKeys = new Set(["linters", "presets", "handlers", "exclude"])
     const unknownKeys = Object.keys(candidate).filter((key) => !allowedKeys.has(key))
     if (unknownKeys.length > 0) {
       const hint = unknownKeys.includes("extends") ? ' Did you mean "presets"?' : ""
       return yield* new ConfigError({
-        message: `Unknown config key(s): ${unknownKeys.join(", ")}. Allowed top-level keys are: presets, handlers, exclude.${hint}`,
+        message: `Unknown config key(s): ${unknownKeys.join(", ")}. Allowed top-level keys are: linters, presets, handlers, exclude.${hint}`,
         configPath,
       })
+    }
+
+    let loadedLinters: ReadonlyArray<SplintLinterEntry> | undefined
+    if (Predicate.hasProperty(candidate, "linters") && candidate.linters !== undefined) {
+      loadedLinters = yield* decodeSplintLinters(candidate.linters).pipe(
+        Effect.mapError(
+          () =>
+            new ConfigError({
+              message:
+                '`linters` must be an array of "biome" | "oxlint" strings or `{ name, configPath?, typeAware? }` objects.',
+              configPath,
+            }),
+        ),
+      )
     }
 
     let loadedPresets: Array<SplintPreset> | undefined
@@ -179,6 +224,7 @@ const validateLoadedConfig = (
     }
 
     const result: SplintConfig = {
+      linters: loadedLinters,
       presets: loadedPresets,
       handlers: loadedHandlers,
       exclude: loadedExclude,
