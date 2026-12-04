@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "description": "Rule-aware linter diagnostic hydration CLI (Biome & Oxlint) backed by CodeGraph for coding agents",
   "license": "MIT",
-  "author": "Zachary Tamas",
+  "author": "zacharytamas",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/zacharytamas/splint.git"
