@@ -31,15 +31,33 @@ export const formatCommandFailureMessage = (
   return `${summary}\n${clipped}`
 }
 
+export const resolveBinaryUpwards = Effect.fn("ProcessRunner.resolveBinaryUpwards")(function* (
+  startDir: string,
+  binaryName: string,
+): Effect.fn.Return<string | null, never, FileSystem.FileSystem | Path.Path> {
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  let current = path.resolve(startDir)
+
+  while (true) {
+    const candidate = path.join(current, "node_modules", ".bin", binaryName)
+    const exists = yield* fs.exists(candidate).pipe(Effect.orElseSucceed(() => false))
+    if (exists) {
+      return candidate
+    }
+    const parent = path.dirname(current)
+    if (parent === current) {
+      return null
+    }
+    current = parent
+  }
+})
+
 export const resolveLocalBinary = Effect.fn("ProcessRunner.resolveLocalBinary")(function* (
   binaryName: string,
 ) {
-  const fs = yield* FileSystem.FileSystem
-  const path = yield* Path.Path
-
-  const candidate = path.join(PACKAGE_ROOT_DIR, "node_modules", ".bin", binaryName)
-  const exists = yield* fs.exists(candidate).pipe(Effect.orElseSucceed(() => false))
-  return exists ? candidate : binaryName
+  const resolved = yield* resolveBinaryUpwards(PACKAGE_ROOT_DIR, binaryName)
+  return resolved ?? binaryName
 })
 
 export const runCommandOutput = Effect.fn("ProcessRunner.runCommandOutput")(function* (

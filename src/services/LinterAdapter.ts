@@ -4,6 +4,7 @@ import { type LintDiagnostic, LinterError, type LinterKind } from "../domain.js"
 import { normalizePath } from "../handlers.js"
 import {
   formatCommandFailureMessage,
+  resolveBinaryUpwards,
   resolveLocalBinary,
   runCommandOutput,
 } from "./ProcessRunner.js"
@@ -64,23 +65,10 @@ export const resolveRepoBinary = Effect.fn("LinterAdapter.resolveRepoBinary")(fu
   targetDir: string,
   binaryName: string,
 ): Effect.fn.Return<string, never, FileSystem.FileSystem | Path.Path> {
-  const fs = yield* FileSystem.FileSystem
-  const path = yield* Path.Path
-  let current = path.resolve(targetDir)
-
-  while (true) {
-    const candidate = path.join(current, "node_modules", ".bin", binaryName)
-    const exists = yield* fs.exists(candidate).pipe(Effect.orElseSucceed(() => false))
-    if (exists) {
-      return candidate
-    }
-    const parent = path.dirname(current)
-    if (parent === current) {
-      break
-    }
-    current = parent
+  const repoBinary = yield* resolveBinaryUpwards(targetDir, binaryName)
+  if (repoBinary !== null) {
+    return repoBinary
   }
-
   return yield* resolveLocalBinary(binaryName)
 })
 
