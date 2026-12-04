@@ -120,14 +120,14 @@ const computeSpanEndPosition = (
       fileBytes.byteOffset + offset,
       endOffset - offset,
     ).toString("utf8")
-    const lines = slice.split(/\r?\n/)
+    const lines = slice.split(/\r\n|\n|\r/)
     if (lines.length === 1) {
-      return { endLine: startLine, endColumn: startColumn + (lines[0]?.length ?? 0) }
+      return { endLine: startLine, endColumn: startColumn + (endOffset - offset) }
     }
     const lastLineText = lines[lines.length - 1] ?? ""
     return {
       endLine: startLine + lines.length - 1,
-      endColumn: Math.max(1, lastLineText.length + 1),
+      endColumn: Math.max(1, Buffer.byteLength(lastLineText, "utf8") + 1),
     }
   }
   // shortcut: when the source file isn't readable (e.g. virtual test paths), approximate single-line endColumn from span length

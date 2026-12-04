@@ -172,6 +172,61 @@ describe("Oxlint support and multi-linter orchestration", () => {
 
           assert.strictEqual(multiLineDiag.line, 1)
           assert.strictEqual(multiLineDiag.endLine, 2)
+
+          // UTF-8 byte-based endColumn matches Oxlint's byte-based start column on multibyte text (`café`)
+          const unicodeText = 'const label = "café"\nconst next = "café"'
+          const unicodeFile = path.join(srcDir, "unicode.ts")
+          yield* fs.writeFileString(unicodeFile, unicodeText)
+          const cafeOffset = Buffer.byteLength('const label = "', "utf8")
+          const cafeByteLen = Buffer.byteLength("café", "utf8") // 5 bytes, 4 UTF-16 code units
+          const multiSpanLen = Buffer.byteLength('café"\nconst next = "café', "utf8")
+          const unicodeJson = JSON.stringify({
+            diagnostics: [
+              {
+                message: "Single-line multibyte span",
+                code: "eslint(no-unused-vars)",
+                severity: "warning",
+                filename: "packages/web/src/unicode.ts",
+                labels: [
+                  {
+                    span: {
+                      offset: cafeOffset,
+                      length: cafeByteLen,
+                      line: 1,
+                      column: cafeOffset + 1,
+                    },
+                  },
+                ],
+              },
+              {
+                message: "Multiline multibyte span",
+                code: "eslint(no-unused-vars)",
+                severity: "warning",
+                filename: "packages/web/src/unicode.ts",
+                labels: [
+                  {
+                    span: {
+                      offset: cafeOffset,
+                      length: multiSpanLen,
+                      line: 1,
+                      column: cafeOffset + 1,
+                    },
+                  },
+                ],
+              },
+            ],
+            number_of_files: 1,
+          })
+          const unicodeDiags = yield* parseOxlintReportJson(unicodeJson, pkgDir, {
+            inputBaseDir: rootDir,
+          })
+          assert.strictEqual(unicodeDiags[0]?.endLine, 1)
+          assert.strictEqual(unicodeDiags[0]?.endColumn, cafeOffset + 1 + cafeByteLen)
+          assert.strictEqual(unicodeDiags[1]?.endLine, 2)
+          assert.strictEqual(
+            unicodeDiags[1]?.endColumn,
+            Buffer.byteLength('const next = "café', "utf8") + 1,
+          )
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   )
@@ -361,6 +416,23 @@ describe("Oxlint support and multi-linter orchestration", () => {
         if (biomeAny !== "skip") {
           assert.strictEqual(biomeAny.handlerId, "ts/no-explicit-any")
           assert.isTrue(biomeAny.plan.avoid?.includes("biome-ignore") === true)
+        }
+
+        // Multi-linter run emits linter-neutral rule guide copy instead of Biome-only advice
+        const multiLinterAny = planDiagnostic(
+          oxlintDiagInput({
+            category: "lint/suspicious/noExplicitAny",
+            linter: "biome",
+            activeLinters: ["biome", "oxlint"],
+          }),
+          handlers,
+        )
+        assert.notStrictEqual(multiLinterAny, "skip")
+        if (multiLinterAny !== "skip") {
+          assert.isTrue(
+            multiLinterAny.plan.avoid?.includes("inline linter-ignore comments") === true,
+          )
+          assert.isFalse(multiLinterAny.plan.avoid?.includes("biome-ignore") === true)
         }
 
         for (const bannedCategory of [

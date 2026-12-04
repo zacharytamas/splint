@@ -22,6 +22,17 @@ export const LINTER_METADATA: Readonly<Record<LinterKind, LinterMetadata>> = {
   },
 }
 
+const NEUTRAL_LINTER_METADATA: LinterMetadata = {
+  ignoreDirective: "blind inline linter-ignore comments",
+  inlineIgnoreComment: "inline linter-ignore comments",
+  exemptionConfig: "linter config `overrides` + `splint.config.ts`",
+}
+
+export const resolveLinterMetadata = (linters: ReadonlyArray<LinterKind>): LinterMetadata => {
+  const soleLinter = linters.length === 1 ? linters[0] : undefined
+  return soleLinter !== undefined ? LINTER_METADATA[soleLinter] : NEUTRAL_LINTER_METADATA
+}
+
 export class LintDiagnostic extends Schema.Class<LintDiagnostic, { readonly brand: unique symbol }>(
   "splint/domain/LintDiagnostic",
 )({

@@ -1,4 +1,4 @@
-import { DEFAULT_NEARBY_TYPE_SCOPES, LINTER_METADATA } from "../domain.js"
+import { DEFAULT_NEARBY_TYPE_SCOPES, resolveLinterMetadata } from "../domain.js"
 import { type DiagnosticHandler, defineHandler, evidence, type SplintPreset } from "../handlers.js"
 
 const HIGH_WEIGHT = 3
@@ -30,7 +30,7 @@ const TYPESCRIPT_BOUNDARY_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
       title: "Do not assert (`as T`) without runtime proof",
       intent:
         "Type assertions bypass TypeScript's typechecker without performing any runtime check. If the underlying data drifts or comes from untrusted I/O, the lie propagates silently until it crashes far from the source.",
-      avoid: `Do not chain casts (\`as unknown as T\`), launder casts through generic \`<T>(x: T): T\` wrappers (\`return ... as T\`), or add ${LINTER_METADATA[diag.linter].inlineIgnoreComment}.`,
+      avoid: `Do not chain casts (\`as unknown as T\`), launder casts through generic \`<T>(x: T): T\` wrappers (\`return ... as T\`), or add ${resolveLinterMetadata(diag.activeLinters ?? [diag.linter]).inlineIgnoreComment}.`,
       preferred:
         "Validate/decode untrusted data once at the I/O boundary using the repo's schema/validation library (e.g. Zod, Effect Schema, Valibot) or tighten upstream types so TypeScript proves compatibility without `as`.",
       remediationHint:
@@ -46,7 +46,7 @@ const TYPESCRIPT_BOUNDARY_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
       title: "Never use `any` as an escape hatch",
       intent:
         "`any` disables typechecking transitively across every expression and caller that touches the value, destroying compile-time guarantees across file boundaries.",
-      avoid: `Do not blindly replace \`any\` with \`unknown\` on a public return type or silence with ${LINTER_METADATA[diag.linter].inlineIgnoreComment}.`,
+      avoid: `Do not blindly replace \`any\` with \`unknown\` on a public return type or silence with ${resolveLinterMetadata(diag.activeLinters ?? [diag.linter]).inlineIgnoreComment}.`,
       preferred:
         "Model the concrete domain type or generic parameter; for untrusted external data, accept `unknown` strictly at the parser boundary and decode into a named schema/type immediately.",
       remediationHint:
@@ -349,7 +349,7 @@ const ANTI_SLOP_PLUGIN_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
         "Returning `unknown` across a module boundary pushes parsing responsibility onto every inbound caller, multiplying ad-hoc casts and `typeof` checks across the codebase.",
       avoid:
         "Do not change the return type to `any`, `Record<string, unknown>`, or `object`; do not evade the rule with out-parameters (`resolveInto(..., out)`) or generic `<T>(x: T): T` cast wrappers (`return ... as T`).",
-      preferred: `Decode and validate inside this function using a domain schema/type so every inbound caller receives a concrete contract. If this is an intentionally generic low-level boundary, propose a scoped exemption (${LINTER_METADATA[diag.linter].exemptionConfig}) instead of contorting the signature.`,
+      preferred: `Decode and validate inside this function using a domain schema/type so every inbound caller receives a concrete contract. If this is an intentionally generic low-level boundary, propose a scoped exemption (${resolveLinterMetadata(diag.activeLinters ?? [diag.linter]).exemptionConfig}) instead of contorting the signature.`,
       remediationHint:
         "Parse and validate inside this exported function using a domain schema/type so every inbound caller receives a concrete contract.",
       evidence: BOUNDARY_EVIDENCE,

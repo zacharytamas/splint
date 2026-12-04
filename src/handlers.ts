@@ -15,6 +15,7 @@ export interface DiagnosticInput {
   readonly sourceLine: string | null
   readonly linter: LinterKind
   readonly help: string | null
+  readonly activeLinters?: ReadonlyArray<LinterKind> | undefined
 }
 
 export type EvidenceRequest =

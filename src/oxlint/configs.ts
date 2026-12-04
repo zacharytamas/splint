@@ -1,10 +1,12 @@
+export type OxlintBuiltinPlugin = "typescript"
+
 export interface OxlintConfigPreset {
-  readonly plugins?: ReadonlyArray<string> | undefined
-  readonly jsPlugins?: ReadonlyArray<string> | undefined
-  readonly options?: {
-    readonly typeAware?: boolean | undefined
+  plugins?: Array<OxlintBuiltinPlugin>
+  jsPlugins?: Array<string>
+  options?: {
+    typeAware?: boolean
   }
-  readonly rules: Readonly<Record<string, "error" | "warn" | "off">>
+  rules: Record<string, "error" | "warn" | "off">
 }
 
 const TYPESCRIPT_BOUNDARY_RULES: Readonly<Record<string, "error">> = {

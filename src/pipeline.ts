@@ -368,6 +368,7 @@ export const hydrateDiagnostics = Effect.fn("splint.hydrateDiagnostics")(functio
       sourceLine,
       linter: rawDiag.linter,
       help: rawDiag.help,
+      activeLinters: params.linters.length > 0 ? params.linters : [rawDiag.linter],
     }
 
     const matchResult = yield* planDiagnosticEffect(diagInput, handlers, params.configSource)

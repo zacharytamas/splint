@@ -363,6 +363,11 @@ describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
                   ]),
                   "public",
                 ),
+                propDef(
+                  id("client"),
+                  objExpr([prop(id("load"), arrowFn(returnType(unknownType)))]),
+                  "public",
+                ),
                 propDef(id("privateField"), arrowFn(returnType(unknownType)), "private"),
                 abstractMethodDef(id("abstractFetch"), returnType(unknownType), "public"),
                 methodDef(id("internal"), fnExpr(returnType(unknownType)), "private"),
@@ -385,6 +390,10 @@ describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
                         call(member(id("Effect"), id("fnUntraced")), [
                           fnExpr(returnType(effectFnReturnUnknown)),
                         ]),
+                      ),
+                      prop(
+                        id("users"),
+                        objExpr([prop(id("load"), arrowFn(returnType(unknownType)))]),
                       ),
                     ]),
                     typeRef(id("const")),
@@ -409,7 +418,7 @@ describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
         }
 
         visitor.Program?.(program)
-        assert.strictEqual(messages.length, 11)
+        assert.strictEqual(messages.length, 13)
         assert.isTrue(messages.every((m) => m.includes("exposes `unknown` to its caller")))
       }),
   )
@@ -434,6 +443,23 @@ describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
       assert.deepStrictEqual(typeAwareJson, oxlintConfigs.typeAware())
       assert.deepStrictEqual(antiSlopJson, oxlintConfigs.antiSlop())
       assert.deepStrictEqual(antiSlopJson.jsPlugins, [OXLINT_ANTI_SLOP_PLUGIN_SPECIFIER])
+
+      // Verify compile-time assignability to Oxlint's mutable, literal-constrained `OxlintConfig` contract
+      interface OxlintDefineConfigContract {
+        plugins?: Array<"eslint" | "typescript" | "unicorn">
+        jsPlugins?: Array<string | { name: string; specifier: string }>
+        options?: { typeAware?: boolean }
+        rules?: Record<string, "error" | "warn" | "off">
+        extends?: Array<OxlintDefineConfigContract>
+      }
+      const configExample: OxlintDefineConfigContract = {
+        extends: [
+          oxlintConfigs.typescriptBoundary(),
+          oxlintConfigs.typeAware(),
+          oxlintConfigs.antiSlop(),
+        ],
+      }
+      assert.strictEqual(configExample.extends?.length, 3)
     }).pipe(Effect.provide(NodeServices.layer)),
   )
 

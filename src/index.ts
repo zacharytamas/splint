@@ -3,6 +3,7 @@ export * from "./domain.js"
 export * from "./handlers.js"
 export {
   OXLINT_ANTI_SLOP_PLUGIN_SPECIFIER,
+  type OxlintBuiltinPlugin,
   type OxlintConfigPreset,
   oxlintConfigs,
 } from "./oxlint/configs.js"

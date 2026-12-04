@@ -1,9 +1,9 @@
 import { Context, Layer, Schema } from "effect"
 import {
-  LINTER_METADATA,
   type LinterKind,
   type RankedSymbolPacket,
   type RuleGuideEntry,
+  resolveLinterMetadata,
   SharedEvidence,
   SplintReport,
 } from "../domain.js"
@@ -54,17 +54,10 @@ const formatRulesShort = (rules: ReadonlyArray<string>): string =>
 const formatLinterPhrasing = (
   linters: ReadonlyArray<LinterKind>,
 ): { readonly ignoreDirective: string; readonly exemptionConfig: string } => {
-  const soleLinter = linters.length === 1 ? linters[0] : undefined
-  if (soleLinter !== undefined) {
-    const meta = LINTER_METADATA[soleLinter]
-    return {
-      ignoreDirective: meta.ignoreDirective,
-      exemptionConfig: meta.exemptionConfig,
-    }
-  }
+  const meta = resolveLinterMetadata(linters)
   return {
-    ignoreDirective: "blind inline linter-ignore comments",
-    exemptionConfig: "linter config `overrides` + `splint.config.ts`",
+    ignoreDirective: meta.ignoreDirective,
+    exemptionConfig: meta.exemptionConfig,
   }
 }
 

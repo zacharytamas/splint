@@ -314,7 +314,9 @@ const checkExportedClassMethods = (clsNode: ClassLikeNode, context: RuleContext)
         continue
       }
       if (member.value !== undefined && member.value !== null && isAstNode(member.value)) {
-        checkExportedCallableValue(member.value, member, context)
+        if (!checkExportedCallableValue(member.value, member, context)) {
+          checkExportedValueExpression(member.value, context)
+        }
       }
     }
   }
@@ -334,7 +336,9 @@ const checkExportedValueExpression = (expr: AstNode, context: RuleContext): void
       if (!isProperty(prop)) {
         continue
       }
-      checkExportedCallableValue(prop.value, prop, context)
+      if (!checkExportedCallableValue(prop.value, prop, context)) {
+        checkExportedValueExpression(prop.value, context)
+      }
     }
   }
 }
