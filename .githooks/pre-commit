@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+if [[ -x "$repo_root/node_modules/.bin/biome" ]]; then
+  biome_cmd=("$repo_root/node_modules/.bin/biome")
+elif command -v pnpm >/dev/null 2>&1; then
+  biome_cmd=(pnpm exec biome)
+else
+  echo "pre-commit: biome binary not found (run \`pnpm install\` first)." >&2
+  exit 1
+fi
+
+fully_staged=()
+partially_staged=()
+
+while IFS= read -r -d '' file; do
+  if git diff --quiet -- "$file"; then
+    fully_staged+=("$file")
+  else
+    partially_staged+=("$file")
+  fi
+done < <(git diff --cached --name-only --diff-filter=ACMR -z)
+
+if (( ${#fully_staged[@]} == 0 && ${#partially_staged[@]} == 0 )); then
+  exit 0
+fi
+
+if (( ${#fully_staged[@]} > 0 )); then
+  "${biome_cmd[@]}" check --write --no-errors-on-unmatched "${fully_staged[@]}"
+  git add -- "${fully_staged[@]}"
+fi
+
+if (( ${#partially_staged[@]} > 0 )); then
+  "${biome_cmd[@]}" check --no-errors-on-unmatched "${partially_staged[@]}"
+fi
