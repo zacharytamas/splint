@@ -11,7 +11,7 @@ Before writing or modifying any Effect code in this repository, read:
 Key conventions:
 
 - Use Effect v4 (`effect` 4.x) APIs: `Context.Service`, `Schema.TaggedError`, `Schema.Class`, `Effect.fn`, `Effect.fnUntraced`, `ChildProcess`/`ChildProcessSpawner` from `effect/process`, and `Command`/`Argument`/`Flag` from `effect/cli`.
-- Parse all external/untrusted JSON (Biome diagnostics, CodeGraph worker output) through Effect `Schema` — never `JSON.parse(...) as T`.
+- Parse all external/untrusted JSON (Biome/Oxlint diagnostics, CodeGraph worker output) through Effect `Schema` — never `JSON.parse(...) as T`.
 - Use Effect `Predicate` helpers (`Predicate.isObject`, `Predicate.isString`, `Predicate.isFunction`, `Predicate.hasProperty`) instead of ad-hoc `typeof` checks.
 - Avoid raw `try/catch` inside `Effect.gen` / `Effect.fn`; wrap throwing code in `Effect.try` or `Effect.tryPromise` and recover with `Effect.catchTag`.
 
@@ -38,4 +38,4 @@ Do not weaken or disable anti-slop rules to bypass diagnostics — fix the under
 pnpm test
 ```
 
-Use `MockCodeGraphLayer`, `BiomeService.layerMock`, and `GitDiffService.layerMock` for fast deterministic unit tests; never use `vi.mock` (rejected by `no-module-mocking.grit`).
+Use `MockCodeGraphLayer`, `LinterService.layerMock`, `BiomeService.layerMock`, `OxlintService.layerMock`, and `GitDiffService.layerMock` for fast deterministic unit tests; never use `vi.mock` (rejected by `no-module-mocking.grit`).
