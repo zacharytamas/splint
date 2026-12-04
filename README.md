@@ -344,17 +344,19 @@ Built with **Effect v4** (`effect`), **TypeScript 7**, and **`@effect/tsgo`**:
 
 ```bash
 pnpm install
-pnpm typecheck   # TypeScript 7 + Effect Language Service (@effect/tsgo)
-pnpm lint        # Biome formatting + dogfooded anti-slop GritQL rules
-pnpm build       # Compile src/ -> dist/
-pnpm test        # @effect/vitest unit, MockCodeGraphLayer, rule, and e2e tests
+pnpm typecheck      # TypeScript 7 + Effect Language Service (@effect/tsgo)
+pnpm lint           # Biome formatting + dogfooded anti-slop GritQL rules
+pnpm build          # Clean & compile src/ -> dist/
+pnpm test           # @effect/vitest unit, MockCodeGraphLayer, rule, and e2e tests
+pnpm verify:pack    # publint, attw, tarball audit, and isolated consumer smoke test
+pnpm release:check  # Full pre-release verification suite
 
 # Try against the included fixture repo
 node dist/cli.js rank fixtures/sample-app
 node dist/cli.js check fixtures/sample-app --format agent-md --limit 5 --exit-zero
 ```
 
-See [AGENTS.md](./AGENTS.md) for Effect v4 conventions and agent guidelines.
+See [AGENTS.md](./AGENTS.md) for Effect v4 conventions and agent guidelines, and [RELEASING.md](./RELEASING.md) for the Changesets versioning and npm Trusted Publishing workflow.
 
 ---
 

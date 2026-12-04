@@ -53,6 +53,7 @@
     "./oxlint/anti-slop": "./tools/oxlint/anti-slop.json"
   },
   "files": [
+    "CHANGELOG.md",
     "LICENSE",
     "README.md",
     "biome-manifest.json",
@@ -63,14 +64,22 @@
     "splint": "./dist/cli.js"
   },
   "scripts": {
-    "build": "effect-tsgo tsc -p tsconfig.build.json && chmod +x dist/cli.js",
+    "clean": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true })\"",
+    "build": "pnpm clean && effect-tsgo tsc -p tsconfig.build.json && chmod +x dist/cli.js",
     "typecheck": "effect-tsgo tsc --noEmit",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "test": "vitest run",
     "dev": "tsx src/cli.ts",
+    "verify:pack": "node scripts/verify-pack.mjs",
+    "changeset": "changeset",
+    "changeset:status": "changeset status",
+    "version-packages": "changeset version",
+    "release:check": "pnpm typecheck && pnpm lint && pnpm build && pnpm test && pnpm verify:pack",
+    "release:plan": "changeset publish-plan",
+    "release:publish": "changeset publish",
     "prepare": "(test -x ./node_modules/.bin/effect-tsgo && effect-tsgo patch --typescript --no-oxlint || true) && (git rev-parse --is-inside-work-tree >/dev/null 2>&1 && git config core.hooksPath .githooks || true)",
-    "prepublishOnly": "pnpm typecheck && pnpm lint && pnpm build && pnpm test"
+    "prepublishOnly": "pnpm typecheck && pnpm lint && pnpm build && pnpm test && pnpm verify:pack"
   },
   "dependencies": {
     "@biomejs/biome": "^2.6.9",
@@ -80,9 +89,13 @@
     "tsx": "^4.19.3"
   },
   "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
+    "@changesets/changelog-github": "^2.0.1",
+    "@changesets/cli": "^3.1.0",
     "@effect/tsgo": "0.74.1",
     "@effect/vitest": "^4.2.0",
     "@types/node": "^22.12.0",
+    "publint": "^0.3.25",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   }
