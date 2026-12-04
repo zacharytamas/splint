@@ -1,7 +1,7 @@
 {
   "name": "@zacharytamas/splint",
   "version": "0.2.0",
-  "description": "Rule-aware Biome diagnostic hydration CLI backed by CodeGraph for coding agents",
+  "description": "Rule-aware linter diagnostic hydration CLI (Biome & Oxlint) backed by CodeGraph for coding agents",
   "license": "MIT",
   "author": "Zachary Tamas",
   "repository": {
@@ -14,6 +14,7 @@
   },
   "keywords": [
     "biome",
+    "oxlint",
     "gritql",
     "codegraph",
     "linter",
@@ -38,7 +39,18 @@
     "./biome": "./biome-manifest.json",
     "./biome/anti-slop": "./tools/biome/anti-slop/preset.json",
     "./biome/anti-slop-strict": "./tools/biome/anti-slop/strict.json",
-    "./biome/typescript-boundary": "./tools/biome/typescript-boundary/preset.json"
+    "./biome/typescript-boundary": "./tools/biome/typescript-boundary/preset.json",
+    "./oxlint/plugin": {
+      "types": "./dist/oxlint/plugin.d.ts",
+      "default": "./dist/oxlint/plugin.js"
+    },
+    "./oxlint/configs": {
+      "types": "./dist/oxlint/configs.d.ts",
+      "default": "./dist/oxlint/configs.js"
+    },
+    "./oxlint/typescript-boundary": "./tools/oxlint/typescript-boundary.json",
+    "./oxlint/type-aware": "./tools/oxlint/type-aware.json",
+    "./oxlint/anti-slop": "./tools/oxlint/anti-slop.json"
   },
   "files": [
     "LICENSE",

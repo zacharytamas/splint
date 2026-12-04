@@ -27,6 +27,8 @@ const sampleDiag = (overrides?: Partial<DiagnosticInput>): DiagnosticInput => ({
   severity: "error",
   message: "Avoid unsafe type assertions.",
   sourceLine: "return x as Foo",
+  linter: "biome",
+  help: null,
   ...overrides,
 })
 

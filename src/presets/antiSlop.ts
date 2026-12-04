@@ -1,7 +1,8 @@
-import { DEFAULT_NEARBY_TYPE_SCOPES } from "../domain.js"
+import { DEFAULT_NEARBY_TYPE_SCOPES, LINTER_METADATA } from "../domain.js"
 import { type DiagnosticHandler, defineHandler, evidence, type SplintPreset } from "../handlers.js"
 
 const HIGH_WEIGHT = 3
+const ELEVATED_WEIGHT = 2
 const MEDIUM_WEIGHT = 1
 const LOW_WEIGHT = 0.5
 
@@ -22,15 +23,14 @@ const LOCAL_EVIDENCE = [evidence.enclosingSymbol()] as const
 
 const TYPESCRIPT_BOUNDARY_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
   defineHandler({
-    id: "biome/noUnsafeTypeAssertion",
-    match: "lint/nursery/noUnsafeTypeAssertion",
+    id: "ts/no-unsafe-type-assertion",
+    match: ["lint/nursery/noUnsafeTypeAssertion", "typescript/no-unsafe-type-assertion"],
     weight: HIGH_WEIGHT,
-    plan: () => ({
+    plan: (diag) => ({
       title: "Do not assert (`as T`) without runtime proof",
       intent:
         "Type assertions bypass TypeScript's typechecker without performing any runtime check. If the underlying data drifts or comes from untrusted I/O, the lie propagates silently until it crashes far from the source.",
-      avoid:
-        "Do not chain casts (`as unknown as T`), launder casts through generic `<T>(x: T): T` wrappers (`return ... as T`), or add `// biome-ignore`.",
+      avoid: `Do not chain casts (\`as unknown as T\`), launder casts through generic \`<T>(x: T): T\` wrappers (\`return ... as T\`), or add ${LINTER_METADATA[diag.linter].inlineIgnoreComment}.`,
       preferred:
         "Validate/decode untrusted data once at the I/O boundary using the repo's schema/validation library (e.g. Zod, Effect Schema, Valibot) or tighten upstream types so TypeScript proves compatibility without `as`.",
       remediationHint:
@@ -39,15 +39,14 @@ const TYPESCRIPT_BOUNDARY_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
     }),
   }),
   defineHandler({
-    id: "biome/noExplicitAny",
-    match: "lint/suspicious/noExplicitAny",
+    id: "ts/no-explicit-any",
+    match: ["lint/suspicious/noExplicitAny", "typescript/no-explicit-any"],
     weight: HIGH_WEIGHT,
-    plan: () => ({
+    plan: (diag) => ({
       title: "Never use `any` as an escape hatch",
       intent:
         "`any` disables typechecking transitively across every expression and caller that touches the value, destroying compile-time guarantees across file boundaries.",
-      avoid:
-        "Do not blindly replace `any` with `unknown` on a public return type or silence with `biome-ignore`.",
+      avoid: `Do not blindly replace \`any\` with \`unknown\` on a public return type or silence with ${LINTER_METADATA[diag.linter].inlineIgnoreComment}.`,
       preferred:
         "Model the concrete domain type or generic parameter; for untrusted external data, accept `unknown` strictly at the parser boundary and decode into a named schema/type immediately.",
       remediationHint:
@@ -56,8 +55,8 @@ const TYPESCRIPT_BOUNDARY_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
     }),
   }),
   defineHandler({
-    id: "biome/noNonNullAssertion",
-    match: "lint/style/noNonNullAssertion",
+    id: "ts/no-non-null-assertion",
+    match: ["lint/style/noNonNullAssertion", "typescript/no-non-null-assertion"],
     weight: HIGH_WEIGHT,
     plan: () => ({
       title: "Handle absence explicitly instead of using `!`",
@@ -72,8 +71,8 @@ const TYPESCRIPT_BOUNDARY_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
     }),
   }),
   defineHandler({
-    id: "biome/noMisleadingReturnType",
-    match: "lint/nursery/noMisleadingReturnType",
+    id: "ts/no-misleading-return-type",
+    match: ["lint/nursery/noMisleadingReturnType"],
     weight: HIGH_WEIGHT,
     plan: () => ({
       title: "Keep declared return types honest and specific",
@@ -88,8 +87,13 @@ const TYPESCRIPT_BOUNDARY_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
     }),
   }),
   defineHandler({
-    id: "biome/noBannedTypes",
-    match: "lint/complexity/noBannedTypes",
+    id: "ts/no-banned-types",
+    match: [
+      "lint/complexity/noBannedTypes",
+      "typescript/no-empty-object-type",
+      "typescript/no-wrapper-object-types",
+      "typescript/no-unsafe-function-type",
+    ],
     weight: MEDIUM_WEIGHT,
     plan: () => ({
       title: "Reject vacuous or boxed wrapper types (`{}`, `Object`, `Function`, `String`)",
@@ -104,8 +108,8 @@ const TYPESCRIPT_BOUNDARY_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
     }),
   }),
   defineHandler({
-    id: "biome/noUselessTypeConstraint",
-    match: "lint/complexity/noUselessTypeConstraint",
+    id: "ts/no-useless-type-constraint",
+    match: ["lint/complexity/noUselessTypeConstraint", "typescript/no-unnecessary-type-constraint"],
     weight: MEDIUM_WEIGHT,
     plan: () => ({
       title: "Remove vacuous generic constraints (`extends unknown` / `extends any`)",
@@ -119,8 +123,8 @@ const TYPESCRIPT_BOUNDARY_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
     }),
   }),
   defineHandler({
-    id: "biome/useAsConstAssertion",
-    match: "lint/style/useAsConstAssertion",
+    id: "ts/prefer-as-const",
+    match: ["lint/style/useAsConstAssertion", "typescript/prefer-as-const"],
     weight: MEDIUM_WEIGHT,
     plan: () => ({
       title: "Prefer `as const` over redundant literal type assertions",
@@ -132,8 +136,8 @@ const TYPESCRIPT_BOUNDARY_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
     }),
   }),
   defineHandler({
-    id: "biome/useReduceTypeParameter",
-    match: "lint/style/useReduceTypeParameter",
+    id: "ts/prefer-reduce-type-parameter",
+    match: ["lint/style/useReduceTypeParameter", "typescript/prefer-reduce-type-parameter"],
     weight: MEDIUM_WEIGHT,
     plan: () => ({
       title: "Type `Array.reduce` via its generic parameter, not an initial-value cast",
@@ -147,12 +151,177 @@ const TYPESCRIPT_BOUNDARY_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
       evidence: LOCAL_EVIDENCE,
     }),
   }),
+  // Additional Oxlint / TypeScript-ESLint boundary rules (including type-aware rules)
+  defineHandler({
+    id: "ts/no-unsafe-return",
+    match: ["typescript/no-unsafe-return"],
+    weight: HIGH_WEIGHT,
+    plan: () => ({
+      title: "Never return an `any`-typed value across a function boundary",
+      intent:
+        "Returning an untyped `any` value silently infects the function's contract and every inbound caller downstream.",
+      avoid: "Do not cast the return expression with `as T` without validating it first.",
+      preferred:
+        "Fix the upstream callee or decode the untrusted value into a concrete domain schema/type before returning.",
+      remediationHint:
+        "Validate/decode the returned value into a concrete domain contract or fix the `any`-producing callee.",
+      evidence: BOUNDARY_EVIDENCE,
+    }),
+  }),
+  defineHandler({
+    id: "ts/no-unsafe-assignment",
+    match: ["typescript/no-unsafe-assignment"],
+    weight: HIGH_WEIGHT,
+    plan: () => ({
+      title: "Do not assign `any`-typed values into typed variables or properties",
+      intent:
+        "Assigning `any` into a typed binding silently bypasses static typechecking and lets invalid runtime shapes leak into domain state.",
+      avoid: "Do not launder the `any` through a cast (`as T`) or annotate the target as `any`.",
+      preferred:
+        "Type the producing helper/expression properly, or parse untrusted I/O at the boundary with a runtime schema.",
+      remediationHint:
+        "Eliminate the upstream `any` or decode the value through a runtime schema before assigning.",
+      evidence: BOUNDARY_EVIDENCE,
+    }),
+  }),
+  defineHandler({
+    id: "ts/no-unsafe-argument",
+    match: ["typescript/no-unsafe-argument"],
+    weight: HIGH_WEIGHT,
+    plan: () => ({
+      title: "Do not pass `any`-typed arguments across call boundaries",
+      intent:
+        "Passing `any` into a typed callee defeats parameter checking at the call boundary and pushes runtime failures inside the callee.",
+      avoid: "Do not cast the argument with `as ParamType` without validating it.",
+      preferred:
+        "Tighten the argument's upstream type or validate/decode it into the callee's expected domain contract first.",
+      remediationHint:
+        "Provide a concretely typed argument by fixing its upstream source or decoding it before the call.",
+      evidence: BOUNDARY_EVIDENCE,
+    }),
+  }),
+  defineHandler({
+    id: "ts/no-unsafe-call",
+    match: ["typescript/no-unsafe-call"],
+    weight: HIGH_WEIGHT,
+    plan: () => ({
+      title: "Do not invoke `any`-typed values as functions",
+      intent:
+        "Calling an `any` value checks neither that it is callable nor its argument and return contracts.",
+      avoid: "Do not cast to `Function` or `(...args: any[]) => any`.",
+      preferred:
+        "Type the target with an explicit function signature or concrete interface method before invoking it.",
+      remediationHint:
+        "Give the callee an explicit typed function or method signature before calling it.",
+      evidence: CALLER_CALLEE_EVIDENCE,
+    }),
+  }),
+  defineHandler({
+    id: "ts/no-unsafe-member-access",
+    match: ["typescript/no-unsafe-member-access"],
+    weight: HIGH_WEIGHT,
+    plan: () => ({
+      title: "Do not read or index properties on `any`-typed values",
+      intent:
+        "Property access on `any` hides typos and schema drift while propagating `any` to every downstream expression.",
+      avoid: "Do not cast the receiver to `Record<string, unknown>` or `any`.",
+      preferred:
+        "Decode the receiver into a named domain interface/schema at the boundary, or type the upstream helper.",
+      remediationHint:
+        "Type or decode the receiver into a named domain contract before accessing its properties.",
+      evidence: BOUNDARY_EVIDENCE,
+    }),
+  }),
+  defineHandler({
+    id: "ts/no-floating-promises",
+    match: ["typescript/no-floating-promises"],
+    weight: HIGH_WEIGHT,
+    plan: () => ({
+      title: "Handle every Promise explicitly (await, return, or attach error handling)",
+      intent:
+        "Unawaited Promises silently swallow or crash with unhandled rejections and create race conditions across caller/callee lifecycles.",
+      avoid: "Do not blindly slap `void` on a fallible async operation to silence the warning.",
+      preferred:
+        "Await or return the Promise to the caller, or explicitly attach structured error handling / supervision.",
+      remediationHint: "Await or return the Promise, or explicitly handle its rejection path.",
+      evidence: CALLER_CALLEE_EVIDENCE,
+    }),
+  }),
+  defineHandler({
+    id: "ts/no-misused-promises",
+    match: ["typescript/no-misused-promises"],
+    weight: HIGH_WEIGHT,
+    plan: () => ({
+      title: "Do not pass Promises where synchronous booleans or void callbacks are expected",
+      intent:
+        "Using a Promise in a conditional is always truthy, and passing an async callback where a void function is expected drops rejections.",
+      avoid: "Do not cast the async callback to `() => void` to bypass checking.",
+      preferred:
+        "Await the Promise before branching, or wrap async callbacks with explicit error handling matching the callee's contract.",
+      remediationHint:
+        "Await the Promise before using its value, or align the callback's async error handling with the callee contract.",
+      evidence: CALLER_CALLEE_EVIDENCE,
+    }),
+  }),
+  defineHandler({
+    id: "ts/explicit-module-boundary-types",
+    match: ["typescript/explicit-module-boundary-types"],
+    weight: ELEVATED_WEIGHT,
+    plan: () => ({
+      title: "Declare explicit parameter and return types on exported APIs",
+      intent:
+        "Explicit contracts on exported functions prevent accidental signature drift across files and make caller expectations self-documenting.",
+      avoid:
+        "Do not annotate exported boundaries with `any`, `unknown`, or `object` just to satisfy the rule.",
+      preferred:
+        "Declare concrete domain parameter and return types (using nearby or shared contract types).",
+      remediationHint:
+        "Add explicit, concrete parameter and return type annotations to this exported boundary.",
+      evidence: BOUNDARY_EVIDENCE,
+    }),
+  }),
+  defineHandler({
+    id: "ts/switch-exhaustiveness-check",
+    match: ["typescript/switch-exhaustiveness-check"],
+    weight: ELEVATED_WEIGHT,
+    plan: () => ({
+      title: "Handle every variant of a discriminated union exhaustively",
+      intent:
+        "Non-exhaustive `switch` statements silently skip newly added union variants instead of failing at compile time.",
+      avoid:
+        "Do not add a catch-all `default: return undefined` that hides unhandled domain variants.",
+      preferred:
+        "Handle every union case explicitly and verify exhaustiveness (e.g. via a `never` check) against the union definition.",
+      remediationHint:
+        "Add explicit `case` branches for all remaining union variants instead of silently ignoring them.",
+      evidence: BOUNDARY_EVIDENCE,
+    }),
+  }),
+  defineHandler({
+    id: "ts/only-throw-error",
+    match: ["typescript/only-throw-error", "typescript/prefer-promise-reject-errors"],
+    weight: ELEVATED_WEIGHT,
+    plan: () => ({
+      title: "Throw or reject with typed Error objects, not raw primitives",
+      intent:
+        "Throwing strings or arbitrary literals loses stack traces and breaks structured error handling in callers.",
+      avoid: "Do not throw plain strings, numbers, or untyped object bags.",
+      preferred:
+        "Throw a domain `Error` subclass (or return a typed `Schema.TaggedError` / `Result` across the boundary).",
+      remediationHint:
+        "Throw/reject with an `Error` instance or return a typed domain error instead of a raw literal.",
+      evidence: CALLER_CALLEE_EVIDENCE,
+    }),
+  }),
 ]
 
 const ANTI_SLOP_PLUGIN_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
   defineHandler({
     id: "anti-slop/no-chained-type-assertions",
-    match: { category: "plugin", message: "assertion chain discards type evidence" },
+    match: [
+      "anti-slop/no-chained-type-assertions",
+      { category: "plugin", message: "assertion chain discards type evidence" },
+    ],
     weight: HIGH_WEIGHT,
     plan: () => ({
       title: "Eliminate chained type assertions (`as unknown as T`)",
@@ -169,16 +338,18 @@ const ANTI_SLOP_PLUGIN_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
   }),
   defineHandler({
     id: "anti-slop/no-unknown-returns",
-    match: { category: "plugin", message: "exposes `unknown` to its caller" },
+    match: [
+      "anti-slop/no-unknown-returns",
+      { category: "plugin", message: "exposes `unknown` to its caller" },
+    ],
     weight: HIGH_WEIGHT,
-    plan: () => ({
+    plan: (diag) => ({
       title: "Never return `unknown` (or `Promise<unknown>`) from exported APIs",
       intent:
         "Returning `unknown` across a module boundary pushes parsing responsibility onto every inbound caller, multiplying ad-hoc casts and `typeof` checks across the codebase.",
       avoid:
         "Do not change the return type to `any`, `Record<string, unknown>`, or `object`; do not evade the rule with out-parameters (`resolveInto(..., out)`) or generic `<T>(x: T): T` cast wrappers (`return ... as T`).",
-      preferred:
-        "Decode and validate inside this function using a domain schema/type so every inbound caller receives a concrete contract. If this is an intentionally generic low-level boundary, propose a scoped exemption (`biome.json` `overrides` + `splint.config.ts`) instead of contorting the signature.",
+      preferred: `Decode and validate inside this function using a domain schema/type so every inbound caller receives a concrete contract. If this is an intentionally generic low-level boundary, propose a scoped exemption (${LINTER_METADATA[diag.linter].exemptionConfig}) instead of contorting the signature.`,
       remediationHint:
         "Parse and validate inside this exported function using a domain schema/type so every inbound caller receives a concrete contract.",
       evidence: BOUNDARY_EVIDENCE,
@@ -186,7 +357,10 @@ const ANTI_SLOP_PLUGIN_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
   }),
   defineHandler({
     id: "anti-slop/no-json-parse-assertion",
-    match: { category: "plugin", message: "Avoid asserting `JSON.parse(...)` directly" },
+    match: [
+      "anti-slop/no-json-parse-assertion",
+      { category: "plugin", message: "Avoid asserting `JSON.parse(...)` directly" },
+    ],
     weight: HIGH_WEIGHT,
     plan: () => ({
       title: "Validate `JSON.parse(...)` instead of casting it (`as T`)",
@@ -201,7 +375,10 @@ const ANTI_SLOP_PLUGIN_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
   }),
   defineHandler({
     id: "anti-slop/no-try-catch-in-effect-gen",
-    match: { category: "plugin", message: "Avoid raw `try/catch` inside `Effect.gen`" },
+    match: [
+      "anti-slop/no-try-catch-in-effect-gen",
+      { category: "plugin", message: "Avoid raw `try/catch` inside `Effect.gen`" },
+    ],
     weight: HIGH_WEIGHT,
     plan: () => ({
       title:
@@ -336,7 +513,10 @@ const ANTI_SLOP_PLUGIN_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
   }),
   defineHandler({
     id: "anti-slop/no-module-mocking",
-    match: { category: "plugin", message: "Replace module mocking with dependency injection" },
+    match: [
+      "anti-slop/no-module-mocking",
+      { category: "plugin", message: "Replace module mocking with dependency injection" },
+    ],
     weight: MEDIUM_WEIGHT,
     plan: () => ({
       title: "Prefer explicit dependency seams over `vi.mock` / `jest.mock`",

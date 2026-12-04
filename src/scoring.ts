@@ -4,6 +4,7 @@ import {
   formatSymbolDisplayName,
   type HydratedDiagnostic,
   type IndexSummary,
+  type LinterKind,
   packetGroupKey,
   RankedSymbolPacket,
   type RuleGuideEntry,
@@ -186,6 +187,7 @@ const pruneRuleGuide = (
 export const buildSplintReport = (params: {
   readonly targetDir: string
   readonly configSource: string | null
+  readonly linters?: ReadonlyArray<LinterKind> | undefined
   readonly indexSummary: IndexSummary
   readonly hydratedDiagnostics: ReadonlyArray<HydratedDiagnostic>
   readonly ruleGuide: ReadonlyArray<RuleGuideEntry>
@@ -398,6 +400,7 @@ export const buildSplintReport = (params: {
   return new SplintReport({
     targetDir: params.targetDir,
     configSource: params.configSource,
+    linters: [...(params.linters ?? [])],
     indexSummary: params.indexSummary,
     totalDiagnostics: params.hydratedDiagnostics.length,
     excludedDiagnostics: params.excludedDiagnostics ?? 0,
@@ -422,7 +425,15 @@ export interface SplintFilterOptions {
 const matchesRuleFilter = (ruleId: string, filter: string): boolean => {
   const needle = filter.trim().toLowerCase()
   const lowerRule = ruleId.toLowerCase()
-  return lowerRule === needle || lowerRule.endsWith(`/${needle}`)
+  if (lowerRule === needle || lowerRule.endsWith(`/${needle}`)) {
+    return true
+  }
+  // Backwards-compatibility alias for pre-0.3 `biome/<ruleName>` IDs (e.g. `biome/noExplicitAny`)
+  if (needle.startsWith("biome/")) {
+    const bare = needle.slice("biome/".length)
+    return bare.length > 0 && lowerRule.endsWith(`/${bare}`)
+  }
+  return false
 }
 
 export const filterSplintReport = (
@@ -529,6 +540,7 @@ export const filterSplintReport = (
   return new SplintReport({
     targetDir: report.targetDir,
     configSource: report.configSource,
+    linters: report.linters,
     indexSummary: report.indexSummary,
     totalDiagnostics,
     excludedDiagnostics: report.excludedDiagnostics,

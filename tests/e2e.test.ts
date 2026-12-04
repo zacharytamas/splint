@@ -7,15 +7,21 @@ import { analyzeRepository } from "../src/pipeline.js"
 import { BiomeService } from "../src/services/BiomeService.js"
 import { CodeGraphService } from "../src/services/CodeGraphService.js"
 import { GitDiffService } from "../src/services/GitDiffService.js"
+import { LinterService } from "../src/services/LinterService.js"
+import { OxlintService } from "../src/services/OxlintService.js"
 import { PACKAGE_ROOT_DIR, resolveLocalBinary } from "../src/services/ProcessRunner.js"
 import { ReportFormatter } from "../src/services/ReportFormatter.js"
 
+const AdapterLayer = Layer.mergeAll(BiomeService.layer, OxlintService.layer).pipe(
+  Layer.provideMerge(NodeServices.layer),
+)
+
 const LiveLayer = Layer.mergeAll(
-  BiomeService.layer,
+  LinterService.layer,
   CodeGraphService.layer,
   GitDiffService.layer,
   ReportFormatter.layer,
-).pipe(Layer.provideMerge(NodeServices.layer))
+).pipe(Layer.provideMerge(AdapterLayer))
 
 const decodeReportJson = Schema.decodeUnknownEffect(Schema.fromJsonString(SplintReport))
 
@@ -347,6 +353,45 @@ describe("end-to-end splint analysis", () => {
       ])
       assert.strictEqual(checkToolErr.exitCode, 2)
       assert.isTrue(checkToolErr.stderr.includes("Error ["))
+    }).pipe(Effect.provide(LiveLayer)),
+  )
+
+  it.live("auto-detects and hydrates piped Oxlint JSON via `splint hydrate`", () =>
+    Effect.gen(function* () {
+      const oxlintPayload = JSON.stringify({
+        diagnostics: [
+          {
+            message: "Unsafe return of an `any` typed value.",
+            code: "typescript(no-unsafe-return)",
+            severity: "error",
+            help: "Decode the payload into a concrete type before returning.",
+            filename: "src/invoiceParser.ts",
+            labels: [
+              {
+                span: {
+                  offset: 120,
+                  length: 14,
+                  line: 6,
+                  column: 3,
+                },
+              },
+            ],
+          },
+        ],
+        number_of_files: 4,
+        number_of_rules: 12,
+      })
+
+      const result = yield* runCliWithStdin(
+        ["hydrate", "fixtures/sample-app", "--limit", "1"],
+        oxlintPayload,
+      )
+      assert.strictEqual(result.exitCode, 1)
+      assert.isTrue(result.stdout.includes("`oxlint`"))
+      assert.isTrue(result.stdout.includes("parseInvoicePayload"))
+      assert.isTrue(result.stdout.includes("ts/no-unsafe-return"))
+      assert.isTrue(result.stdout.includes("oxlint-disable"))
+      assert.isFalse(result.stdout.includes("blind `biome-ignore`"))
     }).pipe(Effect.provide(LiveLayer)),
   )
 

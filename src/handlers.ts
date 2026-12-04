@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
-import { Effect, Predicate } from "effect"
-import { ConfigError, type SchemaProximity } from "./domain.js"
+import { Array as Arr, Effect, Predicate, Schema } from "effect"
+import { ConfigError, LinterKind, type SchemaProximity } from "./domain.js"
 
 export interface DiagnosticInput {
   readonly filePath: string
@@ -13,6 +13,8 @@ export interface DiagnosticInput {
   readonly severity: string
   readonly message: string
   readonly sourceLine: string | null
+  readonly linter: LinterKind
+  readonly help: string | null
 }
 
 export type EvidenceRequest =
@@ -106,13 +108,16 @@ export interface HydrationPlan {
   readonly checklist?: ReadonlyArray<string> | undefined
 }
 
-export type DiagnosticMatcher =
+export type SingleDiagnosticMatcher =
   | string
   | {
-      readonly category?: string | undefined
+      readonly linter?: LinterKind | ReadonlyArray<LinterKind> | undefined
+      readonly category?: string | ReadonlyArray<string> | undefined
       readonly message?: string | RegExp | undefined
     }
   | ((diagnostic: DiagnosticInput) => boolean)
+
+export type DiagnosticMatcher = SingleDiagnosticMatcher | ReadonlyArray<SingleDiagnosticMatcher>
 
 export interface DiagnosticHandler {
   readonly id: string
@@ -128,7 +133,16 @@ export interface SplintPreset {
   readonly handlers: ReadonlyArray<DiagnosticHandler>
 }
 
+export type SplintLinterEntry =
+  | LinterKind
+  | {
+      readonly name: LinterKind
+      readonly configPath?: string | undefined
+      readonly typeAware?: boolean | undefined
+    }
+
 export interface SplintConfig {
+  readonly linters?: ReadonlyArray<SplintLinterEntry> | undefined
   readonly presets?: ReadonlyArray<SplintPreset> | undefined
   readonly handlers?: ReadonlyArray<DiagnosticHandler> | undefined
   readonly exclude?: ReadonlyArray<string> | undefined
@@ -138,28 +152,59 @@ export const defineConfig = (config: SplintConfig): SplintConfig => config
 
 export const defineHandler = (handler: DiagnosticHandler): DiagnosticHandler => handler
 
-export const isValidMatcher = (value: unknown): value is DiagnosticMatcher => {
+const isLinterKind = Schema.is(LinterKind)
+
+const isMatcherList = (value: DiagnosticMatcher): value is ReadonlyArray<SingleDiagnosticMatcher> =>
+  Array.isArray(value)
+
+const isNonEmptyStringArray = (value: unknown): value is ReadonlyArray<string> =>
+  Array.isArray(value) &&
+  value.length > 0 &&
+  value.every((entry) => Predicate.isString(entry) && entry.trim().length > 0)
+
+const isValidSingleMatcher = (value: unknown): value is SingleDiagnosticMatcher => {
   if (Predicate.isString(value)) {
     return value.trim().length > 0
   }
   if (Predicate.isFunction(value)) {
     return true
   }
-  if (!Predicate.isObject(value)) {
+  if (!Predicate.isObject(value) || Array.isArray(value)) {
     return false
   }
+  const hasLinter = Predicate.hasProperty(value, "linter") && value.linter !== undefined
   const hasCategory = Predicate.hasProperty(value, "category") && value.category !== undefined
   const hasMessage = Predicate.hasProperty(value, "message") && value.message !== undefined
-  if (!hasCategory && !hasMessage) {
+  if (!hasLinter && !hasCategory && !hasMessage) {
     return false
   }
-  if (hasCategory && !Predicate.isString(value.category)) {
-    return false
+  if (hasLinter) {
+    const validLinter =
+      isLinterKind(value.linter) ||
+      (Array.isArray(value.linter) && value.linter.length > 0 && value.linter.every(isLinterKind))
+    if (!validLinter) {
+      return false
+    }
+  }
+  if (hasCategory) {
+    const validCategory =
+      (Predicate.isString(value.category) && value.category.trim().length > 0) ||
+      isNonEmptyStringArray(value.category)
+    if (!validCategory) {
+      return false
+    }
   }
   if (hasMessage && !Predicate.isString(value.message) && !(value.message instanceof RegExp)) {
     return false
   }
   return true
+}
+
+export const isValidMatcher = (value: unknown): value is DiagnosticMatcher => {
+  if (Array.isArray(value)) {
+    return value.length > 0 && value.every(isValidSingleMatcher)
+  }
+  return isValidSingleMatcher(value)
 }
 
 export const normalizePath = (input: string): string =>
@@ -229,7 +274,11 @@ export const matchesCategoryPattern = (category: string, pattern: string): boole
   return normalizedCat === normalizedPattern || normalizedCat.endsWith(`/${normalizedPattern}`)
 }
 
-export const deriveFallbackRuleId = (category: string, message: string): string => {
+export const deriveFallbackRuleId = (
+  category: string,
+  message: string,
+  linter: LinterKind = "biome",
+): string => {
   if (category === "plugin") {
     const words = message
       .toLowerCase()
@@ -242,7 +291,46 @@ export const deriveFallbackRuleId = (category: string, message: string): string 
     const hash = createHash("sha256").update(message).digest("hex").slice(0, 6)
     return words.length > 0 ? `plugin/${words}-${hash}` : `plugin/${hash}`
   }
-  return category.length > 0 ? category : "biome/diagnostic"
+  return category.length > 0 ? category : `${linter}/diagnostic`
+}
+
+const matchesSingleMatcher = (
+  diagnostic: DiagnosticInput,
+  matcher: SingleDiagnosticMatcher,
+): boolean => {
+  if (Predicate.isFunction(matcher)) {
+    return matcher(diagnostic)
+  }
+  if (Predicate.isString(matcher)) {
+    return matchesCategoryPattern(diagnostic.category, matcher)
+  }
+
+  let matchedAnyClause = false
+  if (matcher.linter !== undefined) {
+    matchedAnyClause = true
+    if (!Arr.ensure(matcher.linter).includes(diagnostic.linter)) {
+      return false
+    }
+  }
+  if (matcher.category !== undefined) {
+    matchedAnyClause = true
+    if (
+      !Arr.ensure(matcher.category).some((pat) => matchesCategoryPattern(diagnostic.category, pat))
+    ) {
+      return false
+    }
+  }
+  if (matcher.message !== undefined) {
+    matchedAnyClause = true
+    const messageMatch =
+      matcher.message instanceof RegExp
+        ? matcher.message.test(diagnostic.message)
+        : diagnostic.message.includes(matcher.message)
+    if (!messageMatch) {
+      return false
+    }
+  }
+  return matchedAnyClause
 }
 
 export const matchesDiagnostic = (
@@ -261,25 +349,10 @@ export const matchesDiagnostic = (
   }
 
   const matcher = handler.match
-  if (Predicate.isFunction(matcher)) {
-    return matcher(diagnostic)
+  if (isMatcherList(matcher)) {
+    return matcher.some((entry) => matchesSingleMatcher(diagnostic, entry))
   }
-  if (Predicate.isString(matcher)) {
-    return matchesCategoryPattern(diagnostic.category, matcher)
-  }
-  if (
-    matcher.category !== undefined &&
-    !matchesCategoryPattern(diagnostic.category, matcher.category)
-  ) {
-    return false
-  }
-  if (matcher.message !== undefined) {
-    if (matcher.message instanceof RegExp) {
-      return matcher.message.test(diagnostic.message)
-    }
-    return diagnostic.message.includes(matcher.message)
-  }
-  return false
+  return matchesSingleMatcher(diagnostic, matcher)
 }
 
 export interface MatchedPlan {
@@ -314,9 +387,10 @@ export const planDiagnostic = (
   }
 
   return {
-    handlerId: deriveFallbackRuleId(diagnostic.category, diagnostic.message),
+    handlerId: deriveFallbackRuleId(diagnostic.category, diagnostic.message, diagnostic.linter),
     weight: 1,
     plan: {
+      remediationHint: diagnostic.help ?? undefined,
       evidence: [evidence.enclosingSymbol()],
     },
   }
@@ -359,9 +433,10 @@ export const planDiagnosticEffect = (
     }
 
     return {
-      handlerId: deriveFallbackRuleId(diagnostic.category, diagnostic.message),
+      handlerId: deriveFallbackRuleId(diagnostic.category, diagnostic.message, diagnostic.linter),
       weight: 1,
       plan: {
+        remediationHint: diagnostic.help ?? undefined,
         evidence: [evidence.enclosingSymbol()],
       },
     }

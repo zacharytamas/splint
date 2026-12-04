@@ -5,11 +5,13 @@ import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Console, Effect, Layer, Option, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { parseExcludePatterns } from "./configLoader.js"
-import { analyzeRepository, hydrateFromBiomeJson } from "./pipeline.js"
+import { analyzeRepository, hydrateFromLinterJson } from "./pipeline.js"
 import { countBlockingDiagnostics, filterSplintReport } from "./scoring.js"
 import { BiomeService } from "./services/BiomeService.js"
 import { CodeGraphService } from "./services/CodeGraphService.js"
 import { GitDiffService } from "./services/GitDiffService.js"
+import { LinterService, parseLinterOption } from "./services/LinterService.js"
+import { OxlintService } from "./services/OxlintService.js"
 import { PACKAGE_ROOT_DIR } from "./services/ProcessRunner.js"
 import { ReportFormatter } from "./services/ReportFormatter.js"
 
@@ -112,9 +114,33 @@ const splintConfigFlag = Flag.String("config").pipe(
   Flag.optional,
 )
 
+const linterFlag = Flag.String("linter").pipe(
+  Flag.withDescription(
+    "Linter(s) to run: auto, biome, oxlint, or comma-separated (e.g. biome,oxlint)",
+  ),
+  Flag.withDefault("auto"),
+)
+
 const biomeConfigFlag = Flag.String("biome-config").pipe(
   Flag.withDescription("Optional path to override the target repo's biome.json"),
   Flag.optional,
+)
+
+const oxlintConfigFlag = Flag.String("oxlint-config").pipe(
+  Flag.withDescription(
+    "Optional path to override the target repo's .oxlintrc.json / oxlint.config.ts",
+  ),
+  Flag.optional,
+)
+
+const oxlintTypeAwareFlag = Flag.Boolean("oxlint-type-aware").pipe(
+  Flag.withDescription("Pass --type-aware to Oxlint (requires oxlint-tsgolint)"),
+  Flag.withDefault(false),
+)
+
+const fromFormatFlag = Flag.Literals("from", ["auto", "biome", "oxlint"]).pipe(
+  Flag.withDescription("Input JSON format on stdin (defaults to auto-detect)"),
+  Flag.withDefault("auto"),
 )
 
 const limitFlag = Flag.Int("limit").pipe(
@@ -124,7 +150,7 @@ const limitFlag = Flag.Int("limit").pipe(
 )
 
 const ruleFlag = Flag.String("rule").pipe(
-  Flag.withDescription("Filter diagnostics by handler ID or Biome category"),
+  Flag.withDescription("Filter diagnostics by handler ID or linter rule category"),
   Flag.optional,
 )
 
@@ -183,7 +209,7 @@ const exitZeroFlag = Flag.Boolean("exit-zero").pipe(
 )
 
 const failOnWarningsFlag = Flag.Boolean("fail-on-warnings").pipe(
-  Flag.withDescription("Treat Biome warning-level diagnostics as blocking (exit 1 / block hook)"),
+  Flag.withDescription("Treat linter warning-level diagnostics as blocking (exit 1 / block hook)"),
   Flag.withDefault(false),
 )
 
@@ -194,7 +220,7 @@ const hookFlag = Flag.Literals("hook", ["claude"]).pipe(
 
 const rootCommand = Command.make("splint").pipe(
   Command.withDescription(
-    "Rule-aware Biome diagnostic hydration CLI backed by CodeGraph for coding agents",
+    "Rule-aware linter diagnostic hydration CLI (Biome, Oxlint) backed by CodeGraph for coding agents",
   ),
 )
 
@@ -203,7 +229,10 @@ const rankCommand = Command.make(
   {
     dir: dirArg,
     config: splintConfigFlag,
+    linter: linterFlag,
     biomeConfig: biomeConfigFlag,
+    oxlintConfig: oxlintConfigFlag,
+    oxlintTypeAware: oxlintTypeAwareFlag,
     limit: limitFlag,
     rule: ruleFlag,
     minCallers: minCallersFlag,
@@ -224,7 +253,10 @@ const rankCommand = Command.make(
   Effect.fn("splint.rank")(function* ({
     dir,
     config,
+    linter,
     biomeConfig,
+    oxlintConfig,
+    oxlintTypeAware,
     limit,
     rule,
     minCallers,
@@ -243,9 +275,19 @@ const rankCommand = Command.make(
     const excludePatterns = parseExcludePatterns(exclude.length > 0 ? [exclude] : [])
     const explicitFiles = Option.map(files, (raw) => parseExcludePatterns([raw]))
 
+    const parsedLinters = yield* parseLinterOption(linter).pipe(
+      Effect.catch((err) => reportToolError(err).pipe(Effect.as(null))),
+    )
+    if (parsedLinters === null) {
+      return
+    }
+
     const rawReport = yield* analyzeRepository(dir, {
       splintConfigPath: Option.getOrUndefined(config),
+      linters: parsedLinters === "auto" ? undefined : parsedLinters.map((name) => ({ name })),
       biomeConfigPath: Option.getOrUndefined(biomeConfig),
+      oxlintConfigPath: Option.getOrUndefined(oxlintConfig),
+      oxlintTypeAware,
       files: Option.getOrUndefined(explicitFiles),
       changed,
       diff,
@@ -279,7 +321,7 @@ const rankCommand = Command.make(
   }),
 ).pipe(
   Command.withDescription(
-    "Rank symbols by weighted blast radius using the target repo's Biome config and splint.config.ts",
+    "Rank symbols by weighted blast radius using the target repo's linter config(s) and splint.config.ts",
   ),
   Command.withExamples([
     {
@@ -298,7 +340,10 @@ const checkCommand = Command.make(
   {
     dir: dirArg,
     config: splintConfigFlag,
+    linter: linterFlag,
     biomeConfig: biomeConfigFlag,
+    oxlintConfig: oxlintConfigFlag,
+    oxlintTypeAware: oxlintTypeAwareFlag,
     limit: limitFlag,
     rule: ruleFlag,
     minCallers: minCallersFlag,
@@ -321,7 +366,10 @@ const checkCommand = Command.make(
   Effect.fn("splint.check")(function* ({
     dir,
     config,
+    linter,
     biomeConfig,
+    oxlintConfig,
+    oxlintTypeAware,
     limit,
     rule,
     minCallers,
@@ -355,16 +403,23 @@ const checkCommand = Command.make(
     const excludePatterns = parseExcludePatterns(exclude.length > 0 ? [exclude] : [])
     const explicitFiles = Option.map(files, (raw) => parseExcludePatterns([raw]))
 
-    const runAnalysis = analyzeRepository(dir, {
-      splintConfigPath: Option.getOrUndefined(config),
-      biomeConfigPath: Option.getOrUndefined(biomeConfig),
-      files: Option.getOrUndefined(explicitFiles),
-      changed,
-      diff,
-      baseRef: Option.getOrUndefined(base),
-      exclude: excludePatterns,
-      includeTestCallers,
-    })
+    const runAnalysis = parseLinterOption(linter).pipe(
+      Effect.flatMap((parsedLinters) =>
+        analyzeRepository(dir, {
+          splintConfigPath: Option.getOrUndefined(config),
+          linters: parsedLinters === "auto" ? undefined : parsedLinters.map((name) => ({ name })),
+          biomeConfigPath: Option.getOrUndefined(biomeConfig),
+          oxlintConfigPath: Option.getOrUndefined(oxlintConfig),
+          oxlintTypeAware,
+          files: Option.getOrUndefined(explicitFiles),
+          changed,
+          diff,
+          baseRef: Option.getOrUndefined(base),
+          exclude: excludePatterns,
+          includeTestCallers,
+        }),
+      ),
+    )
 
     if (hookMode === "claude") {
       const maybeReport = yield* runAnalysis.pipe(
@@ -444,6 +499,7 @@ const hydrateCommand = Command.make(
   {
     dir: dirArg,
     config: splintConfigFlag,
+    from: fromFormatFlag,
     limit: limitFlag,
     rule: ruleFlag,
     minCallers: minCallersFlag,
@@ -462,6 +518,7 @@ const hydrateCommand = Command.make(
   Effect.fn("splint.hydrate")(function* ({
     dir,
     config,
+    from,
     limit,
     rule,
     minCallers,
@@ -483,8 +540,9 @@ const hydrateCommand = Command.make(
     const excludePatterns = parseExcludePatterns(exclude.length > 0 ? [exclude] : [])
     const hookMode = Option.getOrUndefined(hook)
 
-    const runHydrate = hydrateFromBiomeJson(dir, rawJson, {
+    const runHydrate = hydrateFromLinterJson(dir, rawJson, {
       splintConfigPath: Option.getOrUndefined(config),
+      format: from,
       exclude: excludePatterns,
       includeTestCallers,
     })
@@ -547,22 +605,30 @@ const hydrateCommand = Command.make(
   }),
 ).pipe(
   Command.withDescription(
-    "Read `biome lint --reporter=json` from stdin and hydrate diagnostics into repair packets",
+    "Read Biome or Oxlint JSON diagnostics from stdin and hydrate them into repair packets",
   ),
   Command.withExamples([
     {
       command: "biome lint --reporter=json --max-diagnostics=none . | splint hydrate .",
       description: "Pipe Biome JSON diagnostics directly into Splint hydration",
     },
+    {
+      command: "oxlint --format=json . | splint hydrate .",
+      description: "Pipe Oxlint JSON diagnostics directly into Splint hydration",
+    },
   ]),
 )
 
+const AdapterLayer = Layer.mergeAll(BiomeService.layer, OxlintService.layer).pipe(
+  Layer.provideMerge(NodeServices.layer),
+)
+
 const AppLayer = Layer.mergeAll(
-  BiomeService.layer,
+  LinterService.layer,
   CodeGraphService.layer,
   GitDiffService.layer,
   ReportFormatter.layer,
-).pipe(Layer.provideMerge(NodeServices.layer))
+).pipe(Layer.provideMerge(AdapterLayer))
 
 const cli = rootCommand.pipe(
   Command.withSubcommands([rankCommand, checkCommand, hydrateCommand]),

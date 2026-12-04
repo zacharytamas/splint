@@ -1,7 +1,6 @@
 import { Effect, FileSystem, Path } from "effect"
-import { loadSplintConfig } from "./configLoader.js"
+import { loadSplintConfig, normalizeLinterEntries } from "./configLoader.js"
 import {
-  type BiomeError,
   type CodeGraphError,
   type ConfigError,
   DEFAULT_NEARBY_TYPE_SCOPES,
@@ -10,6 +9,8 @@ import {
   HydratedDiagnostic,
   IndexSummary,
   LintDiagnostic,
+  type LinterError,
+  type LinterKind,
   locationKey,
   moduleExportsRefKey,
   packetGroupKey,
@@ -39,11 +40,20 @@ import {
   type SymbolRefRequest,
 } from "./services/CodeGraphService.js"
 import { GitDiffService, type LineRange, rangeOverlaps } from "./services/GitDiffService.js"
+import {
+  type LinterInputFormat,
+  LinterService,
+  type LinterTargetConfig,
+  resolveLinterTargets,
+} from "./services/LinterService.js"
 
 export interface AnalyzeOptions {
   readonly splintConfigPath?: string | undefined
   readonly splintConfigOverride?: SplintConfig | undefined
+  readonly linters?: ReadonlyArray<LinterTargetConfig> | undefined
   readonly biomeConfigPath?: string | undefined
+  readonly oxlintConfigPath?: string | undefined
+  readonly oxlintTypeAware?: boolean | undefined
   readonly files?: ReadonlyArray<string> | undefined
   readonly changed?: boolean | undefined
   readonly diff?: boolean | undefined
@@ -51,6 +61,25 @@ export interface AnalyzeOptions {
   readonly exclude?: ReadonlyArray<string> | undefined
   readonly includeTestCallers?: boolean | undefined
 }
+
+export interface HydrateJsonOptions {
+  readonly splintConfigPath?: string | undefined
+  readonly splintConfigOverride?: SplintConfig | undefined
+  readonly exclude?: ReadonlyArray<string> | undefined
+  readonly includeTestCallers?: boolean | undefined
+  readonly inputBaseDir?: string | undefined
+}
+
+const resolveSplintConfig = (
+  resolvedTarget: string,
+  options?: {
+    readonly splintConfigPath?: string | undefined
+    readonly splintConfigOverride?: SplintConfig | undefined
+  },
+) =>
+  options?.splintConfigOverride !== undefined
+    ? Effect.succeed({ config: options.splintConfigOverride, configPath: null })
+    : loadSplintConfig(resolvedTarget, options?.splintConfigPath)
 
 const emptyContext = new SymbolContext({
   enclosingSymbol: null,
@@ -256,6 +285,7 @@ export const hydrateDiagnostics = Effect.fn("splint.hydrateDiagnostics")(functio
   readonly diagnostics: ReadonlyArray<LintDiagnostic>
   readonly config: SplintConfig
   readonly configSource: string | null
+  readonly linters: ReadonlyArray<LinterKind>
   readonly cliExclude?: ReadonlyArray<string> | undefined
   readonly includeTestCallers?: boolean | undefined
   readonly diffLinesByFile?: ReadonlyMap<string, ReadonlyArray<LineRange>> | undefined
@@ -285,6 +315,7 @@ export const hydrateDiagnostics = Effect.fn("splint.hydrateDiagnostics")(functio
     return buildSplintReport({
       targetDir: params.targetDir,
       configSource: params.configSource,
+      linters: params.linters,
       indexSummary: new IndexSummary({
         action: "skipped",
         fileCount: 0,
@@ -335,6 +366,8 @@ export const hydrateDiagnostics = Effect.fn("splint.hydrateDiagnostics")(functio
       severity: rawDiag.severity,
       message: rawDiag.message,
       sourceLine,
+      linter: rawDiag.linter,
+      help: rawDiag.help,
     }
 
     const matchResult = yield* planDiagnosticEffect(diagInput, handlers, params.configSource)
@@ -370,6 +403,7 @@ export const hydrateDiagnostics = Effect.fn("splint.hydrateDiagnostics")(functio
     return buildSplintReport({
       targetDir: params.targetDir,
       configSource: params.configSource,
+      linters: params.linters,
       indexSummary: new IndexSummary({
         action: "skipped",
         fileCount: 0,
@@ -485,6 +519,7 @@ export const hydrateDiagnostics = Effect.fn("splint.hydrateDiagnostics")(functio
   return buildSplintReport({
     targetDir: params.targetDir,
     configSource: params.configSource,
+    linters: params.linters,
     indexSummary,
     hydratedDiagnostics,
     ruleGuide: Array.from(ruleGuideById.values()),
@@ -502,18 +537,30 @@ export const analyzeRepository = Effect.fn("splint.analyzeRepository")(function*
   options?: AnalyzeOptions,
 ): Effect.fn.Return<
   SplintReport,
-  BiomeError | CodeGraphError | ConfigError | GitDiffError,
-  BiomeService | CodeGraphService | GitDiffService | FileSystem.FileSystem | Path.Path
+  LinterError | CodeGraphError | ConfigError | GitDiffError,
+  LinterService | CodeGraphService | GitDiffService | FileSystem.FileSystem | Path.Path
 > {
-  const biome = yield* BiomeService
+  const linterService = yield* LinterService
   const gitDiff = yield* GitDiffService
   const path = yield* Path.Path
 
   const resolvedTarget = path.resolve(targetDir)
-  const loaded =
-    options?.splintConfigOverride !== undefined
-      ? { config: options.splintConfigOverride, configPath: null }
-      : yield* loadSplintConfig(resolvedTarget, options?.splintConfigPath)
+  const loaded = yield* resolveSplintConfig(resolvedTarget, options)
+  const configTargets =
+    loaded.config.linters !== undefined ? normalizeLinterEntries(loaded.config.linters) : undefined
+  const detectedLinters =
+    options?.linters !== undefined || configTargets !== undefined
+      ? []
+      : yield* linterService.detectLinters(resolvedTarget)
+  const targets = resolveLinterTargets({
+    explicitTargets: options?.linters,
+    configTargets,
+    detectedLinters,
+    biomeConfigPath: options?.biomeConfigPath,
+    oxlintConfigPath: options?.oxlintConfigPath,
+    oxlintTypeAware: options?.oxlintTypeAware,
+  })
+  const activeLinters = targets.map((entry) => entry.name)
 
   const useChanged = options?.changed === true || options?.diff === true
   let targetFiles = options?.files
@@ -525,6 +572,7 @@ export const analyzeRepository = Effect.fn("splint.analyzeRepository")(function*
       return buildSplintReport({
         targetDir,
         configSource: loaded.configPath,
+        linters: activeLinters,
         indexSummary: new IndexSummary({
           action: "skipped",
           fileCount: 0,
@@ -543,41 +591,66 @@ export const analyzeRepository = Effect.fn("splint.analyzeRepository")(function*
     }
   }
 
-  const diagnostics = yield* biome.check(resolvedTarget, {
-    biomeConfigPath: options?.biomeConfigPath,
+  const checkResult = yield* linterService.check(resolvedTarget, {
+    targets,
     files: targetFiles,
   })
 
   return yield* hydrateDiagnostics({
     targetDir,
-    diagnostics,
+    diagnostics: checkResult.diagnostics,
     config: loaded.config,
     configSource: loaded.configPath,
+    linters: checkResult.linters,
     cliExclude: options?.exclude,
     includeTestCallers: options?.includeTestCallers,
     diffLinesByFile,
   })
 })
 
+export const hydrateFromLinterJson = Effect.fn("splint.hydrateFromLinterJson")(function* (
+  targetDir: string,
+  rawJson: string,
+  options?: HydrateJsonOptions & { readonly format?: LinterInputFormat | undefined },
+): Effect.fn.Return<
+  SplintReport,
+  LinterError | CodeGraphError | ConfigError,
+  LinterService | CodeGraphService | FileSystem.FileSystem | Path.Path
+> {
+  const linterService = yield* LinterService
+  const path = yield* Path.Path
+  const resolvedTarget = path.resolve(targetDir)
+  const loaded = yield* resolveSplintConfig(resolvedTarget, options)
+
+  const parsed = yield* linterService.parseJson(rawJson, resolvedTarget, {
+    format: options?.format ?? "auto",
+    inputBaseDir: options?.inputBaseDir ?? process.cwd(),
+  })
+
+  return yield* hydrateDiagnostics({
+    targetDir,
+    diagnostics: parsed.diagnostics,
+    config: loaded.config,
+    configSource: loaded.configPath,
+    linters: parsed.linter !== null ? [parsed.linter] : [],
+    cliExclude: options?.exclude,
+    includeTestCallers: options?.includeTestCallers,
+  })
+})
+
 export const hydrateFromBiomeJson = Effect.fn("splint.hydrateFromBiomeJson")(function* (
   targetDir: string,
   rawBiomeJson: string,
-  options?: Omit<AnalyzeOptions, "biomeConfigPath" | "files" | "changed" | "diff" | "baseRef"> & {
-    readonly inputBaseDir?: string | undefined
-  },
+  options?: HydrateJsonOptions,
 ): Effect.fn.Return<
   SplintReport,
-  BiomeError | CodeGraphError | ConfigError,
+  LinterError | CodeGraphError | ConfigError,
   BiomeService | CodeGraphService | FileSystem.FileSystem | Path.Path
 > {
   const biome = yield* BiomeService
   const path = yield* Path.Path
   const resolvedTarget = path.resolve(targetDir)
-
-  const loaded =
-    options?.splintConfigOverride !== undefined
-      ? { config: options.splintConfigOverride, configPath: null }
-      : yield* loadSplintConfig(resolvedTarget, options?.splintConfigPath)
+  const loaded = yield* resolveSplintConfig(resolvedTarget, options)
 
   const diagnostics = yield* biome.parseJson(rawBiomeJson, resolvedTarget, {
     inputBaseDir: options?.inputBaseDir ?? process.cwd(),
@@ -588,6 +661,7 @@ export const hydrateFromBiomeJson = Effect.fn("splint.hydrateFromBiomeJson")(fun
     diagnostics,
     config: loaded.config,
     configSource: loaded.configPath,
+    linters: ["biome"],
     cliExclude: options?.exclude,
     includeTestCallers: options?.includeTestCallers,
   })
