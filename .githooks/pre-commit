@@ -34,5 +34,20 @@ if (( ${#fully_staged[@]} > 0 )); then
 fi
 
 if (( ${#partially_staged[@]} > 0 )); then
-  "${biome_cmd[@]}" check --no-errors-on-unmatched "${partially_staged[@]}"
+  tmp_dir="$(mktemp -d)"
+  trap 'rm -rf "$tmp_dir"' EXIT
+
+  git checkout-index --prefix="$tmp_dir/" -- "${partially_staged[@]}"
+  if [[ ! -e "$tmp_dir/biome.json" && -e "$repo_root/biome.json" ]]; then
+    ln -s "$repo_root/biome.json" "$tmp_dir/biome.json"
+  fi
+  if [[ ! -e "$tmp_dir/tools/biome/anti-slop" && -d "$repo_root/tools/biome/anti-slop" ]]; then
+    mkdir -p "$tmp_dir/tools/biome"
+    ln -s "$repo_root/tools/biome/anti-slop" "$tmp_dir/tools/biome/anti-slop"
+  fi
+  if [[ ! -e "$tmp_dir/node_modules" && -d "$repo_root/node_modules" ]]; then
+    ln -s "$repo_root/node_modules" "$tmp_dir/node_modules"
+  fi
+
+  (cd "$tmp_dir" && "${biome_cmd[@]}" check --no-errors-on-unmatched "${partially_staged[@]}")
 fi
