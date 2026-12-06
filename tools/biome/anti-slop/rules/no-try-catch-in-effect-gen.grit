@@ -9,5 +9,9 @@ or {
     `Effect.fn($fn_name)($fn_body)`,
     `Effect.fnUntraced($fn_body)`
   },
+  not $stmt <: within or {
+    `Effect.try($args)`,
+    `Effect.tryPromise($args)`
+  },
   register_diagnostic(span=$stmt, message="Avoid raw `try/catch` inside `Effect.gen` or `Effect.fn`. Wrap throwing code in `Effect.try` / `Effect.tryPromise` and recover with typed `Effect.catchTag` or `Effect.catch`.", severity="error")
 }
