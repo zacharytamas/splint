@@ -54,6 +54,8 @@ or {
   } as $fn where {
     not $fn <: within JsCallExpression(callee=or { `Effect.try`, `Effect.tryPromise` }, arguments=JsCallArguments(args=[$fn, ...])),
     not $fn <: within JsCallExpression(callee=or { `Effect.try`, `Effect.tryPromise` }, arguments=JsCallArguments(args=[JsObjectExpression(members=contains JsPropertyObjectMember(name=`try`, value=$fn)), ...])),
+    not $fn <: within JsPropertyClassMember(name=JsPrivateClassMemberName()),
+    not $fn <: within JsPropertyClassMember(modifiers=contains TsAccessibilityModifier() as $mod where { $mod <: r"^(?:private|protected)$" }),
     or {
       $fn <: within JsExport(),
       and {

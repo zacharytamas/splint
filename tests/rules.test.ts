@@ -117,16 +117,20 @@ describe("GritQL anti-slop rules", () => {
               "  fetch(): unknown { return 4 }", // 6 FLAG
               "  private internal(): unknown { return 5 }", // 7 SKIP
               "  #secret(): unknown { return 6 }", // 8 SKIP
-              "}", // 9
-              "function privateHelper(): unknown { return 7 }", // 10 SKIP
-              "export function outer(): string { const inner = (): unknown => 8; return String(inner()) }", // 11 SKIP
-              "function lateExport(): unknown { return 9 }", // 12 FLAG
-              "export { lateExport }", // 13
-              "export const safeTry = (raw: string) => Effect.try({ try: (): unknown => JSON.parse(raw), catch: String })", // 14 SKIP
-              "export const safeTryGeneric = (raw: string) => Effect.try<unknown, string>({ try: (): unknown => JSON.parse(raw), catch: String })", // 15 SKIP
-              "export const safeJsonHardening = (raw: string) => JSON.parse(raw) as unknown", // 16 SKIP
-              "export const unsafeJsonCast = (raw: string) => JSON.parse(raw) as { id: string }", // 17 FLAG json-parse
-              "void privateHelper", // 18
+              "  public pubField = (): unknown => 10", // 9 FLAG
+              "  private privField = (): unknown => 11", // 10 SKIP (class field parity with Oxlint plugin)
+              "  protected protField = (): unknown => 12", // 11 SKIP
+              "  #hashField = (): unknown => 13", // 12 SKIP
+              "}", // 13
+              "function privateHelper(): unknown { return 7 }", // 14 SKIP
+              "export function outer(): string { const inner = (): unknown => 8; return String(inner()) }", // 15 SKIP
+              "function lateExport(): unknown { return 9 }", // 16 FLAG
+              "export { lateExport }", // 17
+              "export const safeTry = (raw: string) => Effect.try({ try: (): unknown => JSON.parse(raw), catch: String })", // 18 SKIP
+              "export const safeTryGeneric = (raw: string) => Effect.try<unknown, string>({ try: (): unknown => JSON.parse(raw), catch: String })", // 19 SKIP
+              "export const safeJsonHardening = (raw: string) => JSON.parse(raw) as unknown", // 20 SKIP
+              "export const unsafeJsonCast = (raw: string) => JSON.parse(raw) as { id: string }", // 21 FLAG json-parse
+              "void privateHelper", // 22
             ].join("\n"),
           )
 
@@ -136,14 +140,14 @@ describe("GritQL anti-slop rules", () => {
             .map((d) => d.line)
             .sort((a, b) => a - b)
 
-          assert.deepStrictEqual(unknownReturnLines, [2, 3, 4, 6, 12])
+          assert.deepStrictEqual(unknownReturnLines, [2, 3, 4, 6, 9, 16])
 
           const jsonParseLines = diagnostics
             .filter((d) => d.message.includes("Avoid asserting `JSON.parse(...)` directly"))
             .map((d) => d.line)
             .sort((a, b) => a - b)
 
-          assert.deepStrictEqual(jsonParseLines, [17])
+          assert.deepStrictEqual(jsonParseLines, [21])
         }),
       ).pipe(Effect.provide(LiveBiomeLayer)),
   )
