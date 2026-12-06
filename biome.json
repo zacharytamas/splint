@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
   "files": {
-    "includes": ["**", "!tools/biome/anti-slop", "!fixtures", "!dist", "!.codegraph"]
+    "includes": ["**", "!tools/biome/anti-slop", "!fixtures", "!dist", "!.codegraph", "!.changeset"]
   },
   "plugins": [
     "./tools/biome/anti-slop/rules/no-chained-type-assertions.grit",
