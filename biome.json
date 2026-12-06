@@ -1,7 +1,14 @@
 {
   "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
   "files": {
-    "includes": ["**", "!tools/biome/anti-slop", "!fixtures", "!dist", "!.codegraph"]
+    "includes": [
+      "**",
+      "!tools/biome/anti-slop",
+      "!tools/biome/repo-guards",
+      "!fixtures",
+      "!dist",
+      "!.codegraph"
+    ]
   },
   "plugins": [
     "./tools/biome/anti-slop/rules/no-chained-type-assertions.grit",
@@ -18,6 +25,12 @@
     "./tools/biome/anti-slop/rules/no-unsafe-dictionary-type.grit",
     "./tools/biome/anti-slop/rules/no-json-parse-assertion.grit",
     "./tools/biome/anti-slop/rules/no-try-catch-in-effect-gen.grit"
+  ],
+  "overrides": [
+    {
+      "includes": ["src/presets/**", "src/services/ReportFormatter.ts"],
+      "plugins": ["./tools/biome/repo-guards/rules/no-hardcoded-linter-wording.grit"]
+    }
   ],
   "formatter": {
     "enabled": true,

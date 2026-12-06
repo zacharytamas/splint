@@ -14,6 +14,7 @@ Key conventions:
 - Parse all external/untrusted JSON (Biome/Oxlint diagnostics, CodeGraph worker output) through Effect `Schema` — never `JSON.parse(...) as T`.
 - Use Effect `Predicate` helpers (`Predicate.isObject`, `Predicate.isString`, `Predicate.isFunction`, `Predicate.hasProperty`) instead of ad-hoc `typeof` checks.
 - Avoid raw `try/catch` inside `Effect.gen` / `Effect.fn`; wrap throwing code in `Effect.try` or `Effect.tryPromise` and recover with `Effect.catchTag`.
+- Agent-facing repair copy that mentions ignore directives or exemption configs must go through `resolveLinterMetadata(...)` (enforced in `src/presets/**` and `ReportFormatter`).
 
 ## Typechecking (`@effect/tsgo`)
 

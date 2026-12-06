@@ -1,0 +1,9 @@
+language js(typescript)
+
+or {
+  `"$text"`,
+  `'$text'`
+} as $lit where {
+  $text <: r".*(?:biome\.json|biome-ignore|\.oxlintrc|oxlint-disable).*",
+  register_diagnostic(span=$lit, message="Do not hardcode single-linter config or ignore-comment wording here. Derive it from `resolveLinterMetadata(...)` in `src/domain.ts` so Biome, Oxlint, and multi-linter outputs stay consistent.", severity="error")
+}
