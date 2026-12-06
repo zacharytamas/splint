@@ -113,9 +113,13 @@ export class GitDiffService extends Context.Service<
       ): Effect.fn.Return<string, GitDiffError> {
         const out = yield* runGit(cwd, ["hash-object", "-t", "tree", "/dev/null"])
         if (out.exitCode !== 0 || out.stdout.trim().length === 0) {
+          const stderr = out.stderr.trim()
           return yield* new GitDiffError({
-            message: "Failed to compute empty git tree hash for repository with no commits.",
-            stderr: out.stderr.trim(),
+            message: formatCommandFailureMessage(
+              "Failed to compute empty git tree hash for repository with no commits.",
+              stderr,
+            ),
+            stderr,
           })
         }
         return out.stdout.trim()
@@ -129,9 +133,13 @@ export class GitDiffService extends Context.Service<
 
         const prefixOut = yield* runGit(resolvedDir, ["rev-parse", "--show-prefix"])
         if (prefixOut.exitCode !== 0) {
+          const stderr = prefixOut.stderr.trim()
           return yield* new GitDiffError({
-            message: `Directory is not inside a git repository: ${resolvedDir}`,
-            stderr: prefixOut.stderr.trim(),
+            message: formatCommandFailureMessage(
+              `Directory is not inside a git repository: ${resolvedDir}`,
+              stderr,
+            ),
+            stderr,
           })
         }
         const relPrefix = normalizePath(prefixOut.stdout.trim().replace(/\/+$/, ""))

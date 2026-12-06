@@ -3,7 +3,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem, Layer, Path } from "effect"
 import { GitDiffError } from "../src/domain.js"
 import { GitDiffService, parseUnifiedDiffLines } from "../src/services/GitDiffService.js"
-import { runCommandOutput } from "../src/services/ProcessRunner.js"
+import { formatCommandFailureMessage, runCommandOutput } from "../src/services/ProcessRunner.js"
 
 const LiveGitLayer = GitDiffService.layer.pipe(Layer.provideMerge(NodeServices.layer))
 
@@ -11,11 +11,16 @@ const git = (cwd: string, args: ReadonlyArray<string>) =>
   runCommandOutput("git", args, { cwd }).pipe(
     Effect.filterOrFail(
       (out) => out.exitCode === 0,
-      (out) =>
-        new GitDiffError({
-          message: `git ${args.join(" ")} failed with exit code ${out.exitCode}`,
-          stderr: out.stderr,
-        }),
+      (out) => {
+        const stderr = out.stderr
+        return new GitDiffError({
+          message: formatCommandFailureMessage(
+            `git ${args.join(" ")} failed with exit code ${out.exitCode}`,
+            stderr,
+          ),
+          stderr,
+        })
+      },
     ),
   )
 

@@ -26,7 +26,8 @@
     "./tools/biome/anti-slop/rules/no-unknown-type-aliases.grit",
     "./tools/biome/anti-slop/rules/no-unsafe-dictionary-type.grit",
     "./tools/biome/anti-slop/rules/no-json-parse-assertion.grit",
-    "./tools/biome/anti-slop/rules/no-try-catch-in-effect-gen.grit"
+    "./tools/biome/anti-slop/rules/no-try-catch-in-effect-gen.grit",
+    "./tools/biome/repo-guards/rules/require-formatted-command-stderr.grit"
   ],
   "overrides": [
     {

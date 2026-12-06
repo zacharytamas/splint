@@ -1,0 +1,16 @@
+language js(typescript)
+
+`new $ctor({ $props })` as $expr where {
+  $ctor <: or {
+    `LinterError`,
+    `CodeGraphError`,
+    `GitDiffError`
+  },
+  $props <: contains or {
+    `stderr`,
+    `stderr: $stderrVal`
+  },
+  not $props <: contains `stderr: ""`,
+  not $props <: contains `message: formatCommandFailureMessage($args)`,
+  register_diagnostic(span=$expr, message="Surface subprocess stderr in `message` via `formatCommandFailureMessage(summary, stderr)` so CLI and hook error reporting do not drop stderr.", severity="error")
+}
