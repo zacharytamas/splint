@@ -147,4 +147,47 @@ describe("GritQL anti-slop rules", () => {
         }),
       ).pipe(Effect.provide(LiveBiomeLayer)),
   )
+
+  it.live("flags raw try/catch inside Effect.gen / Effect.fn but skips Effect.try thunks", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const biome = yield* BiomeService
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-rule-trycatch-" })
+        const srcDir = path.join(dir, "src")
+        yield* fs.makeDirectory(srcDir, { recursive: true })
+        yield* makeTempBiomeConfig(dir)
+
+        yield* fs.writeFileString(
+          path.join(srcDir, "effects.ts"),
+          [
+            'import { Effect } from "effect"', // 1
+            "export const inGen = Effect.gen(function* () {", // 2
+            "  try { return 1 } catch { return 2 }", // 3 FLAG
+            "})", // 4
+            'export const inFn = Effect.fn("x")(function* () {', // 5
+            "  try { return 1 } catch { return 2 }", // 6 FLAG
+            "})", // 7
+            "export const nestedTryBoundary = Effect.gen(function* () {", // 8
+            "  return yield* Effect.try(() => {", // 9
+            "    try { return 1 } catch { return 2 }", // 10 SKIP (inside Effect.try)
+            "  })", // 11
+            "})", // 12
+            "export const bareTry = Effect.try(() => {", // 13
+            "  try { return 1 } catch { return 2 }", // 14 SKIP (not inside Effect.gen)
+            "})", // 15
+          ].join("\n"),
+        )
+
+        const diagnostics = yield* biome.check(dir)
+        const lines = diagnostics
+          .filter((d) => d.message.includes("Avoid raw `try/catch` inside `Effect.gen`"))
+          .map((d) => d.line)
+          .sort((a, b) => a - b)
+
+        assert.deepStrictEqual(lines, [3, 6])
+      }),
+    ).pipe(Effect.provide(LiveBiomeLayer)),
+  )
 })
