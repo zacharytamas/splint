@@ -6,6 +6,30 @@ import { PACKAGE_ROOT_DIR } from "../src/services/ProcessRunner.js"
 
 const LiveBiomeLayer = BiomeService.layer.pipe(Layer.provideMerge(NodeServices.layer))
 
+const makeTempRepoGuardConfig = Effect.fn("repo-guards.test.makeTempRepoGuardConfig")(function* (
+  dir: string,
+  pluginRelPath: string,
+) {
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  const pluginAbs = path.resolve(PACKAGE_ROOT_DIR, pluginRelPath)
+  const outPath = path.join(dir, "biome.json")
+  yield* fs.writeFileString(
+    outPath,
+    JSON.stringify(
+      {
+        root: true,
+        plugins: [pluginAbs],
+        formatter: { enabled: false },
+        linter: { enabled: true, rules: { preset: "none" } },
+      },
+      null,
+      2,
+    ),
+  )
+  return outPath
+})
+
 describe("repo-guard GritQL rules", () => {
   it.live(
     "no-hardcoded-linter-wording flags Biome-only exemption copy from pre-830ce8f presets",
@@ -123,5 +147,57 @@ describe("repo-guard GritQL rules", () => {
         assert.deepStrictEqual(hits, [{ file: "src/pipeline.ts", line: 1 }])
       }),
     ).pipe(Effect.provide(LiveBiomeLayer)),
+  )
+
+  it.live(
+    "require-formatted-command-stderr flags dropped stderr and accepts formatCommandFailureMessage",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const path = yield* Path.Path
+          const biome = yield* BiomeService
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-repo-guard-stderr-" })
+          yield* makeTempRepoGuardConfig(
+            dir,
+            "tools/biome/repo-guards/rules/require-formatted-command-stderr.grit",
+          )
+
+          // Recreates the pre-0628ffd GitDiffService shape that stored stderr but omitted it from message.
+          yield* fs.writeFileString(
+            path.join(dir, "errors.ts"),
+            [
+              "declare const out: { stderr: string }",
+              "declare const formatCommandFailureMessage: (summary: string, stderr: string) => string",
+              "declare class GitDiffError {",
+              "  constructor(args: { message: string; stderr: string })",
+              "}",
+              "export const buggy = new GitDiffError({",
+              '  message: "git diff failed with exit code 1.",',
+              "  stderr: out.stderr.trim(),",
+              "})",
+              "export const fixed = new GitDiffError({",
+              "  message: formatCommandFailureMessage(",
+              '    "git diff failed with exit code 1.",',
+              "    out.stderr.trim(),",
+              "  ),",
+              "  stderr: out.stderr.trim(),",
+              "})",
+              "export const emptyOk = new GitDiffError({",
+              '  message: "spawn failed",',
+              '  stderr: "",',
+              "})",
+            ].join("\n"),
+          )
+
+          const diagnostics = yield* biome.check(dir)
+          const lines = diagnostics
+            .filter((d) => d.message.includes("formatCommandFailureMessage"))
+            .map((d) => d.line)
+            .sort((a, b) => a - b)
+
+          assert.deepStrictEqual(lines, [6])
+        }),
+      ).pipe(Effect.provide(LiveBiomeLayer)),
   )
 })
