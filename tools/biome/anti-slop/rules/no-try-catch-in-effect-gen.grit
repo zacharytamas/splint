@@ -7,6 +7,7 @@ or {
   $stmt <: within or {
     `Effect.gen($gen_args)`,
     `Effect.fn($fn_name)($fn_body)`,
+    `Effect.fn($fn_body)`,
     `Effect.fnUntraced($fn_body)`
   },
   not $stmt <: within or {
