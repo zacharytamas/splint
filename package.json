@@ -96,6 +96,7 @@
     "@effect/tsgo": "0.74.1",
     "@effect/vitest": "^4.2.0",
     "@types/node": "^22.12.0",
+    "oxlint": "1.97.0",
     "publint": "^0.3.25",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
