@@ -173,14 +173,17 @@ describe("GritQL anti-slop rules", () => {
             'export const inFn = Effect.fn("x")(function* () {', // 5
             "  try { return 1 } catch { return 2 }", // 6 FLAG
             "})", // 7
-            "export const nestedTryBoundary = Effect.gen(function* () {", // 8
-            "  return yield* Effect.try(() => {", // 9
-            "    try { return 1 } catch { return 2 }", // 10 SKIP (inside Effect.try)
-            "  })", // 11
-            "})", // 12
-            "export const bareTry = Effect.try(() => {", // 13
-            "  try { return 1 } catch { return 2 }", // 14 SKIP (not inside Effect.gen)
+            "export const inUnnamedFn = Effect.fn(function* () {", // 8
+            "  try { return 1 } catch { return 2 }", // 9 FLAG (unnamed Effect.fn)
+            "})", // 10
+            "export const nestedTryBoundary = Effect.gen(function* () {", // 11
+            "  return yield* Effect.try(() => {", // 12
+            "    try { return 1 } catch { return 2 }", // 13 SKIP (inside Effect.try)
+            "  })", // 14
             "})", // 15
+            "export const bareTry = Effect.try(() => {", // 16
+            "  try { return 1 } catch { return 2 }", // 17 SKIP (not inside Effect.gen)
+            "})", // 18
           ].join("\n"),
         )
 
@@ -190,7 +193,7 @@ describe("GritQL anti-slop rules", () => {
           .map((d) => d.line)
           .sort((a, b) => a - b)
 
-        assert.deepStrictEqual(lines, [3, 6])
+        assert.deepStrictEqual(lines, [3, 6, 9])
       }),
     ).pipe(Effect.provide(LiveBiomeLayer)),
   )
