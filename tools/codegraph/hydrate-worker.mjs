@@ -72,7 +72,7 @@ function readSnippetLines(absPath, startLine, maxLines) {
   }
 }
 
-async function resolveSymbolRef(cg, targetDir, ref) {
+async function resolveSymbolRef(cg, targetDir, ref, trackedFileSet) {
   const fileNodes = cg.getNodesInFile(ref.filePath)
   let match = fileNodes.find((n) => n.name === ref.symbolName && n.kind !== "import")
   if (!match) {
@@ -82,7 +82,39 @@ async function resolveSymbolRef(cg, targetDir, ref) {
     )
   }
   if (!match) {
-    return null
+    const absPath = path.join(targetDir, ref.filePath)
+    const fileExistsOnDisk = fs.existsSync(absPath)
+    let reason
+    if (fileNodes.length === 0 && !trackedFileSet.has(ref.filePath)) {
+      reason = fileExistsOnDisk
+        ? `File \`${ref.filePath}\` is not indexed in CodeGraph.`
+        : `File \`${ref.filePath}\` does not exist.`
+    } else {
+      const available = Array.from(
+        new Set(
+          fileNodes
+            .filter((n) => n.kind !== "import" && n.kind !== "file" && n.kind !== "property")
+            .map((n) => n.name)
+            .filter((name) => Boolean(name)),
+        ),
+      )
+        .sort()
+        .slice(0, 5)
+      const hint =
+        available.length > 0
+          ? ` Available symbols: ${available.map((name) => `\`${name}\``).join(", ")}.`
+          : ""
+      reason = `Symbol \`${ref.symbolName}\` was not found in \`${ref.filePath}\`.${hint}`
+    }
+    return {
+      resolved: null,
+      unresolved: {
+        refKey: ref.refKey,
+        kind: "symbol",
+        target: `${ref.filePath}::${ref.symbolName}`,
+        reason,
+      },
+    }
   }
   const source =
     (await cg.getCode(match.id)) ??
@@ -92,23 +124,41 @@ async function resolveSymbolRef(cg, targetDir, ref) {
       Math.min(30, match.endLine - match.startLine + 1),
     )
   return {
-    refKey: ref.refKey,
-    filePath: match.filePath,
-    symbolName: match.name,
-    kind: match.kind,
-    startLine: match.startLine,
-    endLine: match.endLine,
-    signature: match.signature ?? null,
-    docstring: match.docstring ?? null,
-    source:
-      source !== null && source.length > 2000
-        ? `${source.slice(0, 2000)}\n// ...truncated`
-        : source,
+    resolved: {
+      refKey: ref.refKey,
+      filePath: match.filePath,
+      symbolName: match.name,
+      kind: match.kind,
+      startLine: match.startLine,
+      endLine: match.endLine,
+      signature: match.signature ?? null,
+      docstring: match.docstring ?? null,
+      source:
+        source !== null && source.length > 2000
+          ? `${source.slice(0, 2000)}\n// ...truncated`
+          : source,
+    },
+    unresolved: null,
   }
 }
 
-function resolveModuleExportsRef(cg, ref) {
+function resolveModuleExportsRef(cg, targetDir, ref, trackedFileSet) {
   const fileNodes = cg.getNodesInFile(ref.filePath)
+  if (fileNodes.length === 0 && !trackedFileSet.has(ref.filePath)) {
+    const absPath = path.join(targetDir, ref.filePath)
+    const fileExistsOnDisk = fs.existsSync(absPath)
+    return {
+      resolved: null,
+      unresolved: {
+        refKey: ref.refKey,
+        kind: "moduleExports",
+        target: ref.filePath,
+        reason: fileExistsOnDisk
+          ? `File \`${ref.filePath}\` is not indexed in CodeGraph.`
+          : `File \`${ref.filePath}\` does not exist.`,
+      },
+    }
+  }
   const exportsList = []
   const seen = new Set()
   for (const node of fileNodes) {
@@ -130,9 +180,12 @@ function resolveModuleExportsRef(cg, ref) {
   }
   exportsList.sort((a, b) => a.startLine - b.startLine)
   return {
-    refKey: ref.refKey,
-    filePath: ref.filePath,
-    exports: exportsList.slice(0, 40),
+    resolved: {
+      refKey: ref.refKey,
+      filePath: ref.filePath,
+      exports: exportsList.slice(0, 40),
+    },
+    unresolved: null,
   }
 }
 
@@ -210,6 +263,60 @@ async function main() {
 
   let cg = null
   try {
+    if (mode === "inspect") {
+      if (!CodeGraph.isInitialized(targetDir)) {
+        process.stdout.write(
+          JSON.stringify({
+            initialized: false,
+            indexState: null,
+            staleFileCount: 0,
+            indexSummary: {
+              action: "skipped",
+              fileCount: 0,
+              nodeCount: 0,
+              edgeCount: 0,
+            },
+            unresolvedReferences: [],
+          }),
+        )
+        return
+      }
+      cg = await CodeGraph.open(targetDir, { sync: false, readOnly: true })
+      const indexState = cg.getIndexState()
+      const stats = cg.getStats()
+      const changed = cg.getChangedFiles()
+      const staleFileCount = changed.added.length + changed.modified.length + changed.removed.length
+      const trackedFileSet = new Set(cg.getFiles().map((fileRec) => fileRec.path))
+      const unresolvedReferences = []
+      for (const ref of symbolRefs) {
+        const outcome = await resolveSymbolRef(cg, targetDir, ref, trackedFileSet)
+        if (outcome.unresolved !== null) {
+          unresolvedReferences.push(outcome.unresolved)
+        }
+      }
+      for (const ref of moduleExportRefs) {
+        const outcome = resolveModuleExportsRef(cg, targetDir, ref, trackedFileSet)
+        if (outcome.unresolved !== null) {
+          unresolvedReferences.push(outcome.unresolved)
+        }
+      }
+      process.stdout.write(
+        JSON.stringify({
+          initialized: true,
+          indexState: indexState ?? null,
+          staleFileCount,
+          indexSummary: {
+            action: "already-fresh",
+            fileCount: stats.fileCount ?? 0,
+            nodeCount: stats.nodeCount ?? 0,
+            edgeCount: stats.edgeCount ?? 0,
+          },
+          unresolvedReferences,
+        }),
+      )
+      return
+    }
+
     let action = "already-fresh"
     if (mode === "ensureIndexed" || mode === "ensureAndHydrate") {
       if (!CodeGraph.isInitialized(targetDir)) {
@@ -251,6 +358,7 @@ async function main() {
     const symbols = []
     const moduleExports = []
     const exampleImporters = []
+    const unresolvedReferences = []
 
     if (mode !== "ensureIndexed") {
       if (locationPlans.length > 0) {
@@ -359,15 +467,29 @@ async function main() {
         }
       }
 
+      const trackedFileSet =
+        symbolRefs.length > 0 || moduleExportRefs.length > 0
+          ? new Set(
+              trackedFiles.length > 0 ? trackedFiles : cg.getFiles().map((fileRec) => fileRec.path),
+            )
+          : new Set()
+
       for (const ref of symbolRefs) {
-        const resolved = await resolveSymbolRef(cg, targetDir, ref)
-        if (resolved !== null) {
-          symbols.push(resolved)
+        const outcome = await resolveSymbolRef(cg, targetDir, ref, trackedFileSet)
+        if (outcome.resolved !== null) {
+          symbols.push(outcome.resolved)
+        } else if (outcome.unresolved !== null) {
+          unresolvedReferences.push(outcome.unresolved)
         }
       }
 
       for (const ref of moduleExportRefs) {
-        moduleExports.push(resolveModuleExportsRef(cg, ref))
+        const outcome = resolveModuleExportsRef(cg, targetDir, ref, trackedFileSet)
+        if (outcome.resolved !== null) {
+          moduleExports.push(outcome.resolved)
+        } else if (outcome.unresolved !== null) {
+          unresolvedReferences.push(outcome.unresolved)
+        }
       }
 
       if (exampleImporterRefs.length > 0) {
@@ -390,6 +512,7 @@ async function main() {
           symbols,
           moduleExports,
           exampleImporters,
+          unresolvedReferences,
         },
       }),
     )

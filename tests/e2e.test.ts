@@ -798,18 +798,136 @@ describe("end-to-end splint analysis", () => {
           const report = yield* analyzeRepository(pkgADir)
 
           assert.strictEqual(report.configSource, path.join(repoDir, "splint.config.ts"))
-          // packages/a/src/generated/gen.ts excluded by root config; packages/b/src/other.ts not linted
           assert.strictEqual(report.excludedDiagnostics, 1)
           assert.strictEqual(report.totalDiagnostics, 1)
           assert.strictEqual(report.packets[0]?.filePath, "packages/a/src/handler.ts")
           assert.deepStrictEqual(report.packets[0]?.rules, ["monorepo/pkg-a-no-any"])
-          // Cross-package shared symbol evidence resolved against the root config directory!
           assert.isTrue(
             report.sharedEvidence.symbols.some(
               (s) =>
                 s.filePath === "packages/shared/src/helpers.ts" && s.symbolName === "decodePayload",
             ),
           )
+        }),
+      ).pipe(Effect.provide(LiveLayer)),
+  )
+
+  it.live(
+    "runs `splint doctor`, emits `--unmatched` handler scaffolding, and warns on dangling `evidence.symbol()` refs",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const path = yield* Path.Path
+
+          // 1. `splint doctor` succeeds on fixtures/sample-app
+          const healthyDoctor = yield* runCliWithStdin(["doctor", "fixtures/sample-app", "--json"])
+          assert.strictEqual(healthyDoctor.exitCode, 0)
+          assert.isTrue(healthyDoctor.stdout.includes('"ok": true'))
+
+          // 2. Temp repo with an unmatched custom rule + a handler referencing a missing symbol
+          const extDir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-authoring-dx-" })
+          yield* fs.makeDirectory(path.join(extDir, ".git"), { recursive: true })
+          yield* fs.makeDirectory(path.join(extDir, "src"), { recursive: true })
+          yield* fs.makeDirectory(path.join(extDir, "lint"), { recursive: true })
+          yield* fs.writeFileString(
+            path.join(extDir, "package.json"),
+            JSON.stringify({ name: "authoring-dx-fixture", type: "module" }, null, 2),
+          )
+
+          yield* fs.writeFileString(
+            path.join(extDir, "lint", "no-console-debug.grit"),
+            [
+              "language js(typescript)",
+              "`console.debug($msg)` as $call where {",
+              '  register_diagnostic(span=$call, message="Use structuredLogger.debug instead of console.debug.", severity="error")',
+              "}",
+            ].join("\n"),
+          )
+          yield* fs.writeFileString(
+            path.join(extDir, "biome.json"),
+            JSON.stringify(
+              {
+                root: true,
+                plugins: ["./lint/no-console-debug.grit"],
+                linter: {
+                  enabled: true,
+                  rules: {
+                    preset: "none",
+                    suspicious: {
+                      noExplicitAny: "error",
+                    },
+                  },
+                },
+              },
+              null,
+              2,
+            ),
+          )
+          yield* fs.writeFileString(
+            path.join(extDir, "src", "helpers.ts"),
+            "export const formatError = (value: string): string => value\n",
+          )
+          yield* fs.writeFileString(
+            path.join(extDir, "src", "app.ts"),
+            ["export function run(x: any): void {", "  console.debug(x)", "}"].join("\n"),
+          )
+          yield* fs.writeFileString(
+            path.join(extDir, "splint.config.ts"),
+            [
+              'import { defineConfig, evidence } from "@zacharytamas/splint"',
+              "export default defineConfig({",
+              "  handlers: [",
+              "    {",
+              '      id: "repo/no-any",',
+              '      match: "lint/suspicious/noExplicitAny",',
+              "      plan: () => ({",
+              '        title: "Avoid any",',
+              '        intent: "Keep types explicit.",',
+              "        evidence: [",
+              "          evidence.enclosingSymbol(),",
+              '          evidence.symbol("src/helpers.ts", "formatErroz"),',
+              "        ],",
+              "      }),",
+              "    },",
+              "  ],",
+              "})",
+            ].join("\n"),
+          )
+
+          const checkRes = yield* runCliWithStdin([
+            "check",
+            extDir,
+            "--format",
+            "agent-md",
+            "--exit-zero",
+          ])
+          assert.strictEqual(checkRes.exitCode, 0)
+          assert.isFalse(
+            checkRes.stdout.includes("References (see Shared Reference Evidence above)"),
+          )
+          assert.isTrue(checkRes.stdout.includes("### Unresolved Evidence References"))
+          assert.isTrue(checkRes.stdout.includes("symbol:src/helpers.ts::formatErroz"))
+          assert.isTrue(checkRes.stdout.includes("Available symbols: `formatError`"))
+          assert.isTrue(checkRes.stderr.includes("Warning [UnresolvedEvidence]"))
+
+          const unmatchedRes = yield* runCliWithStdin(["rank", extDir, "--unmatched"])
+          assert.strictEqual(unmatchedRes.exitCode, 0)
+          assert.isTrue(unmatchedRes.stdout.includes("Suggested `splint.config.ts` Handlers"))
+          assert.isTrue(unmatchedRes.stdout.includes("defineHandler({"))
+          assert.isTrue(
+            unmatchedRes.stdout.includes("Use structuredLogger.debug instead of console.debug."),
+          )
+          assert.isFalse(unmatchedRes.stdout.includes("repo/no-any"))
+
+          // `splint doctor` exits 1 when splint.config.ts is invalid
+          yield* fs.writeFileString(
+            path.join(extDir, "splint.config.ts"),
+            "export default { unknownKey: true }\n",
+          )
+          const doctorErr = yield* runCliWithStdin(["doctor", extDir])
+          assert.strictEqual(doctorErr.exitCode, 1)
+          assert.isTrue(doctorErr.stdout.includes("[ERR]  Config:"))
         }),
       ).pipe(Effect.provide(LiveLayer)),
   )

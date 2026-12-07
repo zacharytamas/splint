@@ -1,4 +1,6 @@
+// Config authoring API
 export * from "./configLoader.js"
+export * from "./doctor.js"
 export * from "./domain.js"
 export * from "./handlers.js"
 export {
@@ -22,6 +24,7 @@ export {
 export {
   type BatchHydrationRequest,
   type BatchHydrationResult,
+  type CodeGraphInspectResult,
   CodeGraphService,
   type ExampleImportersRefRequest,
   type LocationHydrationPlan,

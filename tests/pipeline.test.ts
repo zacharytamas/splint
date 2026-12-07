@@ -223,6 +223,7 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
             diagnostic: diagA,
             matched: {
               handlerId: "h1",
+              matched: true,
               weight: 1,
               plan: {
                 evidence: [
@@ -237,6 +238,7 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
             diagnostic: diagB,
             matched: {
               handlerId: "h2",
+              matched: true,
               weight: 1,
               plan: {
                 evidence: [

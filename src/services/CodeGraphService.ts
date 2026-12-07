@@ -8,6 +8,7 @@ import {
   type SchemaProximity,
   SharedEvidence,
   SymbolContext,
+  UnresolvedEvidenceRef,
 } from "../domain.js"
 import {
   createFileLineReader,
@@ -52,7 +53,20 @@ const WorkerResponseSchema = Schema.Struct({
   sharedEvidence: SharedEvidence,
 })
 
+const InspectResponseSchema = Schema.Struct({
+  initialized: Schema.Boolean,
+  indexState: Schema.NullOr(Schema.String),
+  staleFileCount: Schema.Int,
+  indexSummary: IndexSummary,
+  unresolvedReferences: Schema.Array(UnresolvedEvidenceRef),
+})
+
+export type CodeGraphInspectResult = (typeof InspectResponseSchema)["Type"]
+
 const decodeWorkerResponse = Schema.decodeUnknownEffect(Schema.fromJsonString(WorkerResponseSchema))
+const decodeInspectResponse = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(InspectResponseSchema),
+)
 
 export interface LocationHydrationPlan {
   readonly key: string
@@ -143,6 +157,13 @@ export class CodeGraphService extends Context.Service<
       targetDir: string,
       request: BatchHydrationRequest,
     ) => Effect.Effect<BatchHydrationResult, CodeGraphError>
+    readonly inspectIndex: (
+      targetDir: string,
+      refs?: {
+        readonly symbolRefs?: ReadonlyArray<SymbolRefRequest> | undefined
+        readonly moduleExportRefs?: ReadonlyArray<ModuleExportsRefRequest> | undefined
+      },
+    ) => Effect.Effect<CodeGraphInspectResult, CodeGraphError>
   }
 >()("splint/services/CodeGraphService") {
   static readonly layer: Layer.Layer<
@@ -321,7 +342,97 @@ export class CodeGraphService extends Context.Service<
         },
       )
 
-      return CodeGraphService.of({ ensureIndexedAndHydrate })
+      const inspectIndex = Effect.fn("CodeGraphService.inspectIndex")(function* (
+        targetDir: string,
+        refs?: {
+          readonly symbolRefs?: ReadonlyArray<SymbolRefRequest> | undefined
+          readonly moduleExportRefs?: ReadonlyArray<ModuleExportsRefRequest> | undefined
+        },
+      ): Effect.fn.Return<CodeGraphInspectResult, CodeGraphError> {
+        const resolvedDir = path.resolve(targetDir)
+        const runtime = yield* resolveCodeGraphRuntime(path)
+        const workerPath = codeGraphWorkerScriptPath()
+
+        const out = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const tempDir = yield* fs
+              .makeTempDirectoryScoped({ prefix: "splint-cg-inspect-" })
+              .pipe(
+                Effect.mapError(
+                  (err) =>
+                    new CodeGraphError({
+                      message: `Failed to create temp directory for CodeGraph inspect worker: ${err.message}`,
+                      command: "makeTempDirectoryScoped",
+                      stderr: "",
+                    }),
+                ),
+              )
+            const requestPath = path.join(tempDir, "request.json")
+            const payload = JSON.stringify({
+              targetDir: resolvedDir,
+              mode: "inspect",
+              symbolRefs: refs?.symbolRefs ?? [],
+              moduleExportRefs: refs?.moduleExportRefs ?? [],
+            })
+            yield* fs.writeFileString(requestPath, payload).pipe(
+              Effect.mapError(
+                (err) =>
+                  new CodeGraphError({
+                    message: `Failed to write CodeGraph inspect request: ${err.message}`,
+                    command: "writeFileString",
+                    stderr: "",
+                  }),
+              ),
+            )
+
+            return yield* runCommandOutput(runtime.nodeBin, [
+              ...runtime.nodeArgs,
+              workerPath,
+              runtime.sdkEntry,
+              requestPath,
+            ]).pipe(
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              Effect.mapError(
+                (err) =>
+                  new CodeGraphError({
+                    message: err.message,
+                    command: err.command,
+                    stderr: "",
+                  }),
+              ),
+            )
+          }),
+        )
+
+        if (out.exitCode !== 0 || out.stdout.trim().length === 0) {
+          const stderr = out.stderr.trim()
+          const summary =
+            out.exitCode === 0
+              ? "CodeGraph inspect worker exited cleanly (code 0) but produced no JSON output."
+              : `CodeGraph inspect worker failed with exit code ${out.exitCode}.`
+          return yield* new CodeGraphError({
+            message: formatCommandFailureMessage(summary, stderr),
+            command: `codegraph-inspect ${resolvedDir}`,
+            stderr,
+          })
+        }
+
+        return yield* decodeInspectResponse(out.stdout.trim()).pipe(
+          Effect.mapError(
+            (err) =>
+              new CodeGraphError({
+                message: formatCommandFailureMessage(
+                  `Failed to decode CodeGraph inspect response: ${err.message}`,
+                  out.stderr.trim(),
+                ),
+                command: `codegraph-inspect ${resolvedDir}`,
+                stderr: out.stderr.trim(),
+              }),
+          ),
+        )
+      })
+
+      return CodeGraphService.of({ ensureIndexedAndHydrate, inspectIndex })
     }),
   )
 }
@@ -330,6 +441,7 @@ export interface MockCodeGraphFixture {
   readonly indexSummary?: IndexSummary | undefined
   readonly contextsByLocation: ReadonlyMap<string, SymbolContext>
   readonly sharedEvidence?: SharedEvidence | undefined
+  readonly inspectResult?: CodeGraphInspectResult | undefined
 }
 
 const emptySharedEvidence = new SharedEvidence({
@@ -398,5 +510,22 @@ export const MockCodeGraphLayer = (fixture: MockCodeGraphFixture): Layer.Layer<C
             sharedEvidence: fixture.sharedEvidence ?? emptySharedEvidence,
           }
         }),
+      inspectIndex: () =>
+        Effect.succeed(
+          fixture.inspectResult ?? {
+            initialized: true,
+            indexState: "complete",
+            staleFileCount: 0,
+            indexSummary:
+              fixture.indexSummary ??
+              new IndexSummary({
+                action: "mock",
+                fileCount: fixture.contextsByLocation.size,
+                nodeCount: fixture.contextsByLocation.size * 3,
+                edgeCount: fixture.contextsByLocation.size * 2,
+              }),
+            unresolvedReferences: fixture.sharedEvidence?.unresolvedReferences ?? [],
+          },
+        ),
     }),
   )

@@ -541,6 +541,7 @@ export const hydrateDiagnostics = Effect.fn("splint.hydrateDiagnostics")(functio
       new HydratedDiagnostic({
         diagnostic,
         handlerId: matched.handlerId,
+        matchedHandler: matched.matched,
         ruleWeight: matched.weight,
         context,
         referenceKeys: [...(refKeysByDiagnosticIndex[idx] ?? [])],

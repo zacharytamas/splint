@@ -5,6 +5,7 @@ import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Console, Effect, Layer, Option, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { parseExcludePatterns } from "./configLoader.js"
+import { formatDoctorReport, formatDoctorReportJson, runDoctor } from "./doctor.js"
 import { analyzeRepository, hydrateFromLinterJson } from "./pipeline.js"
 import { countBlockingDiagnostics, filterSplintReport } from "./scoring.js"
 import { BiomeService } from "./services/BiomeService.js"
@@ -230,6 +231,21 @@ const hookFlag = Flag.Literals("hook", ["claude"]).pipe(
   Flag.optional,
 )
 
+const unmatchedFlag = Flag.Boolean("unmatched").pipe(
+  Flag.withDescription(
+    "Only show diagnostics that matched no handler and print starter splint.config.ts handler snippets",
+  ),
+  Flag.withDefault(false),
+)
+
+const warnUnresolvedEvidence = Effect.fnUntraced(function* (
+  warnings: ReadonlyArray<string>,
+): Effect.fn.Return<void> {
+  for (const warning of warnings) {
+    yield* Console.error(warning)
+  }
+})
+
 const rootCommand = Command.make("splint").pipe(
   Command.withDescription(
     "Rule-aware linter diagnostic hydration CLI (Biome, Oxlint) backed by CodeGraph for coding agents",
@@ -255,6 +271,7 @@ const rankCommand = Command.make(
     diff: diffFlag,
     base: baseFlag,
     includeTestCallers: includeTestCallersFlag,
+    unmatched: unmatchedFlag,
     json: Flag.Boolean("json").pipe(
       Flag.withDescription("Emit machine-readable JSON instead of the terminal table"),
       Flag.withDefault(false),
@@ -279,6 +296,7 @@ const rankCommand = Command.make(
     diff,
     base,
     includeTestCallers,
+    unmatched,
     json,
     failOnViolations,
     failOnWarnings,
@@ -316,12 +334,21 @@ const rankCommand = Command.make(
       minCallers: Option.getOrUndefined(minCallers),
       file: Option.getOrUndefined(file),
       includeTestCallers,
+      unmatchedOnly: unmatched,
     })
 
+    yield* warnUnresolvedEvidence(formatter.formatUnresolvedWarnings(report))
+
     const maxSymbols = Option.getOrUndefined(limit)
-    const output = json
+    let output = json
       ? formatter.formatJson(report, maxSymbols)
       : formatter.formatLeaderboard(report, maxSymbols)
+    if (!json && unmatched) {
+      const scaffolding = formatter.formatUnmatchedScaffolding(report)
+      if (scaffolding.length > 0) {
+        output = `${output}\n\n${scaffolding}`
+      }
+    }
 
     yield* Console.log(output)
 
@@ -366,6 +393,7 @@ const checkCommand = Command.make(
     diff: diffFlag,
     base: baseFlag,
     includeTestCallers: includeTestCallersFlag,
+    unmatched: unmatchedFlag,
     format: Flag.Literals("format", ["agent-md", "json"]).pipe(
       Flag.withAlias("f"),
       Flag.withDescription("Output format for hydrated repair packets"),
@@ -392,6 +420,7 @@ const checkCommand = Command.make(
     diff,
     base,
     includeTestCallers,
+    unmatched,
     format,
     hook,
     exitZero,
@@ -452,7 +481,9 @@ const checkCommand = Command.make(
         minCallers: Option.getOrUndefined(minCallers),
         file: Option.getOrUndefined(file),
         includeTestCallers,
+        unmatchedOnly: unmatched,
       })
+      yield* warnUnresolvedEvidence(formatter.formatUnresolvedWarnings(report))
       const hookJson = formatter.formatClaudeHook(report, Option.getOrUndefined(limit), {
         scopedToChanges: changed || diff,
         failOnWarnings,
@@ -474,13 +505,22 @@ const checkCommand = Command.make(
       minCallers: Option.getOrUndefined(minCallers),
       file: Option.getOrUndefined(file),
       includeTestCallers,
+      unmatchedOnly: unmatched,
     })
 
+    yield* warnUnresolvedEvidence(formatter.formatUnresolvedWarnings(report))
+
     const maxSymbols = Option.getOrUndefined(limit)
-    const output =
+    let output =
       format === "json"
         ? formatter.formatJson(report, maxSymbols)
         : formatter.formatAgentMarkdown(report, maxSymbols)
+    if (format !== "json" && unmatched) {
+      const scaffolding = formatter.formatUnmatchedScaffolding(report)
+      if (scaffolding.length > 0) {
+        output = `${output}\n\n${scaffolding}`
+      }
+    }
 
     yield* Console.log(output)
 
@@ -518,6 +558,7 @@ const hydrateCommand = Command.make(
     file: fileFlag,
     exclude: excludeFlag,
     includeTestCallers: includeTestCallersFlag,
+    unmatched: unmatchedFlag,
     format: Flag.Literals("format", ["agent-md", "json"]).pipe(
       Flag.withAlias("f"),
       Flag.withDescription("Output format for hydrated repair packets"),
@@ -537,6 +578,7 @@ const hydrateCommand = Command.make(
     file,
     exclude,
     includeTestCallers,
+    unmatched,
     format,
     hook,
     exitZero,
@@ -592,7 +634,9 @@ const hydrateCommand = Command.make(
         minCallers: Option.getOrUndefined(minCallers),
         file: Option.getOrUndefined(file),
         includeTestCallers,
+        unmatchedOnly: unmatched,
       })
+      yield* warnUnresolvedEvidence(formatter.formatUnresolvedWarnings(report))
       const hookJson = formatter.formatClaudeHook(report, Option.getOrUndefined(limit), {
         failOnWarnings,
       })
@@ -613,13 +657,22 @@ const hydrateCommand = Command.make(
       minCallers: Option.getOrUndefined(minCallers),
       file: Option.getOrUndefined(file),
       includeTestCallers,
+      unmatchedOnly: unmatched,
     })
 
+    yield* warnUnresolvedEvidence(formatter.formatUnresolvedWarnings(report))
+
     const maxSymbols = Option.getOrUndefined(limit)
-    const output =
+    let output =
       format === "json"
         ? formatter.formatJson(report, maxSymbols)
         : formatter.formatAgentMarkdown(report, maxSymbols)
+    if (format !== "json" && unmatched) {
+      const scaffolding = formatter.formatUnmatchedScaffolding(report)
+      if (scaffolding.length > 0) {
+        output = `${output}\n\n${scaffolding}`
+      }
+    }
 
     yield* Console.log(output)
 
@@ -645,6 +698,69 @@ const hydrateCommand = Command.make(
   ]),
 )
 
+const doctorCommand = Command.make(
+  "doctor",
+  {
+    dir: dirArg,
+    config: splintConfigFlag,
+    linter: linterFlag,
+    biomeConfig: biomeConfigFlag,
+    oxlintConfig: oxlintConfigFlag,
+    oxlintTypeAware: oxlintTypeAwareFlag,
+    json: Flag.Boolean("json").pipe(
+      Flag.withDescription("Emit machine-readable JSON instead of the diagnostic summary"),
+      Flag.withDefault(false),
+    ),
+  },
+  Effect.fn("splint.doctor")(function* ({
+    dir,
+    config,
+    linter,
+    biomeConfig,
+    oxlintConfig,
+    oxlintTypeAware,
+    json,
+  }) {
+    const parsedLinters = yield* parseLinterOption(linter).pipe(
+      Effect.catch((err) => reportToolError(err).pipe(Effect.as(null))),
+    )
+    if (parsedLinters === null) {
+      return
+    }
+
+    const report = yield* runDoctor(dir, {
+      splintConfigPath: Option.getOrUndefined(config),
+      linters: parsedLinters === "auto" ? undefined : parsedLinters.map((name) => ({ name })),
+      biomeConfigPath: Option.getOrUndefined(biomeConfig),
+      oxlintConfigPath: Option.getOrUndefined(oxlintConfig),
+      oxlintTypeAware,
+    })
+
+    const output = json ? formatDoctorReportJson(report) : formatDoctorReport(report)
+    yield* Console.log(output)
+
+    if (!report.ok) {
+      yield* Effect.sync(() => {
+        process.exitCode = 1
+      })
+    }
+  }),
+).pipe(
+  Command.withDescription(
+    "Inspect Splint config, detected linters/binaries, CodeGraph index health, and handler evidence references",
+  ),
+  Command.withExamples([
+    {
+      command: "splint doctor .",
+      description: "Verify Splint configuration, linter binaries, and CodeGraph health",
+    },
+    {
+      command: "splint doctor fixtures/sample-app --json",
+      description: "Emit machine-readable environment diagnostics",
+    },
+  ]),
+)
+
 const AdapterLayer = Layer.mergeAll(BiomeService.layer, OxlintService.layer).pipe(
   Layer.provideMerge(NodeServices.layer),
 )
@@ -657,7 +773,7 @@ const AppLayer = Layer.mergeAll(
 ).pipe(Layer.provideMerge(AdapterLayer))
 
 const cli = rootCommand.pipe(
-  Command.withSubcommands([rankCommand, checkCommand, hydrateCommand]),
+  Command.withSubcommands([rankCommand, checkCommand, hydrateCommand, doctorCommand]),
   Command.run({
     version: readPackageVersion(),
   }),

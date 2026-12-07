@@ -167,10 +167,16 @@ const pruneSharedEvidence = (
   packets: ReadonlyArray<RankedSymbolPacket>,
 ): SharedEvidence => {
   const activeKeys = new Set(packets.flatMap((packet) => packet.referenceKeys))
+  const unresolved =
+    shared.unresolvedReferences !== undefined
+      ? shared.unresolvedReferences.filter((entry) => activeKeys.has(entry.refKey))
+      : undefined
   return new SharedEvidence({
     symbols: shared.symbols.filter((s) => activeKeys.has(s.refKey)),
     moduleExports: shared.moduleExports.filter((m) => activeKeys.has(m.refKey)),
     exampleImporters: shared.exampleImporters.filter((e) => activeKeys.has(e.refKey)),
+    unresolvedReferences:
+      unresolved !== undefined && unresolved.length > 0 ? unresolved : undefined,
   })
 }
 
@@ -420,6 +426,7 @@ export interface SplintFilterOptions {
   readonly minCallers?: number | undefined
   readonly file?: string | undefined
   readonly includeTestCallers?: boolean | undefined
+  readonly unmatchedOnly?: boolean | undefined
 }
 
 const matchesRuleFilter = (ruleId: string, filter: string): boolean => {
@@ -444,12 +451,14 @@ export const filterSplintReport = (
   const minCallers = options.minCallers
   const fileFilter = options.file?.replaceAll("\\", "/")
   const includeTestCallers = options.includeTestCallers ?? false
+  const unmatchedOnly = options.unmatchedOnly ?? false
 
   if (
     ruleFilter === undefined &&
     minCallers === undefined &&
     fileFilter === undefined &&
-    !includeTestCallers
+    !includeTestCallers &&
+    !unmatchedOnly
   ) {
     return report
   }
@@ -460,14 +469,17 @@ export const filterSplintReport = (
     if (fileFilter !== undefined && !packet.filePath.includes(fileFilter)) {
       continue
     }
-    const diagnostics =
-      ruleFilter !== undefined
-        ? packet.diagnostics.filter(
-            (item) =>
-              matchesRuleFilter(item.handlerId, ruleFilter) ||
-              matchesRuleFilter(item.diagnostic.category, ruleFilter),
-          )
-        : packet.diagnostics
+    let diagnostics = packet.diagnostics
+    if (unmatchedOnly) {
+      diagnostics = diagnostics.filter((item) => item.matchedHandler === false)
+    }
+    if (ruleFilter !== undefined) {
+      diagnostics = diagnostics.filter(
+        (item) =>
+          matchesRuleFilter(item.handlerId, ruleFilter) ||
+          matchesRuleFilter(item.diagnostic.category, ruleFilter),
+      )
+    }
 
     if (diagnostics.length === 0) {
       continue
