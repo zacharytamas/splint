@@ -229,7 +229,11 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
         assert.strictEqual(report.packets[1]?.symbolName, "orderShape")
 
         const formatter = yield* ReportFormatter
+        const leaderboard = formatter.formatLeaderboard(report, 1)
+        assert.isTrue(leaderboard.includes("Config: /repo/splint.config.ts"))
+
         const md = formatter.formatAgentMarkdown(report, 1)
+        assert.isTrue(md.includes("- **Config:** `/repo/splint.config.ts`"))
         assert.isTrue(md.includes("## Shared Reference Evidence"))
         assert.isTrue(md.includes("Symbol `describeCause`"))
         assert.isTrue(md.includes("Module Exports — `src/schemas.ts`"))
@@ -342,8 +346,12 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
         assert.strictEqual(parsed.decision, "block")
 
         const md = formatter.formatAgentMarkdown(report)
+        assert.isTrue(md.includes("- **Config:** default (`presets.typescriptBoundary()`)"))
         assert.isTrue(md.includes("(0 errors, 1 warning)"))
         assert.isTrue(md.includes("(warning) Prefer template literals."))
+
+        const leaderboard = formatter.formatLeaderboard(report)
+        assert.isTrue(leaderboard.includes("Config: (default: presets.typescriptBoundary())"))
       }).pipe(Effect.provide(ReportFormatter.layer)),
   )
 })

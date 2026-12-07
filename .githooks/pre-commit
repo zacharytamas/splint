@@ -45,6 +45,10 @@ if (( ${#partially_staged[@]} > 0 )); then
     mkdir -p "$tmp_dir/tools/biome"
     ln -s "$repo_root/tools/biome/anti-slop" "$tmp_dir/tools/biome/anti-slop"
   fi
+  if [[ ! -e "$tmp_dir/tools/biome/repo-guards" && -d "$repo_root/tools/biome/repo-guards" ]]; then
+    mkdir -p "$tmp_dir/tools/biome"
+    ln -s "$repo_root/tools/biome/repo-guards" "$tmp_dir/tools/biome/repo-guards"
+  fi
   if [[ ! -e "$tmp_dir/node_modules" && -d "$repo_root/node_modules" ]]; then
     ln -s "$repo_root/node_modules" "$tmp_dir/node_modules"
   fi
