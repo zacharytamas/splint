@@ -337,22 +337,6 @@ Reads Biome (`biome lint --reporter=json`) or Oxlint (`oxlint --format=json`) ou
 
 ---
 
-## Architecture
-
-Built with **Effect v4** (`effect`), **TypeScript 7**, and **`@effect/tsgo`**:
-
-- `src/handlers.ts` — Declarative `defineConfig`, `defineHandler`, `evidence.*` builders, glob/matcher engine, and `planDiagnosticEffect`.
-- `src/presets/antiSlop.ts` — Exported `presets.typescriptBoundary()`, `presets.antiSlop()`, and `presets.antiSlopStrict()`.
-- `src/configLoader.ts` — Loads `splint.config.ts/.mts/.mjs/.js` via `tsx/esm/api` with strict top-level key & Effect `Predicate` validation.
-- `src/services/LinterService.ts`, `src/services/LinterAdapter.ts`, `src/services/BiomeService.ts`, `src/services/OxlintService.ts` — Auto-detects configured linters, resolves repo binaries/configs (walking up monorepo parents), runs Biome and/or Oxlint, and decodes JSON reports via Effect `Schema.fromJsonString`.
-- `biome-manifest.json`, `tools/biome/`, `tools/oxlint/`, `src/oxlint/plugin.ts`, & `src/oxlint/configs.ts` — Shareable Biome and Oxlint presets plus custom `anti-slop` rule implementations.
-- `src/services/GitDiffService.ts` — Parses `git diff --unified=0` hunks (including fresh repos with no commits) and untracked files for `--changed` / `--diff` ratchet mode.
-- `src/hydrationLogic.ts` — Pure typed hydration logic: visibility & nested-closure detection, member-level scoping, round-robin caller snippets, `package.json` `#alias` import resolution, and order-independent `caller-type` ranking.
-- `src/services/CodeGraphService.ts` & `tools/codegraph/hydrate-worker.mjs` — Single O(1) batched CodeGraph SDK pass feeding `hydrationLogic.ts` and shared reference evidence.
-- `src/scoring.ts`, `src/pipeline.ts`, `src/services/ReportFormatter.ts`, `src/cli.ts` — Unified `computeScoreBreakdown`, severity-aware exit codes & Claude hook formatting, backtick-safe Markdown rendering, and `effect/cli` commands.
-
----
-
 ## Development
 
 ```bash
