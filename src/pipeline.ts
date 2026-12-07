@@ -30,7 +30,6 @@ import {
   type SplintConfig,
 } from "./handlers.js"
 import { buildSplintReport, extractLineSnippet } from "./scoring.js"
-import { BiomeService } from "./services/BiomeService.js"
 import {
   type BatchHydrationRequest,
   CodeGraphService,
@@ -644,35 +643,6 @@ export const hydrateFromLinterJson = Effect.fn("splint.hydrateFromLinterJson")(f
     config: loaded.config,
     configSource: loaded.configPath,
     linters: parsed.linter !== null ? [parsed.linter] : [],
-    cliExclude: options?.exclude,
-    includeTestCallers: options?.includeTestCallers,
-  })
-})
-
-export const hydrateFromBiomeJson = Effect.fn("splint.hydrateFromBiomeJson")(function* (
-  targetDir: string,
-  rawBiomeJson: string,
-  options?: HydrateJsonOptions,
-): Effect.fn.Return<
-  SplintReport,
-  LinterError | CodeGraphError | ConfigError,
-  BiomeService | CodeGraphService | FileSystem.FileSystem | Path.Path
-> {
-  const biome = yield* BiomeService
-  const path = yield* Path.Path
-  const resolvedTarget = path.resolve(targetDir)
-  const loaded = yield* resolveSplintConfig(resolvedTarget, options)
-
-  const diagnostics = yield* biome.parseJson(rawBiomeJson, resolvedTarget, {
-    inputBaseDir: options?.inputBaseDir ?? process.cwd(),
-  })
-
-  return yield* hydrateDiagnostics({
-    targetDir,
-    diagnostics,
-    config: loaded.config,
-    configSource: loaded.configPath,
-    linters: ["biome"],
     cliExclude: options?.exclude,
     includeTestCallers: options?.includeTestCallers,
   })

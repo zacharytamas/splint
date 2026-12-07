@@ -32,6 +32,10 @@
     {
       "includes": ["src/presets/**", "src/services/ReportFormatter.ts"],
       "plugins": ["./tools/biome/repo-guards/rules/no-hardcoded-linter-wording.grit"]
+    },
+    {
+      "includes": ["src/**"],
+      "plugins": ["./tools/biome/repo-guards/rules/no-legacy-biome-hydrate-api.grit"]
     }
   ],
   "formatter": {

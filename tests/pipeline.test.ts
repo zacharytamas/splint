@@ -12,13 +12,8 @@ import {
   symbolRefKey,
 } from "../src/domain.js"
 import { defineConfig, defineHandler, evidence } from "../src/handlers.js"
-import {
-  analyzeRepository,
-  buildBatchRequest,
-  hydrateFromBiomeJson,
-  hydrateFromLinterJson,
-} from "../src/pipeline.js"
-import { BiomeService, parseBiomeReportJson } from "../src/services/BiomeService.js"
+import { analyzeRepository, buildBatchRequest, hydrateFromLinterJson } from "../src/pipeline.js"
+import { parseBiomeReportJson } from "../src/services/BiomeService.js"
 import { MockCodeGraphLayer } from "../src/services/CodeGraphService.js"
 import { GitDiffService } from "../src/services/GitDiffService.js"
 import { LinterService } from "../src/services/LinterService.js"
@@ -385,20 +380,22 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
   )
 
   it.effect(
-    "hydrates piped Biome JSON via hydrateFromBiomeJson and short-circuits empty input",
+    "hydrates piped Biome JSON via hydrateFromLinterJson and short-circuits empty input",
     () =>
       Effect.gen(function* () {
         const TestLayer = Layer.mergeAll(
-          BiomeService.layerMock([]),
+          LinterService.layerMock([], ["biome"]),
           MockCodeGraphLayer({ contextsByLocation: new Map() }),
         ).pipe(Layer.provideMerge(NodeServices.layer))
 
-        const report = yield* hydrateFromBiomeJson("/virtual", '{"diagnostics":[]}', {
+        const report = yield* hydrateFromLinterJson("/virtual", '{"diagnostics":[]}', {
+          format: "biome",
           splintConfigOverride: defineConfig({}),
         }).pipe(Effect.provide(TestLayer))
 
         assert.strictEqual(report.indexSummary.action, "skipped")
         assert.strictEqual(report.totalDiagnostics, 0)
+        assert.deepStrictEqual(report.linters, ["biome"])
       }),
   )
 
