@@ -6,6 +6,7 @@
       "!tools/biome/anti-slop",
       "!tools/biome/repo-guards",
       "!fixtures",
+      "!tests/fixtures/anti-slop-parity",
       "!dist",
       "!.codegraph",
       "!.changeset"
