@@ -68,7 +68,7 @@ chore(release): version packages
 That PR:
 
 - Bumps `"version"` in `package.json` according to the highest semver bump across pending changesets.
-- Prepends GitHub-linked PR/commit/author entries into `CHANGELOG.md` (formatted with Biome).
+- Prepends GitHub-linked PR/commit/author entries into `CHANGELOG.md`.
 - Removes the consumed `.changeset/*.md` files.
 
 ### 3. Automatic publish on Release PR merge
