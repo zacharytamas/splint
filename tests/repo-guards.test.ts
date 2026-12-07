@@ -70,4 +70,58 @@ describe("repo-guard GritQL rules", () => {
         }),
       ).pipe(Effect.provide(LiveBiomeLayer)),
   )
+
+  it.live("no-legacy-biome-hydrate-api flags the pre-42c64e4 hydrateFromBiomeJson symbol", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const biome = yield* BiomeService
+        const dir = yield* fs.makeTempDirectoryScoped({
+          prefix: "splint-repo-guard-biome-hydrate-",
+        })
+        const pluginAbs = path.resolve(
+          PACKAGE_ROOT_DIR,
+          "tools/biome/repo-guards/rules/no-legacy-biome-hydrate-api.grit",
+        )
+
+        yield* fs.writeFileString(
+          path.join(dir, "biome.json"),
+          JSON.stringify(
+            {
+              root: true,
+              plugins: [],
+              overrides: [
+                {
+                  includes: ["src/**"],
+                  plugins: [pluginAbs],
+                },
+              ],
+              formatter: { enabled: false },
+              linter: { enabled: true, rules: { preset: "none" } },
+            },
+            null,
+            2,
+          ),
+        )
+
+        yield* fs.makeDirectory(path.join(dir, "src"), { recursive: true })
+        // Recreates the Biome-only hydrate API removed after CLI migrated in 42c64e4 (#1).
+        yield* fs.writeFileString(
+          path.join(dir, "src", "pipeline.ts"),
+          [
+            "export const hydrateFromBiomeJson = () => null",
+            "export const hydrateFromLinterJson = () => null",
+          ].join("\n"),
+        )
+
+        const diagnostics = yield* biome.check(dir)
+        const hits = diagnostics
+          .filter((d) => d.message.includes("hydrateFromLinterJson"))
+          .map((d) => ({ file: d.filePath, line: d.line }))
+
+        assert.deepStrictEqual(hits, [{ file: "src/pipeline.ts", line: 1 }])
+      }),
+    ).pipe(Effect.provide(LiveBiomeLayer)),
+  )
 })
