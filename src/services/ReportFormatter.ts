@@ -425,6 +425,21 @@ const renderPacketMarkdown = (
     lines.push("")
   }
 
+  const importCycles = packet.importCycles ?? []
+  if (importCycles.length > 0) {
+    lines.push("### Circular Imports")
+    for (const cycle of importCycles) {
+      if (cycle.files.length <= 2) {
+        lines.push(`- ${[...cycle.files, cycle.files[0]].map((f) => `\`${f}\``).join(" -> ")}`)
+      } else {
+        lines.push(
+          `- Mutual import cycle (${cycle.files.length} files): ${cycle.files.map((f) => `\`${f}\``).join(", ")}`,
+        )
+      }
+    }
+    lines.push("")
+  }
+
   if (packet.sourceSnippet !== null) {
     lines.push("### Offending Source")
     lines.push(...renderFencedCode(packet.sourceSnippet, "ts"))

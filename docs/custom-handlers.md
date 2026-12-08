@@ -66,6 +66,7 @@ Graph context beyond 1-hop callers is shown to the agent but never scored:
 - **Edge confidence**: 1-hop callers resolved by name-matching (`fuzzy`, `function-ref`, or resolver confidence below 0.9) are tagged `[inferred]`; heuristic edges or confidence below 0.7 are tagged `[heuristic]`.
 - **Unlinked call sites**: references with the symbol's name that CodeGraph could not resolve (e.g. `target.persistInvoice()` on an `any` or interface receiver). Names under 4 characters, common built-in method names, runtime namespaces (`JSON.`, `Effect.`, ...), and names with more than 25 unlinked references are skipped.
 - **Rationale notes**: `WHY:`/`NOTE:`/`IMPORTANT:`/`RATIONALE:`/`HACK:`/`INVARIANT:` comments and `ADR-`/`RFC-` references near the symbol or in the file header.
+- **Circular imports** (`evidence.importCycles()`, included in the `antiSlop` boundary preset): import cycles through the diagnostic's file.
 
 ## 5. Monorepo Path Semantics
 

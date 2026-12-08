@@ -6,6 +6,7 @@ import {
   callerUsesMember,
   classifyEdgeConfidence,
   createPackageImportsReader,
+  extractImportCyclesForFile,
   extractRationaleNotes,
   findEnclosingSymbol,
   hydrateLocationContext,
@@ -521,7 +522,7 @@ describe("hydrationLogic unit tests", () => {
   )
 })
 
-describe("2-hop transitive callers", () => {
+describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rationale, cycles", () => {
   it.effect("classifies caller edge confidence from provenance, resolver, and score", () =>
     Effect.sync(() => {
       assert.strictEqual(classifyEdgeConfidence([{ kind: "calls" }]), "exact")
@@ -782,5 +783,123 @@ describe("2-hop transitive callers", () => {
       )
       assert.strictEqual(crowded.length, 6)
     }),
+  )
+
+  it.effect("rotates, deduplicates, and orders import cycles for a file", () =>
+    Effect.sync(() => {
+      const cycles = extractImportCyclesForFile("src/a.ts", [
+        ["src/b.ts", "src/c.ts", "src/a.ts"],
+        ["src/x.ts", "src/y.ts"],
+        ["src/b.ts", "src/a.ts"],
+        ["src/a.ts", "src/b.ts"],
+        ["src/a.ts", "src/d.ts"],
+      ])
+      assert.deepStrictEqual(
+        cycles.map((c) => c.files),
+        [
+          ["src/a.ts", "src/b.ts"],
+          ["src/a.ts", "src/d.ts"],
+          ["src/a.ts", "src/b.ts", "src/c.ts"],
+        ],
+      )
+      assert.strictEqual(
+        extractImportCyclesForFile("src/a.ts", [["src/a.ts", "src/b.ts"]], 0).length,
+        0,
+      )
+    }),
+  )
+
+  it.effect(
+    "wires transitive, unlinked, rationale, and cycle evidence into hydrateLocationContext",
+    () =>
+      Effect.sync(() => {
+        const fileLines = ["// WHY: keep parser lenient", "export function parse() {", "}"]
+        const selfNode = node({
+          id: "self",
+          name: "parse",
+          kind: "function",
+          filePath: "src/parse.ts",
+          startLine: 2,
+          endLine: 3,
+          isExported: true,
+        })
+        const callerRows: ReadonlyArray<RawCallSiteRow> = [
+          {
+            node: node({ id: "v1", name: "handle", kind: "function", filePath: "src/route.ts" }),
+            edges: [{ kind: "calls", line: 2, resolvedBy: "import", confidence: 0.9 }],
+          },
+        ]
+        const base = {
+          filePath: "src/parse.ts",
+          line: 2,
+          wantCallers: true,
+          wantCallerSnippets: false,
+          wantCallees: false,
+          wantCalleeSignatures: false,
+          wantNearbyTypes: false,
+          fileNodes: [selfNode],
+          callerRows,
+          calleeRows: [],
+          callerCalleesByNodeId: new Map(),
+          baseSchemaNodes: [],
+          importedFiles: new Set<string>(),
+          readFileLines: () => fileLines,
+          impactGraph: {
+            symbolId: "self",
+            nodes: [
+              {
+                id: "v1",
+                name: "handle",
+                kind: "function",
+                filePath: "src/route.ts",
+                startLine: 1,
+              },
+              { id: "u1", name: "sync", kind: "function", filePath: "src/route.ts", startLine: 8 },
+            ],
+            edges: [{ source: "u1", target: "v1", kind: "calls" }],
+          },
+          unlinkedGroup: {
+            symbolName: "parse",
+            total: 1,
+            refs: [
+              {
+                fromNodeId: "n9",
+                referenceName: "p.parse",
+                referenceKind: "calls",
+                filePath: "src/dyn.ts",
+                line: 4,
+              },
+            ],
+          },
+          allImportCycles: [["src/route.ts", "src/parse.ts"]],
+        }
+
+        const full = hydrateLocationContext({ ...base, wantImportCycles: true })
+        assert.strictEqual(full.callers[0]?.confidence, "exact")
+        assert.deepStrictEqual(
+          full.transitiveCallers?.map((c) => c.symbolName),
+          ["sync"],
+        )
+        assert.strictEqual(full.totalTransitiveProdCallers, 1)
+        assert.deepStrictEqual(
+          full.unlinkedCallSites?.map((r) => r.referenceName),
+          ["p.parse"],
+        )
+        assert.deepStrictEqual(
+          full.rationaleNotes?.map((n) => [n.tag, n.scope]),
+          [["WHY", "symbol"]],
+        )
+        assert.deepStrictEqual(full.importCycles?.[0]?.files, ["src/parse.ts", "src/route.ts"])
+
+        const optedOut = hydrateLocationContext({ ...base, wantTransitiveCallers: false })
+        assert.strictEqual(optedOut.transitiveCallers, undefined)
+        assert.strictEqual(optedOut.importCycles, undefined)
+        assert.strictEqual(optedOut.unlinkedCallSites?.length, 1)
+
+        const noCallers = hydrateLocationContext({ ...base, wantCallers: false })
+        assert.strictEqual(noCallers.transitiveCallers, undefined)
+        assert.strictEqual(noCallers.unlinkedCallSites, undefined)
+        assert.strictEqual(noCallers.rationaleNotes?.length, 1)
+      }),
   )
 })

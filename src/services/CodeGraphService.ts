@@ -53,6 +53,7 @@ const WorkerResponseSchema = Schema.Struct({
   ),
   impactBySymbolId: Schema.Array(RawImpactGraphSchema),
   unlinkedBySymbolName: Schema.Array(RawUnlinkedGroupSchema),
+  circularDependencies: Schema.Array(Schema.Array(Schema.String)),
   sharedEvidence: SharedEvidence,
 })
 
@@ -84,6 +85,8 @@ export interface LocationHydrationPlan {
   readonly nearbyTypeScopes?: ReadonlyArray<SchemaProximity> | undefined
   readonly nearbyTypeLimit?: number | undefined
   readonly wantTransitiveCallers?: boolean | undefined
+  readonly wantImportCycles?: boolean | undefined
+  readonly importCycleLimit?: number | undefined
 }
 
 export interface SymbolRefRequest {
@@ -344,8 +347,11 @@ export class CodeGraphService extends Context.Service<
               nearbyTypeScopes: plan.nearbyTypeScopes,
               nearbyTypeLimit: plan.nearbyTypeLimit,
               wantTransitiveCallers: plan.wantTransitiveCallers,
+              wantImportCycles: plan.wantImportCycles,
+              importCycleLimit: plan.importCycleLimit,
               impactGraph: symId !== null ? impactBySym.get(symId) : undefined,
               unlinkedGroup: enclosing !== null ? unlinkedByName.get(enclosing.name) : undefined,
+              allImportCycles: decoded.circularDependencies,
               fileNodes,
               callerRows: symId !== null ? (callersBySym.get(symId) ?? []) : [],
               calleeRows: symId !== null ? (calleesBySym.get(symId) ?? []) : [],
@@ -441,6 +447,7 @@ export const MockCodeGraphLayer = (fixture: MockCodeGraphFixture): Layer.Layer<C
                       }
                     : {}),
                   rationaleNotes: matched.rationaleNotes,
+                  importCycles: plan.wantImportCycles === true ? matched.importCycles : undefined,
                 }),
               )
             } else {

@@ -97,6 +97,8 @@ const emptySharedEvidence = new SharedEvidence({
   unresolvedReferences: [],
 })
 
+const DEFAULT_IMPORT_CYCLE_LIMIT = 3
+
 const mergeOptionalLimit = (
   current: { unlimited: boolean; limit: number | undefined },
   incoming: number | undefined,
@@ -135,6 +137,8 @@ export const buildBatchRequest = (
       wantNearbyTypes: boolean
       nearbyTypeScopes: Set<SchemaProximity>
       nearbyTypeLimit: { unlimited: boolean; limit: number | undefined }
+      wantImportCycles: boolean
+      importCycleLimit: number
     }
   >()
 
@@ -170,6 +174,8 @@ export const buildBatchRequest = (
         wantNearbyTypes: false,
         nearbyTypeScopes: new Set<SchemaProximity>(),
         nearbyTypeLimit: { unlimited: false, limit: undefined },
+        wantImportCycles: false,
+        importCycleLimit: 0,
       }
       locPlans.set(locKey, locPlan)
     }
@@ -207,6 +213,13 @@ export const buildBatchRequest = (
             locPlan.nearbyTypeScopes.add(scope)
           }
           mergeOptionalLimit(locPlan.nearbyTypeLimit, req.limit)
+          break
+        case "ImportCycles":
+          locPlan.wantImportCycles = true
+          locPlan.importCycleLimit = Math.max(
+            locPlan.importCycleLimit,
+            req.limit ?? DEFAULT_IMPORT_CYCLE_LIMIT,
+          )
           break
         case "Symbol": {
           const refKey = symbolRefKey(req.filePath, req.symbolName)
@@ -267,6 +280,8 @@ export const buildBatchRequest = (
       plan.nearbyTypeScopes.size > 0 ? Array.from(plan.nearbyTypeScopes) : undefined,
     nearbyTypeLimit: plan.nearbyTypeLimit.unlimited ? undefined : plan.nearbyTypeLimit.limit,
     wantTransitiveCallers: plan.wantTransitiveCallers,
+    wantImportCycles: plan.wantImportCycles,
+    importCycleLimit: plan.wantImportCycles ? plan.importCycleLimit : undefined,
   }))
 
   const finalizedExampleRefs: Array<ExampleImportersRefRequest> = Array.from(

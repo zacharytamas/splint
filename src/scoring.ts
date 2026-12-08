@@ -3,6 +3,7 @@ import {
   type CallerEdge,
   formatSymbolDisplayName,
   type HydratedDiagnostic,
+  type ImportCycle,
   type IndexSummary,
   type LinterKind,
   packetGroupKey,
@@ -37,6 +38,7 @@ interface SymbolAccumulator {
   readonly unlinkedByKey: Map<string, UnlinkedReference>
   totalUnlinkedCallSites: number
   readonly rationaleByKey: Map<string, RationaleNote>
+  readonly importCyclesByKey: Map<string, ImportCycle>
   readonly referenceKeys: Set<string>
   readonly checklist: Set<string>
   readonly diagnostics: Array<HydratedDiagnostic>
@@ -256,6 +258,7 @@ export const buildSplintReport = (params: {
         unlinkedByKey: new Map<string, UnlinkedReference>(),
         totalUnlinkedCallSites: 0,
         rationaleByKey: new Map<string, RationaleNote>(),
+        importCyclesByKey: new Map<string, ImportCycle>(),
         referenceKeys: new Set<string>(),
         checklist: new Set<string>(),
         diagnostics: [],
@@ -320,35 +323,27 @@ export const buildSplintReport = (params: {
       }
     }
 
+    const ctx = item.context
     addUnique(
       acc.transitiveByKey,
-      item.context.transitiveCallers,
+      ctx.transitiveCallers,
       (c) => `${c.filePath}:${c.startLine}:${c.symbolName}`,
     )
-    if (item.context.totalTransitiveProdCallers !== undefined) {
-      acc.totalTransitiveCallers = Math.max(
-        acc.totalTransitiveCallers,
-        item.context.totalTransitiveProdCallers,
-      )
-    }
-
+    acc.totalTransitiveCallers = Math.max(
+      acc.totalTransitiveCallers,
+      ctx.totalTransitiveProdCallers ?? 0,
+    )
     addUnique(
       acc.unlinkedByKey,
-      item.context.unlinkedCallSites,
+      ctx.unlinkedCallSites,
       (r) => `${r.filePath}:${r.line}:${r.referenceName}`,
     )
-    if (item.context.totalUnlinkedCallSites !== undefined) {
-      acc.totalUnlinkedCallSites = Math.max(
-        acc.totalUnlinkedCallSites,
-        item.context.totalUnlinkedCallSites,
-      )
-    }
-
-    addUnique(
-      acc.rationaleByKey,
-      item.context.rationaleNotes,
-      (n) => `${n.scope}:${n.line}:${n.tag}`,
+    acc.totalUnlinkedCallSites = Math.max(
+      acc.totalUnlinkedCallSites,
+      ctx.totalUnlinkedCallSites ?? 0,
     )
+    addUnique(acc.rationaleByKey, ctx.rationaleNotes, (n) => `${n.kind}:${n.tag}:${n.line}`)
+    addUnique(acc.importCyclesByKey, ctx.importCycles, (c) => c.files.join("\u0000"))
   }
 
   const unsorted = Array.from(buckets.values()).map((acc) => {
@@ -373,6 +368,7 @@ export const buildSplintReport = (params: {
     const transitiveCallers = Array.from(acc.transitiveByKey.values())
     const unlinkedCallSites = Array.from(acc.unlinkedByKey.values())
     const rationaleNotes = Array.from(acc.rationaleByKey.values())
+    const importCycles = Array.from(acc.importCyclesByKey.values())
     const sortedDiagnostics = [...acc.diagnostics].sort((a, b) => {
       if (a.diagnostic.line !== b.diagnostic.line) {
         return a.diagnostic.line - b.diagnostic.line
@@ -437,6 +433,7 @@ export const buildSplintReport = (params: {
           ? Math.max(acc.totalUnlinkedCallSites, unlinkedCallSites.length)
           : undefined,
       rationaleNotes: rationaleNotes.length > 0 ? rationaleNotes : undefined,
+      importCycles: importCycles.length > 0 ? importCycles : undefined,
     }
   })
 

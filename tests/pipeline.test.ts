@@ -3,6 +3,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem, Layer, Path } from "effect"
 import {
   CallerEdge,
+  ImportCycle,
   LintDiagnostic,
   locationKey,
   RationaleNote,
@@ -266,7 +267,7 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
       }),
   )
 
-  it.effect("merges includeTransitive opt-outs per location", () =>
+  it.effect("merges includeTransitive opt-outs and import cycle limits per location", () =>
     Effect.sync(() => {
       const diagAt = (line: number, column: number) =>
         new LintDiagnostic({
@@ -295,142 +296,153 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
 
       const built = buildBatchRequest([
         planned(1, 1, [evidence.callers({ includeTransitive: false })]),
-        planned(1, 2, [evidence.callers({ includeTransitive: false })]),
+        planned(1, 2, [evidence.callers({ includeTransitive: false }), evidence.importCycles()]),
         planned(2, 1, [evidence.callers({ includeTransitive: false })]),
-        planned(2, 2, [evidence.callers()]),
+        planned(2, 2, [evidence.callers(), evidence.importCycles({ limit: 5 })]),
         planned(3, 1, [evidence.enclosingSymbol()]),
       ])
       const [line1, line2, line3] = built.batchRequest.locationPlans
       assert.strictEqual(line1?.wantTransitiveCallers, false)
+      assert.strictEqual(line1?.wantImportCycles, true)
+      assert.strictEqual(line1?.importCycleLimit, 3)
       assert.strictEqual(line2?.wantTransitiveCallers, true)
+      assert.strictEqual(line2?.importCycleLimit, 5)
       assert.strictEqual(line3?.wantCallers, false)
       assert.strictEqual(line3?.wantTransitiveCallers, false)
+      assert.strictEqual(line3?.wantImportCycles, false)
+      assert.strictEqual(line3?.importCycleLimit, undefined)
     }),
   )
 
-  it.effect("forwards 2-hop transitive callers from MockCodeGraphLayer onto packets", () =>
-    Effect.gen(function* () {
-      const diagnostic = new LintDiagnostic({
-        filePath: "src/parse.ts",
-        absolutePath: "/virtual/src/parse.ts",
-        line: 4,
-        column: 1,
-        endLine: 4,
-        endColumn: 10,
-        ruleId: "lint/a",
-        category: "lint/a",
-        severity: "error",
-        message: "Rule A",
-        sourceLine: null,
-        linter: "biome",
-        help: null,
-      })
-      const context = new SymbolContext({
-        enclosingSymbol: new SymbolRef({
-          id: "fn:parse",
-          name: "parse",
-          qualifiedName: "parse",
-          kind: "function",
+  it.effect(
+    "forwards 2-hop, unlinked, rationale, and cycle evidence from MockCodeGraphLayer onto packets",
+    () =>
+      Effect.gen(function* () {
+        const diagnostic = new LintDiagnostic({
           filePath: "src/parse.ts",
-          startLine: 2,
-          endLine: 8,
-          signature: null,
-        }),
-        callers: [
-          new CallerEdge({
-            symbolName: "handle",
+          absolutePath: "/virtual/src/parse.ts",
+          line: 4,
+          column: 1,
+          endLine: 4,
+          endColumn: 10,
+          ruleId: "lint/a",
+          category: "lint/a",
+          severity: "error",
+          message: "Rule A",
+          sourceLine: null,
+          linter: "biome",
+          help: null,
+        })
+        const context = new SymbolContext({
+          enclosingSymbol: new SymbolRef({
+            id: "fn:parse",
+            name: "parse",
+            qualifiedName: "parse",
             kind: "function",
-            filePath: "src/route.ts",
-            startLine: 1,
-            callLines: [3],
-            relationships: ["calls"],
-            confidence: "inferred",
+            filePath: "src/parse.ts",
+            startLine: 2,
+            endLine: 8,
+            signature: null,
           }),
-        ],
-        totalProdCallers: 1,
-        callees: [],
-        nearbyTypes: [],
-        transitiveCallers: [
-          new TransitiveCallerEdge({
-            symbolName: "sync",
-            kind: "function",
-            filePath: "src/route.ts",
-            startLine: 9,
-            viaSymbol: "handle",
-            relationships: ["calls"],
-          }),
-        ],
-        totalTransitiveProdCallers: 4,
-        unlinkedCallSites: [
-          new UnlinkedReference({
-            referenceName: "p.parse",
-            referenceKind: "calls",
-            filePath: "src/dyn.ts",
-            line: 7,
-          }),
-        ],
-        totalUnlinkedCallSites: 2,
-        rationaleNotes: [
-          new RationaleNote({
-            kind: "rationale",
-            tag: "WHY",
-            text: "lenient parsing",
-            line: 1,
-            scope: "symbol",
-          }),
-        ],
-      })
+          callers: [
+            new CallerEdge({
+              symbolName: "handle",
+              kind: "function",
+              filePath: "src/route.ts",
+              startLine: 1,
+              callLines: [3],
+              relationships: ["calls"],
+              confidence: "inferred",
+            }),
+          ],
+          totalProdCallers: 1,
+          callees: [],
+          nearbyTypes: [],
+          transitiveCallers: [
+            new TransitiveCallerEdge({
+              symbolName: "sync",
+              kind: "function",
+              filePath: "src/route.ts",
+              startLine: 9,
+              viaSymbol: "handle",
+              relationships: ["calls"],
+            }),
+          ],
+          totalTransitiveProdCallers: 4,
+          unlinkedCallSites: [
+            new UnlinkedReference({
+              referenceName: "p.parse",
+              referenceKind: "calls",
+              filePath: "src/dyn.ts",
+              line: 7,
+            }),
+          ],
+          totalUnlinkedCallSites: 2,
+          rationaleNotes: [
+            new RationaleNote({
+              kind: "rationale",
+              tag: "WHY",
+              text: "lenient parsing",
+              line: 1,
+              scope: "symbol",
+            }),
+          ],
+          importCycles: [new ImportCycle({ files: ["src/parse.ts", "src/route.ts"] })],
+        })
 
-      const run = (evidenceList: ReadonlyArray<EvidenceRequest>) =>
-        analyzeRepository("/virtual", {
-          splintConfigOverride: defineConfig({
-            handlers: [
-              defineHandler({
-                id: "repo/a",
-                match: "lint/a",
-                plan: () => ({ intent: "a", evidence: evidenceList }),
-              }),
-            ],
-          }),
-        }).pipe(
-          Effect.provide(
-            Layer.mergeAll(
-              LinterService.layerMock([diagnostic]),
-              MockCodeGraphLayer({
-                contextsByLocation: new Map([[locationKey("src/parse.ts", 4), context]]),
-              }),
-              GitDiffService.layerMock({ changedFiles: [], changedLinesByFile: new Map() }),
-            ).pipe(Layer.provideMerge(NodeServices.layer)),
-          ),
+        const run = (evidenceList: ReadonlyArray<EvidenceRequest>) =>
+          analyzeRepository("/virtual", {
+            splintConfigOverride: defineConfig({
+              handlers: [
+                defineHandler({
+                  id: "repo/a",
+                  match: "lint/a",
+                  plan: () => ({ intent: "a", evidence: evidenceList }),
+                }),
+              ],
+            }),
+          }).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                LinterService.layerMock([diagnostic]),
+                MockCodeGraphLayer({
+                  contextsByLocation: new Map([[locationKey("src/parse.ts", 4), context]]),
+                }),
+                GitDiffService.layerMock({ changedFiles: [], changedLinesByFile: new Map() }),
+              ).pipe(Layer.provideMerge(NodeServices.layer)),
+            ),
+          )
+
+        const full = yield* run([evidence.callers(), evidence.importCycles()])
+        const packet = full.packets[0]
+        assert.isDefined(packet)
+        assert.strictEqual(packet.callers[0]?.confidence, "inferred")
+        assert.deepStrictEqual(
+          packet.transitiveCallers?.map((c) => c.symbolName),
+          ["sync"],
         )
+        assert.strictEqual(packet.transitiveCallerCount, 4)
+        assert.deepStrictEqual(
+          packet.unlinkedCallSites?.map((r) => r.referenceName),
+          ["p.parse"],
+        )
+        assert.strictEqual(packet.unlinkedCallSiteCount, 2)
+        assert.deepStrictEqual(
+          packet.rationaleNotes?.map((n) => n.tag),
+          ["WHY"],
+        )
+        assert.deepStrictEqual(packet.importCycles?.[0]?.files, ["src/parse.ts", "src/route.ts"])
+        // The 1-hop blast-radius formula ignores 2-hop callers.
+        assert.strictEqual(packet.blastRadiusScore, 2)
 
-      const full = yield* run([evidence.callers()])
-      const packet = full.packets[0]
-      assert.isDefined(packet)
-      assert.strictEqual(packet.callers[0]?.confidence, "inferred")
-      assert.deepStrictEqual(
-        packet.transitiveCallers?.map((c) => c.symbolName),
-        ["sync"],
-      )
-      assert.strictEqual(packet.transitiveCallerCount, 4)
-      assert.deepStrictEqual(
-        packet.unlinkedCallSites?.map((r) => r.referenceName),
-        ["p.parse"],
-      )
-      assert.strictEqual(packet.unlinkedCallSiteCount, 2)
-      assert.deepStrictEqual(
-        packet.rationaleNotes?.map((n) => n.tag),
-        ["WHY"],
-      )
-      assert.strictEqual(packet.blastRadiusScore, 2)
-
-      const lean = yield* run([evidence.callers({ includeTransitive: false })])
-      const leanPacket = lean.packets[0]
-      assert.isDefined(leanPacket)
-      assert.strictEqual(leanPacket.transitiveCallers, undefined)
-      assert.strictEqual(leanPacket.transitiveCallerCount, undefined)
-      assert.strictEqual(leanPacket.unlinkedCallSites?.length, 1)
-    }),
+        const lean = yield* run([evidence.callers({ includeTransitive: false })])
+        const leanPacket = lean.packets[0]
+        assert.isDefined(leanPacket)
+        assert.strictEqual(leanPacket.transitiveCallers, undefined)
+        assert.strictEqual(leanPacket.transitiveCallerCount, undefined)
+        assert.strictEqual(leanPacket.importCycles, undefined)
+        assert.strictEqual(leanPacket.unlinkedCallSites?.length, 1)
+      }),
   )
 
   it.effect("preserves exact totalProdCallers in blastRadiusScore when callers are truncated", () =>

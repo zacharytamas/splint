@@ -76,6 +76,7 @@ export type EvidenceRequest =
       readonly specifier: string
       readonly limit?: number | undefined
     }
+  | { readonly _tag: "ImportCycles"; readonly limit?: number | undefined }
 
 /**
  * Declarative builders for CodeGraph evidence attached to hydrated repair packets.
@@ -176,6 +177,15 @@ export const evidence = {
   ): EvidenceRequest => ({
     _tag: "ExampleImporters",
     specifier,
+    limit: options?.limit,
+  }),
+  /**
+   * Attach circular import chains that include the diagnostic's file.
+   *
+   * @param options.limit Maximum number of cycles to attach, shortest first (default `3`).
+   */
+  importCycles: (options?: { readonly limit?: number | undefined }): EvidenceRequest => ({
+    _tag: "ImportCycles",
     limit: options?.limit,
   }),
 } as const

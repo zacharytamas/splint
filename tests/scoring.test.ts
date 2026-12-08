@@ -3,9 +3,9 @@ import { Effect, Schema } from "effect"
 import {
   CalleeEdge,
   CallerEdge,
-  type EdgeConfidence,
   ExportedSymbolSummary,
   HydratedDiagnostic,
+  ImportCycle,
   IndexSummary,
   LintDiagnostic,
   moduleExportsRefKey,
@@ -609,198 +609,222 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
       }).pipe(Effect.provide(ReportFormatter.layer)),
   )
 
-  it.effect("accumulates and renders 2-hop transitive callers without altering 1-hop scores", () =>
-    Effect.gen(function* () {
-      const symbol = (name: string, filePath: string, startLine: number) =>
-        new SymbolRef({
-          id: `fn:${name}`,
-          name,
-          qualifiedName: name,
-          kind: "function",
-          filePath,
-          startLine,
-          endLine: startLine + 4,
-          signature: null,
-          isExported: true,
-        })
-      const hydrated = (filePath: string, line: number, handlerId: string, ctx: SymbolContext) =>
-        new HydratedDiagnostic({
-          diagnostic: new LintDiagnostic({
+  it.effect(
+    "accumulates graph evidence onto packets, preserves it through filtering, and renders it in Markdown",
+    () =>
+      Effect.gen(function* () {
+        const symbol = (name: string, filePath: string, startLine: number) =>
+          new SymbolRef({
+            id: `fn:${name}`,
+            name,
+            qualifiedName: name,
+            kind: "function",
             filePath,
-            absolutePath: `/repo/${filePath}`,
-            line,
-            column: 1,
-            endLine: line,
-            endColumn: 10,
-            ruleId: handlerId,
-            category: handlerId,
-            severity: "error",
-            message: "msg",
-            sourceLine: null,
-            linter: "biome",
-            help: null,
-          }),
-          handlerId,
-          matchedHandler: true,
-          ruleWeight: 1,
-          context: ctx,
-          referenceKeys: [],
-          sourceSnippet: null,
-          remediationHint: null,
-          checklist: [],
-        })
-      const caller = (name: string, confidence?: EdgeConfidence) =>
-        new CallerEdge({
-          symbolName: name,
+            startLine,
+            endLine: startLine + 5,
+            signature: null,
+            isExported: true,
+          })
+        const hydrated = (
+          filePath: string,
+          line: number,
+          handlerId: string,
+          context: SymbolContext,
+        ) =>
+          new HydratedDiagnostic({
+            diagnostic: new LintDiagnostic({
+              filePath,
+              absolutePath: `/repo/${filePath}`,
+              line,
+              column: 1,
+              endLine: line,
+              endColumn: 5,
+              ruleId: handlerId,
+              category: handlerId,
+              severity: "error",
+              message: `Violation of ${handlerId}`,
+              sourceLine: null,
+              linter: "biome",
+              help: null,
+            }),
+            handlerId,
+            matchedHandler: true,
+            ruleWeight: 1,
+            context,
+            referenceKeys: [],
+            sourceSnippet: null,
+            remediationHint: null,
+            checklist: [],
+          })
+        const caller = (symbolName: string, confidence?: "exact" | "inferred" | "heuristic") =>
+          new CallerEdge({
+            symbolName,
+            kind: "function",
+            filePath: `src/${symbolName}.ts`,
+            startLine: 1,
+            callLines: [2],
+            relationships: ["calls"],
+            confidence,
+          })
+        const transitive = new TransitiveCallerEdge({
+          symbolName: "syncBilling",
           kind: "function",
-          filePath: `src/${name}.ts`,
-          startLine: 1,
-          callLines: [2],
+          filePath: "src/routes/billing.ts",
+          startLine: 18,
+          viaSymbol: "handleBilling",
           relationships: ["calls"],
-          confidence,
         })
-      const transitive = new TransitiveCallerEdge({
-        symbolName: "syncBilling",
-        kind: "function",
-        filePath: "src/routes/billing.ts",
-        startLine: 18,
-        viaSymbol: "handleBilling",
-        relationships: ["calls"],
-      })
-      const unlinked = new UnlinkedReference({
-        referenceName: "target.parse",
-        referenceKind: "calls",
-        filePath: "src/dynamic.ts",
-        line: 2,
-      })
-      const why = new RationaleNote({
-        kind: "rationale",
-        tag: "WHY",
-        text: "upstream sends strings",
-        line: 2,
-        scope: "symbol",
-      })
-      const adr = new RationaleNote({
-        kind: "doc-ref",
-        tag: "ADR-0014",
-        text: "See ADR-0014",
-        line: 1,
-        scope: "file",
-      })
-
-      const parseContext = (rationaleNotes: ReadonlyArray<RationaleNote>) =>
-        new SymbolContext({
-          enclosingSymbol: symbol("parse", "src/parse.ts", 3),
-          callers: [caller("exactCaller", "exact"), caller("guessCaller", "inferred")],
-          totalProdCallers: 3,
-          callees: [],
-          nearbyTypes: [],
-          transitiveCallers: [transitive],
-          totalTransitiveProdCallers: 2,
-          unlinkedCallSites: [unlinked],
-          totalUnlinkedCallSites: 3,
-          rationaleNotes: [...rationaleNotes],
+        const unlinked = new UnlinkedReference({
+          referenceName: "target.parse",
+          referenceKind: "calls",
+          filePath: "src/dynamic.ts",
+          line: 2,
+        })
+        const why = new RationaleNote({
+          kind: "rationale",
+          tag: "WHY",
+          text: "upstream sends strings",
+          line: 2,
+          scope: "symbol",
+        })
+        const adr = new RationaleNote({
+          kind: "doc-ref",
+          tag: "ADR-0014",
+          text: "See ADR-0014",
+          line: 1,
+          scope: "file",
+        })
+        const cycle = new ImportCycle({ files: ["src/parse.ts", "src/route.ts"] })
+        const cycleThree = new ImportCycle({
+          files: ["src/parse.ts", "src/a.ts", "src/b.ts"],
         })
 
-      const report = buildSplintReport({
-        targetDir: "/repo",
-        configSource: null,
-        indexSummary: new IndexSummary({
-          action: "mock",
-          fileCount: 3,
-          nodeCount: 9,
-          edgeCount: 9,
-        }),
-        hydratedDiagnostics: [
-          hydrated("src/parse.ts", 4, "rule/a", parseContext([why])),
-          hydrated("src/parse.ts", 5, "rule/b", parseContext([why, adr])),
-          hydrated(
-            "src/lonely.ts",
-            2,
-            "rule/a",
-            new SymbolContext({
-              enclosingSymbol: symbol("lonely", "src/lonely.ts", 1),
-              callers: [caller("heuristicCaller", "heuristic")],
-              callees: [],
-              nearbyTypes: [],
-            }),
+        const parseContext = (rationaleNotes: ReadonlyArray<RationaleNote>) =>
+          new SymbolContext({
+            enclosingSymbol: symbol("parse", "src/parse.ts", 3),
+            callers: [caller("exactCaller", "exact"), caller("guessCaller", "inferred")],
+            totalProdCallers: 3,
+            callees: [],
+            nearbyTypes: [],
+            transitiveCallers: [transitive],
+            totalTransitiveProdCallers: 2,
+            unlinkedCallSites: [unlinked],
+            totalUnlinkedCallSites: 3,
+            rationaleNotes: [...rationaleNotes],
+            importCycles: [cycle, cycleThree],
+          })
+
+        const report = buildSplintReport({
+          targetDir: "/repo",
+          configSource: null,
+          indexSummary: new IndexSummary({
+            action: "mock",
+            fileCount: 3,
+            nodeCount: 9,
+            edgeCount: 9,
+          }),
+          hydratedDiagnostics: [
+            hydrated("src/parse.ts", 4, "rule/a", parseContext([why])),
+            hydrated("src/parse.ts", 5, "rule/b", parseContext([why, adr])),
+            hydrated(
+              "src/lonely.ts",
+              2,
+              "rule/a",
+              new SymbolContext({
+                enclosingSymbol: symbol("lonely", "src/lonely.ts", 1),
+                callers: [caller("heuristicCaller", "heuristic")],
+                callees: [],
+                nearbyTypes: [],
+              }),
+            ),
+            hydrated(
+              "src/orphan.ts",
+              2,
+              "rule/a",
+              new SymbolContext({
+                enclosingSymbol: symbol("orphan", "src/orphan.ts", 1),
+                callers: [],
+                callees: [],
+                nearbyTypes: [],
+                unlinkedCallSites: [unlinked],
+                totalUnlinkedCallSites: 1,
+              }),
+            ),
+          ],
+          ruleGuide: [],
+          sharedEvidence: new SharedEvidence({
+            symbols: [],
+            moduleExports: [],
+            exampleImporters: [],
+            unresolvedReferences: [],
+          }),
+        })
+
+        const parsePacket = report.packets.find((p) => p.symbolName === "parse")
+        assert.isDefined(parsePacket)
+        assert.strictEqual(parsePacket.transitiveCallers?.length, 1)
+        assert.strictEqual(parsePacket.transitiveCallerCount, 2)
+        assert.strictEqual(parsePacket.unlinkedCallSites?.length, 1)
+        assert.strictEqual(parsePacket.unlinkedCallSiteCount, 3)
+        assert.deepStrictEqual(
+          parsePacket.rationaleNotes?.map((n) => n.tag),
+          ["WHY", "ADR-0014"],
+        )
+        assert.strictEqual(parsePacket.importCycles?.length, 2)
+        // 2-hop callers do not change the 1-hop score: round(2.0 weighted × 4 callerFactor).
+        assert.strictEqual(parsePacket.blastRadiusScore, 8)
+
+        const filtered = filterSplintReport(report, { rule: "rule/b" })
+        const filteredParse = filtered.packets[0]
+        assert.strictEqual(filteredParse?.symbolName, "parse")
+        assert.strictEqual(filteredParse?.transitiveCallerCount, 2)
+        assert.strictEqual(filteredParse?.unlinkedCallSites?.length, 1)
+        assert.strictEqual(filteredParse?.rationaleNotes?.length, 2)
+        assert.strictEqual(filteredParse?.importCycles?.length, 2)
+
+        const formatter = yield* ReportFormatter
+        const md = formatter.formatAgentMarkdown(report)
+        assert.isTrue(md.includes("| 3 (+2 2-hop) |"))
+        assert.isTrue(md.includes("| 1 |"))
+        const diagnosticsIdx = md.indexOf("### Diagnostics")
+        const rationaleIdx = md.indexOf("### Design Rationale & References")
+        const cyclesIdx = md.indexOf("### Circular Imports")
+        const sourceOrCallersIdx = md.indexOf("### 1-Hop Production Callers")
+        assert.isTrue(diagnosticsIdx < rationaleIdx && rationaleIdx < cyclesIdx)
+        assert.isTrue(cyclesIdx < sourceOrCallersIdx)
+        assert.isTrue(md.includes("- [WHY] upstream sends strings (L2, symbol)"))
+        assert.isTrue(md.includes("- [ADR-0014] See ADR-0014 (L1, file)"))
+        assert.isTrue(md.includes("- `src/parse.ts` -> `src/route.ts` -> `src/parse.ts`"))
+        assert.isTrue(
+          md.includes("- Mutual import cycle (3 files): `src/parse.ts`, `src/a.ts`, `src/b.ts`"),
+        )
+        assert.isTrue(md.includes("in `src/exactCaller.ts:1` (calls at L2)\n"))
+        assert.isTrue(md.includes("in `src/guessCaller.ts:1` (calls at L2) [inferred]"))
+        assert.isTrue(md.includes("in `src/heuristicCaller.ts:1` (calls at L2) [heuristic]"))
+        assert.isTrue(md.includes("- *2-hop transitive callers (2):*"))
+        assert.isTrue(
+          md.includes(
+            "  - `syncBilling` (function) in `src/routes/billing.ts:18` (via `handleBilling`)",
           ),
-          hydrated(
-            "src/orphan.ts",
-            2,
-            "rule/a",
-            new SymbolContext({
-              enclosingSymbol: symbol("orphan", "src/orphan.ts", 1),
-              callers: [],
-              callees: [],
-              nearbyTypes: [],
-              unlinkedCallSites: [unlinked],
-              totalUnlinkedCallSites: 1,
-            }),
+        )
+        assert.isTrue(
+          md.includes(
+            "- *Potential dynamic/unlinked call sites (3 unlinked reference(s) named `parse` — verify before changing signature):*",
           ),
-        ],
-        ruleGuide: [],
-        sharedEvidence: new SharedEvidence({
-          symbols: [],
-          moduleExports: [],
-          exampleImporters: [],
-          unresolvedReferences: [],
-        }),
-      })
+        )
+        assert.isTrue(md.includes("  - `target.parse` in `src/dynamic.ts:2`"))
+        assert.isTrue(md.includes("### Indirect & Unlinked Callers"))
+        assert.isTrue(md.includes("named `orphan`"))
 
-      const parsePacket = report.packets.find((p) => p.symbolName === "parse")
-      assert.isDefined(parsePacket)
-      assert.strictEqual(parsePacket.transitiveCallers?.length, 1)
-      assert.strictEqual(parsePacket.transitiveCallerCount, 2)
-      assert.strictEqual(parsePacket.unlinkedCallSites?.length, 1)
-      assert.strictEqual(parsePacket.unlinkedCallSiteCount, 3)
-      assert.deepStrictEqual(
-        parsePacket.rationaleNotes?.map((n) => n.tag),
-        ["WHY", "ADR-0014"],
-      )
-      assert.strictEqual(parsePacket.blastRadiusScore, 8)
+        const leaderboard = formatter.formatLeaderboard(report)
+        assert.isTrue(leaderboard.includes("3 (+2 2-hop)"))
+        assert.isFalse(leaderboard.includes("1 (+"))
 
-      const filtered = filterSplintReport(report, { rule: "rule/b" })
-      assert.strictEqual(filtered.packets[0]?.transitiveCallerCount, 2)
-      assert.strictEqual(filtered.packets[0]?.unlinkedCallSites?.length, 1)
-      assert.strictEqual(filtered.packets[0]?.rationaleNotes?.length, 2)
-
-      const formatter = yield* ReportFormatter
-      const md = formatter.formatAgentMarkdown(report)
-      assert.isTrue(md.includes("| 3 (+2 2-hop) |"))
-      assert.isTrue(md.includes("| 1 |"))
-      const diagnosticsIdx = md.indexOf("### Diagnostics")
-      const rationaleIdx = md.indexOf("### Design Rationale & References")
-      const callersIdx = md.indexOf("### 1-Hop Production Callers")
-      assert.isTrue(diagnosticsIdx < rationaleIdx && rationaleIdx < callersIdx)
-      assert.isTrue(md.includes("- [WHY] upstream sends strings (L2, symbol)"))
-      assert.isTrue(md.includes("- [ADR-0014] See ADR-0014 (L1, file)"))
-      assert.isTrue(md.includes("in `src/exactCaller.ts:1` (calls at L2)\n"))
-      assert.isTrue(md.includes("in `src/guessCaller.ts:1` (calls at L2) [inferred]"))
-      assert.isTrue(md.includes("in `src/heuristicCaller.ts:1` (calls at L2) [heuristic]"))
-      assert.isTrue(md.includes("- *2-hop transitive callers (2):*"))
-      assert.isTrue(
-        md.includes(
-          "  - `syncBilling` (function) in `src/routes/billing.ts:18` (via `handleBilling`)",
-        ),
-      )
-      assert.isTrue(
-        md.includes(
-          "- *Potential dynamic/unlinked call sites (3 unlinked reference(s) named `parse` — verify before changing signature):*",
-        ),
-      )
-      assert.isTrue(md.includes("  - `target.parse` in `src/dynamic.ts:2`"))
-      assert.isTrue(md.includes("### Indirect & Unlinked Callers"))
-      assert.isTrue(md.includes("named `orphan`"))
-
-      const leaderboard = formatter.formatLeaderboard(report)
-      assert.isTrue(leaderboard.includes("3 (+2 2-hop)"))
-      assert.isFalse(leaderboard.includes("1 (+"))
-
-      const decoded = yield* decodeReportJson(formatter.formatJson(report))
-      const decodedParse = decoded.packets.find((p) => p.symbolName === "parse")
-      assert.strictEqual(decodedParse?.transitiveCallers?.[0]?.viaSymbol, "handleBilling")
-      assert.strictEqual(decodedParse?.callers[1]?.confidence, "inferred")
-    }).pipe(Effect.provide(ReportFormatter.layer)),
+        const decoded = yield* decodeReportJson(formatter.formatJson(report))
+        const decodedParse = decoded.packets.find((p) => p.symbolName === "parse")
+        assert.strictEqual(decodedParse?.transitiveCallers?.[0]?.viaSymbol, "handleBilling")
+        assert.strictEqual(decodedParse?.callers[1]?.confidence, "inferred")
+        assert.strictEqual(decodedParse?.importCycles?.[0]?.files.length, 2)
+      }).pipe(Effect.provide(ReportFormatter.layer)),
   )
 })
