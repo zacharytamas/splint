@@ -921,6 +921,48 @@ describe("end-to-end splint analysis", () => {
           )
           assert.isFalse(unmatchedRes.stdout.includes("repo/no-any"))
 
+          // `--unmatched` combined with `--max-chars` keeps total output (including scaffolding) within budget
+          const unmatchedAgentFull = yield* runCliWithStdin([
+            "check",
+            extDir,
+            "--unmatched",
+            "--format",
+            "agent-md",
+            "--exit-zero",
+          ])
+          assert.strictEqual(unmatchedAgentFull.exitCode, 0)
+          assert.isTrue(unmatchedAgentFull.stdout.includes("Suggested `splint.config.ts` Handlers"))
+          const unmatchedTightBudget = Math.max(
+            120,
+            Math.floor(unmatchedAgentFull.stdout.length * 0.7),
+          )
+          const unmatchedAgentBudgeted = yield* runCliWithStdin([
+            "check",
+            extDir,
+            "--unmatched",
+            "--format",
+            "agent-md",
+            "--max-chars",
+            String(unmatchedTightBudget),
+            "--exit-zero",
+          ])
+          assert.strictEqual(unmatchedAgentBudgeted.exitCode, 0)
+          assert.isTrue(unmatchedAgentBudgeted.stdout.trimEnd().length <= unmatchedTightBudget)
+
+          const unmatchedTinyBudget = 200
+          const unmatchedAgentTiny = yield* runCliWithStdin([
+            "check",
+            extDir,
+            "--unmatched",
+            "--format",
+            "agent-md",
+            "--max-chars",
+            String(unmatchedTinyBudget),
+            "--exit-zero",
+          ])
+          assert.strictEqual(unmatchedAgentTiny.exitCode, 0)
+          assert.isTrue(unmatchedAgentTiny.stdout.trimEnd().length <= unmatchedTinyBudget)
+
           // `--unmatched` combined with `--hook claude` fails open with a notice instead of dropping blocking violations
           const hookUnmatched = yield* runCliWithStdin([
             "check",

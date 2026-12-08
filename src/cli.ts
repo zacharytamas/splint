@@ -354,13 +354,40 @@ const emitReport = Effect.fnUntraced(function* (
     output = formatter.formatJson(report, options.limit)
   } else if (options.format === "leaderboard") {
     output = formatter.formatLeaderboard(report, options.limit, { color: shouldUseColor() })
+    if (options.unmatched) {
+      const scaffolding = formatter.formatUnmatchedScaffolding(report)
+      if (scaffolding.length > 0) {
+        output = `${output}\n\n${scaffolding}`
+      }
+    }
   } else {
-    output = formatter.formatAgentMarkdown(report, options.limit, { maxChars: options.maxChars })
-  }
-  if (options.format !== "json" && options.unmatched) {
-    const scaffolding = formatter.formatUnmatchedScaffolding(report)
-    if (scaffolding.length > 0) {
-      output = `${output}\n\n${scaffolding}`
+    const scaffolding = options.unmatched ? formatter.formatUnmatchedScaffolding(report) : ""
+    if (scaffolding.length === 0) {
+      output = formatter.formatAgentMarkdown(report, options.limit, { maxChars: options.maxChars })
+    } else if (options.maxChars === undefined) {
+      const body = formatter.formatAgentMarkdown(report, options.limit)
+      output = `${body}\n\n${scaffolding}`
+    } else {
+      const separator = "\n\n"
+      const remainingForBody = options.maxChars - scaffolding.length - separator.length
+      if (remainingForBody > 0) {
+        const body = formatter.formatAgentMarkdown(report, options.limit, {
+          maxChars: remainingForBody,
+        })
+        output = `${body}${separator}${scaffolding}`
+      } else {
+        const body = formatter.formatAgentMarkdown(report, options.limit, {
+          maxChars: options.maxChars,
+        })
+        const combined = `${body}${separator}${scaffolding}`
+        if (combined.length <= options.maxChars) {
+          output = combined
+        } else {
+          const suffix = "\n... (truncated to --max-chars)"
+          const clipAt = Math.max(0, options.maxChars - suffix.length)
+          output = `${combined.slice(0, clipAt)}${suffix}`.slice(0, options.maxChars)
+        }
+      }
     }
   }
   yield* Console.log(output)

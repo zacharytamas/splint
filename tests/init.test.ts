@@ -168,6 +168,39 @@ describe("splint init", () => {
             path.join(esmDir, ".claude", "settings.json"),
           )
           assert.strictEqual(monoReport.files[1]?.action, "already-configured")
+
+          // 4. Monorepo subdir with NO root config targets that package path in the root .claude/settings.json hook
+          const monoNoRootDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "splint-init-monorepo-pkg-",
+          })
+          yield* fs.makeDirectory(path.join(monoNoRootDir, ".git"), { recursive: true })
+          yield* fs.writeFileString(
+            path.join(monoNoRootDir, "pnpm-lock.yaml"),
+            "lockfileVersion: '9.0'\n",
+          )
+          const isolatedPkgDir = path.join(monoNoRootDir, "packages", "api")
+          yield* fs.makeDirectory(isolatedPkgDir, { recursive: true })
+          yield* fs.writeFileString(
+            path.join(isolatedPkgDir, "package.json"),
+            JSON.stringify({ name: "@mono/api", type: "module" }, null, 2),
+          )
+          const pkgInitReport = yield* runInit(isolatedPkgDir, { claudeHook: true }).pipe(
+            Effect.provide(esmLayer),
+          )
+          assert.strictEqual(pkgInitReport.files[0]?.action, "created")
+          assert.strictEqual(
+            pkgInitReport.files[0]?.path,
+            path.join(isolatedPkgDir, "splint.config.ts"),
+          )
+          const monoSettingsPath = path.join(monoNoRootDir, ".claude", "settings.json")
+          assert.strictEqual(pkgInitReport.files[1]?.path, monoSettingsPath)
+          assert.strictEqual(pkgInitReport.files[1]?.action, "created")
+          const monoSettingsRaw = yield* fs.readFileString(monoSettingsPath)
+          assert.isTrue(
+            monoSettingsRaw.includes(
+              "pnpm exec splint check packages/api --changed --diff --hook claude",
+            ),
+          )
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   )

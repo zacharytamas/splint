@@ -1,6 +1,7 @@
 import { Effect, FileSystem, Path, Schema } from "effect"
 import { discoverSplintConfigPath, findGitRepoRoot } from "./configLoader.js"
 import { ConfigError, LinterKind } from "./domain.js"
+import { normalizePath } from "./handlers.js"
 import { LinterService } from "./services/LinterService.js"
 
 export const InitPresetName = Schema.Literals([
@@ -240,6 +241,7 @@ const buildNextSteps = (
 
 const configureClaudeHook = Effect.fnUntraced(function* (
   claudeRootDir: string,
+  hookTarget: string,
   pm: PackageManagerKind,
   dryRun: boolean,
 ): Effect.fn.Return<InitFileResult, ConfigError, FileSystem.FileSystem | Path.Path> {
@@ -247,7 +249,8 @@ const configureClaudeHook = Effect.fnUntraced(function* (
   const path = yield* Path.Path
   const claudeDir = path.join(claudeRootDir, ".claude")
   const settingsPath = path.join(claudeDir, "settings.json")
-  const hookCommand = `${execPrefixFor(pm)} splint check . --changed --diff --hook claude --limit 5`
+  const formattedTarget = /\s/.test(hookTarget) ? JSON.stringify(hookTarget) : hookTarget
+  const hookCommand = `${execPrefixFor(pm)} splint check ${formattedTarget} --changed --diff --hook claude --limit 5`
 
   const exists = yield* fs.exists(settingsPath).pipe(Effect.orElseSucceed(() => false))
   let current: (typeof ClaudeSettingsSchema)["Type"] = {}
@@ -432,7 +435,13 @@ export const runInit = Effect.fn("splint.init.run")(function* (
   }
 
   if (wantClaudeHook) {
-    const hookResult = yield* configureClaudeHook(searchStopDir, pm, dryRun)
+    const relativeTarget = normalizePath(path.relative(searchStopDir, resolvedTarget))
+    const usesSubdirConfig =
+      relativeTarget.length > 0 &&
+      !relativeTarget.startsWith("..") &&
+      (existingInAncestor === null || force)
+    const hookTarget = usesSubdirConfig ? relativeTarget : "."
+    const hookResult = yield* configureClaudeHook(searchStopDir, hookTarget, pm, dryRun)
     files.push(hookResult)
   }
 
