@@ -10,8 +10,9 @@ import {
   SymbolContext,
   SymbolRef,
   symbolRefKey,
+  TransitiveCallerEdge,
 } from "../src/domain.js"
-import { defineConfig, defineHandler, evidence } from "../src/handlers.js"
+import { defineConfig, defineHandler, type EvidenceRequest, evidence } from "../src/handlers.js"
 import { analyzeRepository, buildBatchRequest, hydrateFromLinterJson } from "../src/pipeline.js"
 import { parseBiomeReportJson } from "../src/services/BiomeService.js"
 import { MockCodeGraphLayer } from "../src/services/CodeGraphService.js"
@@ -261,6 +262,143 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
         assert.strictEqual(plan.calleeLimit, 5)
         assert.strictEqual(built.batchRequest.exampleImporterRefs[0]?.limit, undefined)
       }),
+  )
+
+  it.effect("merges includeTransitive opt-outs per location", () =>
+    Effect.sync(() => {
+      const diagAt = (line: number, column: number) =>
+        new LintDiagnostic({
+          filePath: "src/a.ts",
+          absolutePath: "/virtual/src/a.ts",
+          line,
+          column,
+          endLine: line,
+          endColumn: column + 1,
+          ruleId: "rule/a",
+          category: "lint/a",
+          severity: "error",
+          message: "Rule A",
+          sourceLine: null,
+          linter: "biome",
+          help: null,
+        })
+      const planned = (
+        line: number,
+        column: number,
+        evidenceList: ReadonlyArray<EvidenceRequest>,
+      ) => ({
+        diagnostic: diagAt(line, column),
+        matched: { handlerId: "h", matched: true, weight: 1, plan: { evidence: evidenceList } },
+      })
+
+      const built = buildBatchRequest([
+        planned(1, 1, [evidence.callers({ includeTransitive: false })]),
+        planned(1, 2, [evidence.callers({ includeTransitive: false })]),
+        planned(2, 1, [evidence.callers({ includeTransitive: false })]),
+        planned(2, 2, [evidence.callers()]),
+        planned(3, 1, [evidence.enclosingSymbol()]),
+      ])
+      const [line1, line2, line3] = built.batchRequest.locationPlans
+      assert.strictEqual(line1?.wantTransitiveCallers, false)
+      assert.strictEqual(line2?.wantTransitiveCallers, true)
+      assert.strictEqual(line3?.wantCallers, false)
+      assert.strictEqual(line3?.wantTransitiveCallers, false)
+    }),
+  )
+
+  it.effect("forwards 2-hop transitive callers from MockCodeGraphLayer onto packets", () =>
+    Effect.gen(function* () {
+      const diagnostic = new LintDiagnostic({
+        filePath: "src/parse.ts",
+        absolutePath: "/virtual/src/parse.ts",
+        line: 4,
+        column: 1,
+        endLine: 4,
+        endColumn: 10,
+        ruleId: "lint/a",
+        category: "lint/a",
+        severity: "error",
+        message: "Rule A",
+        sourceLine: null,
+        linter: "biome",
+        help: null,
+      })
+      const context = new SymbolContext({
+        enclosingSymbol: new SymbolRef({
+          id: "fn:parse",
+          name: "parse",
+          qualifiedName: "parse",
+          kind: "function",
+          filePath: "src/parse.ts",
+          startLine: 2,
+          endLine: 8,
+          signature: null,
+        }),
+        callers: [
+          new CallerEdge({
+            symbolName: "handle",
+            kind: "function",
+            filePath: "src/route.ts",
+            startLine: 1,
+            callLines: [3],
+            relationships: ["calls"],
+          }),
+        ],
+        totalProdCallers: 1,
+        callees: [],
+        nearbyTypes: [],
+        transitiveCallers: [
+          new TransitiveCallerEdge({
+            symbolName: "sync",
+            kind: "function",
+            filePath: "src/route.ts",
+            startLine: 9,
+            viaSymbol: "handle",
+            relationships: ["calls"],
+          }),
+        ],
+        totalTransitiveProdCallers: 4,
+      })
+
+      const run = (evidenceList: ReadonlyArray<EvidenceRequest>) =>
+        analyzeRepository("/virtual", {
+          splintConfigOverride: defineConfig({
+            handlers: [
+              defineHandler({
+                id: "repo/a",
+                match: "lint/a",
+                plan: () => ({ intent: "a", evidence: evidenceList }),
+              }),
+            ],
+          }),
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              LinterService.layerMock([diagnostic]),
+              MockCodeGraphLayer({
+                contextsByLocation: new Map([[locationKey("src/parse.ts", 4), context]]),
+              }),
+              GitDiffService.layerMock({ changedFiles: [], changedLinesByFile: new Map() }),
+            ).pipe(Layer.provideMerge(NodeServices.layer)),
+          ),
+        )
+
+      const full = yield* run([evidence.callers()])
+      const packet = full.packets[0]
+      assert.isDefined(packet)
+      assert.deepStrictEqual(
+        packet.transitiveCallers?.map((c) => c.symbolName),
+        ["sync"],
+      )
+      assert.strictEqual(packet.transitiveCallerCount, 4)
+      assert.strictEqual(packet.blastRadiusScore, 2)
+
+      const lean = yield* run([evidence.callers({ includeTransitive: false })])
+      const leanPacket = lean.packets[0]
+      assert.isDefined(leanPacket)
+      assert.strictEqual(leanPacket.transitiveCallers, undefined)
+      assert.strictEqual(leanPacket.transitiveCallerCount, undefined)
+    }),
   )
 
   it.effect("preserves exact totalProdCallers in blastRadiusScore when callers are truncated", () =>

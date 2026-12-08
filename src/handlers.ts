@@ -49,6 +49,7 @@ export type EvidenceRequest =
       readonly _tag: "Callers"
       readonly includeTests?: boolean | undefined
       readonly includeSnippets?: boolean | undefined
+      readonly includeTransitive?: boolean | undefined
       readonly limit?: number | undefined
     }
   | {
@@ -100,16 +101,19 @@ export const evidence = {
    *
    * @param options.includeTests Include test-file callers in blast-radius scoring (default `false`; test callers are still summarized compactly).
    * @param options.includeSnippets Attach round-robin call-site code snippets distributed across caller files (default `true`).
+   * @param options.includeTransitive Attach up to 5 production 2-hop transitive callers (default `true`; not scored).
    * @param options.limit Optional cap on how many caller entries to attach.
    */
   callers: (options?: {
     readonly includeTests?: boolean | undefined
     readonly includeSnippets?: boolean | undefined
+    readonly includeTransitive?: boolean | undefined
     readonly limit?: number | undefined
   }): EvidenceRequest => ({
     _tag: "Callers",
     includeTests: options?.includeTests,
     includeSnippets: options?.includeSnippets,
+    includeTransitive: options?.includeTransitive,
     limit: options?.limit,
   }),
   /**

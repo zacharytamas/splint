@@ -78,6 +78,18 @@ export class CallerEdge extends Schema.Class<CallerEdge, { readonly brand: uniqu
   snippet: Schema.optional(Schema.NullOr(Schema.String)),
 }) {}
 
+export class TransitiveCallerEdge extends Schema.Class<
+  TransitiveCallerEdge,
+  { readonly brand: unique symbol }
+>("splint/domain/TransitiveCallerEdge")({
+  symbolName: Schema.String,
+  kind: Schema.String,
+  filePath: Schema.String,
+  startLine: Schema.Int,
+  viaSymbol: Schema.String,
+  relationships: Schema.Array(Schema.String),
+}) {}
+
 export class CalleeEdge extends Schema.Class<CalleeEdge, { readonly brand: unique symbol }>(
   "splint/domain/CalleeEdge",
 )({
@@ -219,6 +231,8 @@ export class SymbolContext extends Schema.Class<SymbolContext, { readonly brand:
   totalTestCallers: Schema.optional(Schema.Int),
   callees: Schema.Array(CalleeEdge),
   nearbyTypes: Schema.Array(SchemaCandidate),
+  transitiveCallers: Schema.optional(Schema.Array(TransitiveCallerEdge)),
+  totalTransitiveProdCallers: Schema.optional(Schema.Int),
 }) {}
 
 export class RuleGuideEntry extends Schema.Class<RuleGuideEntry, { readonly brand: unique symbol }>(
@@ -275,6 +289,8 @@ export class RankedSymbolPacket extends Schema.Class<
   sourceSnippet: Schema.NullOr(Schema.String),
   checklist: Schema.Array(Schema.String),
   diagnostics: Schema.Array(HydratedDiagnostic),
+  transitiveCallers: Schema.optional(Schema.Array(TransitiveCallerEdge)),
+  transitiveCallerCount: Schema.optional(Schema.Int),
 }) {}
 
 export class IndexSummary extends Schema.Class<IndexSummary, { readonly brand: unique symbol }>(

@@ -60,6 +60,10 @@ score = max(1, round(weightedViolations × callerFactor × kindFactor × visibil
 - **`kindFactor`**: `0.5` for passive declarations (`interface`, `type_alias`), `1.0` for executable symbols (`function`, `method`, `class`, etc.).
 - **`visibilityFactor`**: `0.6` for non-exported (`private`) symbols, `1.0` for exported symbols.
 
+Graph context beyond 1-hop callers is shown to the agent but never scored:
+
+- **2-hop transitive callers** (`evidence.callers()` default; opt out with `includeTransitive: false`): up to 5 production symbols that call a 1-hop caller, each with the 1-hop symbol it goes through. Leaderboards show the count as `N (+M 2-hop)`.
+
 ## 5. Monorepo Path Semantics
 
 Inside a git repository, running `splint check packages/api` discovers a root `splint.config.ts` automatically (walking up to `.git`, never outside the repository):

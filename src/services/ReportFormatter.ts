@@ -67,6 +67,7 @@ const formatCallerCell = (
   sameFileCount: number,
   testCount: number,
   compact: boolean,
+  transitiveCount = 0,
 ): string => {
   const parts: Array<string> = []
   if (sameFileCount > 0) {
@@ -74,6 +75,9 @@ const formatCallerCell = (
   }
   if (testCount > 0) {
     parts.push(compact ? `${testCount}t` : `${testCount} test`)
+  }
+  if (transitiveCount > 0) {
+    parts.push(`${transitiveCount} 2-hop`)
   }
   if (parts.length === 0) {
     return String(crossFileCount)
@@ -171,6 +175,7 @@ const renderLeaderboard = (
       packet.sameFileCallerCount,
       packet.testCallerCount,
       true,
+      packet.transitiveCallerCount,
     ),
     symbol: packet.isExported ? packet.symbolName : `${packet.symbolName} [priv]`,
     isExported: packet.isExported,
@@ -329,6 +334,21 @@ const renderSharedEvidenceMarkdown = (shared: SharedEvidence): string => {
   return lines.join("\n").trimEnd()
 }
 
+const renderIndirectCallerLines = (packet: RankedSymbolPacket): Array<string> => {
+  const lines: Array<string> = []
+  const transitive = packet.transitiveCallers ?? []
+  if (transitive.length > 0) {
+    const count = Math.max(packet.transitiveCallerCount ?? 0, transitive.length)
+    lines.push(`- *2-hop transitive callers (${count}):*`)
+    for (const caller of transitive) {
+      lines.push(
+        `  - \`${caller.symbolName}\` (${caller.kind}) in \`${caller.filePath}:${caller.startLine}\` (via \`${caller.viaSymbol}\`)`,
+      )
+    }
+  }
+  return lines
+}
+
 const renderPacketMarkdown = (
   packet: RankedSymbolPacket,
   includeTestCallers: boolean,
@@ -392,6 +412,7 @@ const renderPacketMarkdown = (
     lines.push("")
   }
 
+  const indirectCallerLines = renderIndirectCallerLines(packet)
   if (packet.callers.length > 0 || packet.testCallers.length > 0) {
     const scopeSummary =
       packet.sameFileCallerCount > 0
@@ -432,6 +453,11 @@ const renderPacketMarkdown = (
         `- *Test callers (${packet.testCallerCount} across ${testFiles.length} test file${testFiles.length === 1 ? "" : "s"}):* ${listedFiles}${remainder}`,
       )
     }
+    lines.push(...indirectCallerLines)
+    lines.push("")
+  } else if (indirectCallerLines.length > 0) {
+    lines.push("### Indirect Callers")
+    lines.push(...indirectCallerLines)
     lines.push("")
   }
 
@@ -557,6 +583,7 @@ const renderAgentMarkdownCore = (
       packet.sameFileCallerCount,
       packet.testCallerCount,
       false,
+      packet.transitiveCallerCount,
     )
     const symCell = packet.isExported
       ? `\`${packet.symbolName}\``

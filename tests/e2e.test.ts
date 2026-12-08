@@ -98,6 +98,11 @@ describe("end-to-end splint analysis", () => {
         )
         assert.isTrue(first.rules.includes("sample-app/invoice-unknown-return"))
         assert.isTrue(first.rules.includes("anti-slop/no-json-parse-assertion"))
+        assert.deepStrictEqual(
+          first.transitiveCallers?.map((c) => [c.symbolName, c.viaSymbol, c.filePath]),
+          [["syncBillingEffect", "handleBillingWebhook", "src/routes/billingRoute.ts"]],
+        )
+        assert.strictEqual(first.transitiveCallerCount, 1)
 
         assert.isTrue(report.sharedEvidence.symbols.some((s) => s.symbolName === "Invoice"))
         assert.isTrue(
@@ -121,6 +126,12 @@ describe("end-to-end splint analysis", () => {
         assert.isTrue(second.blastRadiusScore > third.blastRadiusScore)
 
         const agentMd = formatter.formatAgentMarkdown(report)
+        assert.isTrue(agentMd.includes("| 3 (+1 2-hop) | `parseInvoicePayload` |"))
+        assert.isTrue(
+          agentMd.includes(
+            "  - `syncBillingEffect` (function) in `src/routes/billingRoute.ts:18` (via `handleBillingWebhook`)",
+          ),
+        )
         assert.isTrue(agentMd.includes("## Shared Reference Evidence"))
         assert.isTrue(agentMd.includes("### Symbol `Invoice`"))
         assert.isTrue(agentMd.includes("### Module Exports — `src/schemas.ts`"))

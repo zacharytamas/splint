@@ -11,6 +11,7 @@ import {
   type SchemaCandidate,
   SharedEvidence,
   SplintReport,
+  type TransitiveCallerEdge,
 } from "./domain.js"
 
 interface SymbolAccumulator {
@@ -29,6 +30,8 @@ interface SymbolAccumulator {
   totalTestCallers: number
   readonly calleesByKey: Map<string, CalleeEdge>
   readonly typesByKey: Map<string, SchemaCandidate>
+  readonly transitiveByKey: Map<string, TransitiveCallerEdge>
+  totalTransitiveCallers: number
   readonly referenceKeys: Set<string>
   readonly checklist: Set<string>
   readonly diagnostics: Array<HydratedDiagnostic>
@@ -187,6 +190,19 @@ const pruneRuleGuide = (
     .sort((a, b) => a.ruleId.localeCompare(b.ruleId))
 }
 
+const addUnique = <A>(
+  target: Map<string, A>,
+  items: ReadonlyArray<A> | undefined,
+  keyOf: (item: A) => string,
+): void => {
+  for (const item of items ?? []) {
+    const key = keyOf(item)
+    if (!target.has(key)) {
+      target.set(key, item)
+    }
+  }
+}
+
 export const buildSplintReport = (params: {
   readonly targetDir: string
   readonly configSource: string | null
@@ -230,6 +246,8 @@ export const buildSplintReport = (params: {
         totalTestCallers: 0,
         calleesByKey: new Map<string, CalleeEdge>(),
         typesByKey: new Map<string, SchemaCandidate>(),
+        transitiveByKey: new Map<string, TransitiveCallerEdge>(),
+        totalTransitiveCallers: 0,
         referenceKeys: new Set<string>(),
         checklist: new Set<string>(),
         diagnostics: [],
@@ -293,6 +311,18 @@ export const buildSplintReport = (params: {
         acc.typesByKey.set(schemaKey, candidate)
       }
     }
+
+    addUnique(
+      acc.transitiveByKey,
+      item.context.transitiveCallers,
+      (c) => `${c.filePath}:${c.startLine}:${c.symbolName}`,
+    )
+    if (item.context.totalTransitiveProdCallers !== undefined) {
+      acc.totalTransitiveCallers = Math.max(
+        acc.totalTransitiveCallers,
+        item.context.totalTransitiveProdCallers,
+      )
+    }
   }
 
   const unsorted = Array.from(buckets.values()).map((acc) => {
@@ -314,6 +344,7 @@ export const buildSplintReport = (params: {
       `${a.filePath}:${a.startLine}`.localeCompare(`${b.filePath}:${b.startLine}`),
     )
     const nearbyTypes = Array.from(acc.typesByKey.values())
+    const transitiveCallers = Array.from(acc.transitiveByKey.values())
     const sortedDiagnostics = [...acc.diagnostics].sort((a, b) => {
       if (a.diagnostic.line !== b.diagnostic.line) {
         return a.diagnostic.line - b.diagnostic.line
@@ -367,6 +398,11 @@ export const buildSplintReport = (params: {
       sourceSnippet: acc.sourceSnippet,
       checklist: Array.from(acc.checklist),
       diagnostics: sortedDiagnostics,
+      transitiveCallers: transitiveCallers.length > 0 ? transitiveCallers : undefined,
+      transitiveCallerCount:
+        acc.totalTransitiveCallers > 0 || transitiveCallers.length > 0
+          ? Math.max(acc.totalTransitiveCallers, transitiveCallers.length)
+          : undefined,
     }
   })
 
