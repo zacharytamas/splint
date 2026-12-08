@@ -969,4 +969,66 @@ describe("2-hop transitive callers", () => {
       assert.strictEqual(crowded.length, 6)
     }),
   )
+
+  it.effect(
+    "handles shebangs, unstarred block comments, JSX comments, regexes, and ignores template literal bodies",
+    () =>
+      Effect.sync(() => {
+        const lines = [
+          "#!/usr/bin/env node",
+          "/*",
+          "  Module header without leading stars.",
+          "",
+          "  WHY: CLI entrypoint runs before config bootstrap.",
+          "  See ADR-42 for exit code semantics.",
+          "*/",
+          'import { render } from "./ui.js"',
+          "",
+          "/*",
+          "  Unstarred symbol header block.",
+          "  IMPORTANT: preserve key order for snapshot stability.",
+          "*/",
+          "export function Panel(props: { readonly title: string }) {",
+          "  const pattern = /\\/\\*|`/g",
+          "  const markdown = `",
+          "// WHY: fake line comment inside template literal",
+          "* NOTE: fake markdown bullet inside template literal",
+          "/* HACK: fake block comment inside template literal */",
+          `${"$"}{JSON.stringify({ title: props.title })}`,
+          "// INVARIANT: still inside template after interpolation",
+          "`",
+          "  const mult = 1",
+          "    * 2",
+          "  // RATIONALE: real comment after template and regex",
+          "  {/* WHY: single-line JSX comment */}",
+          "  {/*",
+          "    NOTE: multi-line unstarred JSX comment",
+          "  */}",
+          "  return render(pattern, markdown, mult)",
+          "}",
+        ]
+        const symbol = new SymbolRef({
+          id: "fn:Panel",
+          name: "Panel",
+          qualifiedName: "Panel",
+          kind: "function",
+          filePath: "src/panel.tsx",
+          startLine: 14,
+          endLine: 31,
+          signature: null,
+        })
+        const notes = extractRationaleNotes(lines, symbol)
+        assert.deepStrictEqual(
+          notes.map((n) => [n.kind, n.tag, n.line, n.scope, n.text]),
+          [
+            ["rationale", "IMPORTANT", 12, "symbol", "preserve key order for snapshot stability."],
+            ["rationale", "RATIONALE", 25, "symbol", "real comment after template and regex"],
+            ["rationale", "WHY", 26, "symbol", "single-line JSX comment"],
+            ["rationale", "NOTE", 28, "symbol", "multi-line unstarred JSX comment"],
+            ["rationale", "WHY", 5, "file", "CLI entrypoint runs before config bootstrap."],
+            ["doc-ref", "ADR-0042", 6, "file", "See ADR-42 for exit code semantics."],
+          ],
+        )
+      }),
+  )
 })
