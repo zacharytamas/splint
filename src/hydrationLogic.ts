@@ -6,6 +6,7 @@ import {
   CallerEdge,
   DEFAULT_NEARBY_TYPE_SCOPES,
   type EdgeConfidence,
+  RationaleNote,
   SchemaCandidate,
   type SchemaProximity,
   SymbolContext,
@@ -1021,6 +1022,109 @@ export const mapUnlinkedCallSites = (params: {
   }
 }
 
+const MAX_SYMBOL_HEADER_COMMENT_LINES = 15
+const MAX_FILE_HEADER_LINES = 25
+const MAX_RATIONALE_TEXT_LENGTH = 200
+const MAX_RATIONALE_NOTES = 6
+const RATIONALE_TAG_PATTERN = /\b(WHY|NOTE|IMPORTANT|RATIONALE|HACK|INVARIANT)\s*:\s*(.*)$/i
+const DOC_REF_PATTERN = /\b(ADR|RFC)[- ]?(\d{1,5})\b/g
+
+const isCommentLine = (lineText: string): boolean => {
+  const trimmed = lineText.trim()
+  return trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*")
+}
+
+const stripCommentMarkers = (lineText: string): string =>
+  lineText
+    .trim()
+    .replace(/^(?:\/\/+|\/\*+|\*+)\s*/, "")
+    .replace(/\s*\*+\/\s*$/, "")
+    .trim()
+
+const clipText = (text: string): string =>
+  text.length > MAX_RATIONALE_TEXT_LENGTH
+    ? `${text.slice(0, MAX_RATIONALE_TEXT_LENGTH - 1)}…`
+    : text
+
+const normalizeDocRef = (prefix: string, digits: string): string =>
+  prefix.toUpperCase() === "ADR" ? `ADR-${digits.padStart(4, "0")}` : `RFC-${digits}`
+
+export const extractRationaleNotes = (
+  fileLines: ReadonlyArray<string> | null,
+  enclosingSymbol: SymbolRef | null,
+): ReadonlyArray<RationaleNote> => {
+  if (fileLines === null) {
+    return []
+  }
+  const lineAt = (lineNo: number): string => fileLines[lineNo - 1] ?? ""
+  const scoped: Array<{ readonly line: number; readonly scope: "symbol" | "file" }> = []
+  const seenLines = new Set<number>()
+  const addLine = (line: number, scope: "symbol" | "file"): void => {
+    if (!seenLines.has(line) && isCommentLine(lineAt(line))) {
+      seenLines.add(line)
+      scoped.push({ line, scope })
+    }
+  }
+
+  if (enclosingSymbol !== null) {
+    const headerStart = Math.max(1, enclosingSymbol.startLine - MAX_SYMBOL_HEADER_COMMENT_LINES)
+    let first = enclosingSymbol.startLine
+    while (first - 1 >= headerStart && isCommentLine(lineAt(first - 1))) {
+      first -= 1
+    }
+    const last = Math.min(fileLines.length, enclosingSymbol.endLine)
+    for (let line = first; line <= last; line += 1) {
+      addLine(line, "symbol")
+    }
+  }
+  for (let line = 1; line <= Math.min(fileLines.length, MAX_FILE_HEADER_LINES); line += 1) {
+    const text = lineAt(line)
+    if (text.trim().length > 0 && !isCommentLine(text)) {
+      break
+    }
+    addLine(line, "file")
+  }
+
+  const notes: Array<RationaleNote> = []
+  const seenNotes = new Set<string>()
+  const pushNote = (note: RationaleNote, dedupeKey: string): void => {
+    if (!seenNotes.has(dedupeKey)) {
+      seenNotes.add(dedupeKey)
+      notes.push(note)
+    }
+  }
+  for (const { line, scope } of scoped) {
+    const text = stripCommentMarkers(lineAt(line))
+    const tagMatch = RATIONALE_TAG_PATTERN.exec(text)
+    const tag = tagMatch?.[1]
+    if (tag !== undefined) {
+      const body = clipText((tagMatch?.[2] ?? "").trim() || text)
+      const upperTag = tag.toUpperCase()
+      pushNote(
+        new RationaleNote({ kind: "rationale", tag: upperTag, text: body, line, scope }),
+        `rationale:${upperTag}:${body}`,
+      )
+      continue
+    }
+    for (const match of text.matchAll(DOC_REF_PATTERN)) {
+      const prefix = match[1]
+      const digits = match[2]
+      if (prefix === undefined || digits === undefined) {
+        continue
+      }
+      const ref = normalizeDocRef(prefix, digits)
+      pushNote(
+        new RationaleNote({ kind: "doc-ref", tag: ref, text: clipText(text), line, scope }),
+        `doc-ref:${ref}`,
+      )
+    }
+  }
+
+  return notes
+    .sort((a, b) => (a.scope === b.scope ? a.line - b.line : a.scope === "symbol" ? -1 : 1))
+    .slice(0, MAX_RATIONALE_NOTES)
+}
+
 const nonEmpty = <A>(items: ReadonlyArray<A> | undefined): Array<A> | undefined =>
   items !== undefined && items.length > 0 ? [...items] : undefined
 
@@ -1150,6 +1254,8 @@ export const hydrateLocationContext = (params: {
         })
       : undefined
 
+  const rationaleNotes = extractRationaleNotes(fileLines, enclosingSymbol)
+
   return new SymbolContext({
     enclosingSymbol,
     callers: [...callers],
@@ -1163,5 +1269,6 @@ export const hydrateLocationContext = (params: {
     totalTransitiveProdCallers: transitive?.totalTransitiveProdCallers,
     unlinkedCallSites: nonEmpty(unlinked?.unlinkedCallSites),
     totalUnlinkedCallSites: unlinked?.totalUnlinkedCallSites,
+    rationaleNotes: nonEmpty(rationaleNotes),
   })
 }

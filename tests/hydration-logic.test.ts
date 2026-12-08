@@ -1,10 +1,12 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem, Path } from "effect"
+import { SymbolRef } from "../src/domain.js"
 import {
   callerUsesMember,
   classifyEdgeConfidence,
   createPackageImportsReader,
+  extractRationaleNotes,
   findEnclosingSymbol,
   hydrateLocationContext,
   isSchemaOrTypeNode,
@@ -715,6 +717,70 @@ describe("2-hop transitive callers", () => {
         selfId: "self",
       })
       assert.strictEqual(allFiltered.totalUnlinkedCallSites, 0)
+    }),
+  )
+
+  it.effect("extracts rationale tags and doc references only from comments", () =>
+    Effect.sync(() => {
+      const lines = [
+        "// Billing parser module. See RFC 9110 for header semantics.",
+        "// NOTE: shared by every route handler",
+        "",
+        'import { x } from "./x.js"',
+        "// HACK: not a header comment once code has started",
+        "",
+        "/**",
+        " * Parse an invoice payload.",
+        " * WHY: upstream sends amounts as strings; ADR-14 records the decision.",
+        " */",
+        "export function parse(raw: string): unknown {",
+        '  const why = "WHY: string literal, not a comment"',
+        "  // INVARIANT: amountCents is never negative",
+        "  // see ADR 0014 and ADR-0014 again",
+        "  return why // RATIONALE: trailing code comment is ignored",
+        "}",
+      ]
+      const symbol = new SymbolRef({
+        id: "fn:parse",
+        name: "parse",
+        qualifiedName: "parse",
+        kind: "function",
+        filePath: "src/parse.ts",
+        startLine: 11,
+        endLine: 16,
+        signature: null,
+      })
+      const notes = extractRationaleNotes(lines, symbol)
+      assert.deepStrictEqual(
+        notes.map((n) => [n.kind, n.tag, n.line, n.scope]),
+        [
+          ["rationale", "WHY", 9, "symbol"],
+          ["rationale", "INVARIANT", 13, "symbol"],
+          ["doc-ref", "ADR-0014", 14, "symbol"],
+          ["doc-ref", "RFC-9110", 1, "file"],
+          ["rationale", "NOTE", 2, "file"],
+        ],
+      )
+      assert.strictEqual(
+        notes[0]?.text,
+        "upstream sends amounts as strings; ADR-14 records the decision.",
+      )
+
+      const fileOnly = extractRationaleNotes(lines, null)
+      assert.deepStrictEqual(
+        fileOnly.map((n) => n.tag),
+        ["RFC-9110", "NOTE"],
+      )
+      assert.deepStrictEqual(extractRationaleNotes(null, symbol), [])
+
+      const long = extractRationaleNotes([`// WHY: ${"x".repeat(300)}`], null)
+      assert.strictEqual(long[0]?.text.length, 200)
+
+      const crowded = extractRationaleNotes(
+        Array.from({ length: 10 }, (_, i) => `// NOTE: reason ${i}`),
+        null,
+      )
+      assert.strictEqual(crowded.length, 6)
     }),
   )
 })

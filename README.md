@@ -169,6 +169,8 @@ export default defineConfig({
 | `evidence.moduleExports(filePath)`                                                  | Exported API surface of an approved module (deduplicated)                                                                                            |
 | `evidence.exampleImporters(specifier, { limit? })`                                  | Live non-test in-repo examples already importing `specifier` (deduplicated)                                                                          |
 
+Every packet also carries **Design Rationale & References** extracted from comments around the enclosing symbol and the file header: `WHY:`, `NOTE:`, `IMPORTANT:`, `RATIONALE:`, `HACK:`, `INVARIANT:` tags plus `ADR-NNNN` / `RFC-NNNN` references (comment lines only, max 6 per packet).
+
 If no `splint.config.ts` exists in a repo, `splint` defaults to `presets.typescriptBoundary()`. Any linter diagnostic that matches no handler falls back cleanly to just its enclosing symbol + source snippet (no speculative guesses). Run `splint rank . --unmatched` to generate starter handlers for uncovered rules — see [Writing & Debugging Custom Handlers](./docs/custom-handlers.md).
 
 ---

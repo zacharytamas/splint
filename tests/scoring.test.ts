@@ -9,6 +9,7 @@ import {
   IndexSummary,
   LintDiagnostic,
   moduleExportsRefKey,
+  RationaleNote,
   ResolvedModuleExportsEvidence,
   ResolvedSymbolEvidence,
   RuleGuideEntry,
@@ -672,18 +673,34 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
         filePath: "src/dynamic.ts",
         line: 2,
       })
-
-      const parseContext = new SymbolContext({
-        enclosingSymbol: symbol("parse", "src/parse.ts", 3),
-        callers: [caller("exactCaller", "exact"), caller("guessCaller", "inferred")],
-        totalProdCallers: 3,
-        callees: [],
-        nearbyTypes: [],
-        transitiveCallers: [transitive],
-        totalTransitiveProdCallers: 2,
-        unlinkedCallSites: [unlinked],
-        totalUnlinkedCallSites: 3,
+      const why = new RationaleNote({
+        kind: "rationale",
+        tag: "WHY",
+        text: "upstream sends strings",
+        line: 2,
+        scope: "symbol",
       })
+      const adr = new RationaleNote({
+        kind: "doc-ref",
+        tag: "ADR-0014",
+        text: "See ADR-0014",
+        line: 1,
+        scope: "file",
+      })
+
+      const parseContext = (rationaleNotes: ReadonlyArray<RationaleNote>) =>
+        new SymbolContext({
+          enclosingSymbol: symbol("parse", "src/parse.ts", 3),
+          callers: [caller("exactCaller", "exact"), caller("guessCaller", "inferred")],
+          totalProdCallers: 3,
+          callees: [],
+          nearbyTypes: [],
+          transitiveCallers: [transitive],
+          totalTransitiveProdCallers: 2,
+          unlinkedCallSites: [unlinked],
+          totalUnlinkedCallSites: 3,
+          rationaleNotes: [...rationaleNotes],
+        })
 
       const report = buildSplintReport({
         targetDir: "/repo",
@@ -695,8 +712,8 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
           edgeCount: 9,
         }),
         hydratedDiagnostics: [
-          hydrated("src/parse.ts", 4, "rule/a", parseContext),
-          hydrated("src/parse.ts", 5, "rule/b", parseContext),
+          hydrated("src/parse.ts", 4, "rule/a", parseContext([why])),
+          hydrated("src/parse.ts", 5, "rule/b", parseContext([why, adr])),
           hydrated(
             "src/lonely.ts",
             2,
@@ -737,16 +754,27 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
       assert.strictEqual(parsePacket.transitiveCallerCount, 2)
       assert.strictEqual(parsePacket.unlinkedCallSites?.length, 1)
       assert.strictEqual(parsePacket.unlinkedCallSiteCount, 3)
+      assert.deepStrictEqual(
+        parsePacket.rationaleNotes?.map((n) => n.tag),
+        ["WHY", "ADR-0014"],
+      )
       assert.strictEqual(parsePacket.blastRadiusScore, 8)
 
       const filtered = filterSplintReport(report, { rule: "rule/b" })
       assert.strictEqual(filtered.packets[0]?.transitiveCallerCount, 2)
       assert.strictEqual(filtered.packets[0]?.unlinkedCallSites?.length, 1)
+      assert.strictEqual(filtered.packets[0]?.rationaleNotes?.length, 2)
 
       const formatter = yield* ReportFormatter
       const md = formatter.formatAgentMarkdown(report)
       assert.isTrue(md.includes("| 3 (+2 2-hop) |"))
       assert.isTrue(md.includes("| 1 |"))
+      const diagnosticsIdx = md.indexOf("### Diagnostics")
+      const rationaleIdx = md.indexOf("### Design Rationale & References")
+      const callersIdx = md.indexOf("### 1-Hop Production Callers")
+      assert.isTrue(diagnosticsIdx < rationaleIdx && rationaleIdx < callersIdx)
+      assert.isTrue(md.includes("- [WHY] upstream sends strings (L2, symbol)"))
+      assert.isTrue(md.includes("- [ADR-0014] See ADR-0014 (L1, file)"))
       assert.isTrue(md.includes("in `src/exactCaller.ts:1` (calls at L2)\n"))
       assert.isTrue(md.includes("in `src/guessCaller.ts:1` (calls at L2) [inferred]"))
       assert.isTrue(md.includes("in `src/heuristicCaller.ts:1` (calls at L2) [heuristic]"))

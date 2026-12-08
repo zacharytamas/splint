@@ -7,6 +7,7 @@ import {
   type LinterKind,
   packetGroupKey,
   RankedSymbolPacket,
+  type RationaleNote,
   type RuleGuideEntry,
   type SchemaCandidate,
   SharedEvidence,
@@ -35,6 +36,7 @@ interface SymbolAccumulator {
   totalTransitiveCallers: number
   readonly unlinkedByKey: Map<string, UnlinkedReference>
   totalUnlinkedCallSites: number
+  readonly rationaleByKey: Map<string, RationaleNote>
   readonly referenceKeys: Set<string>
   readonly checklist: Set<string>
   readonly diagnostics: Array<HydratedDiagnostic>
@@ -253,6 +255,7 @@ export const buildSplintReport = (params: {
         totalTransitiveCallers: 0,
         unlinkedByKey: new Map<string, UnlinkedReference>(),
         totalUnlinkedCallSites: 0,
+        rationaleByKey: new Map<string, RationaleNote>(),
         referenceKeys: new Set<string>(),
         checklist: new Set<string>(),
         diagnostics: [],
@@ -340,6 +343,12 @@ export const buildSplintReport = (params: {
         item.context.totalUnlinkedCallSites,
       )
     }
+
+    addUnique(
+      acc.rationaleByKey,
+      item.context.rationaleNotes,
+      (n) => `${n.scope}:${n.line}:${n.tag}`,
+    )
   }
 
   const unsorted = Array.from(buckets.values()).map((acc) => {
@@ -363,6 +372,7 @@ export const buildSplintReport = (params: {
     const nearbyTypes = Array.from(acc.typesByKey.values())
     const transitiveCallers = Array.from(acc.transitiveByKey.values())
     const unlinkedCallSites = Array.from(acc.unlinkedByKey.values())
+    const rationaleNotes = Array.from(acc.rationaleByKey.values())
     const sortedDiagnostics = [...acc.diagnostics].sort((a, b) => {
       if (a.diagnostic.line !== b.diagnostic.line) {
         return a.diagnostic.line - b.diagnostic.line
@@ -426,6 +436,7 @@ export const buildSplintReport = (params: {
         acc.totalUnlinkedCallSites > 0 || unlinkedCallSites.length > 0
           ? Math.max(acc.totalUnlinkedCallSites, unlinkedCallSites.length)
           : undefined,
+      rationaleNotes: rationaleNotes.length > 0 ? rationaleNotes : undefined,
     }
   })
 
