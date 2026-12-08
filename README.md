@@ -45,9 +45,9 @@ pnpm exec oxlint --format=json . \
 
 ## Priority Leaderboard
 
-| Rank |  Score | Violations | Prod Callers | Symbol      | Location                               | Rules              |
-| ---: | -----: | ---------: | -----------: | ----------- | -------------------------------------- | ------------------ |
-|   #1 | **33** |          1 |           10 | `parseJson` | `packages/runtime/src/store/json.ts:8` | no-unknown-returns |
+| Rank |  Score | Violations |  Prod Callers | Symbol      | Location                               | Rules              |
+| ---: | -----: | ---------: | ------------: | ----------- | -------------------------------------- | ------------------ |
+|   #1 | **33** |          1 | 10 (+3 2-hop) | `parseJson` | `packages/runtime/src/store/json.ts:8` | no-unknown-returns |
 
 ## Rule Guide
 
@@ -63,6 +63,15 @@ pnpm exec oxlint --format=json . \
 - **Location:** `packages/runtime/src/store/json.ts:8-14` `(text: string | undefined): unknown`
 - **Score:** `round(3 weighted × 11 callerFactor × 1 kindFactor) = 33`
 
+### Design Rationale & References
+
+- [WHY] upstream payloads arrive as raw JSON strings before schema decoding (L7, symbol)
+- [ADR-0014] See ADR-14 for boundary decoding rules (L1, file)
+
+### Circular Imports
+
+- `packages/runtime/src/store/json.ts` -> `packages/runtime/src/execution/hooks.ts` -> `packages/runtime/src/store/json.ts`
+
 ### 1-Hop Production Callers (10)
 
 _Showing usage snippets for 6 of 10 callers (distributed across files)._
@@ -75,7 +84,7 @@ _Showing usage snippets for 6 of 10 callers (distributed across files)._
     280 |   return Array.isArray(parsed)
     281 |     ? parsed.filter(
   ```
-- `metadataOf` (function) in `packages/runtime/src/execution/hooks.ts:77` (calls at L80)
+- `metadataOf` (function) in `packages/runtime/src/execution/hooks.ts:77` (calls at L80) [inferred]
 
   ```ts
     79 |   if (typeof value !== "string") return INVALID
@@ -83,6 +92,10 @@ _Showing usage snippets for 6 of 10 callers (distributed across files)._
     81 |   return Predicate.isObject(parsed) ? parsed : INVALID
     82 | }
   ```
+- _2-hop transitive callers (3):_
+  - `runTurn` (function) in `packages/runtime/src/execution/loop.ts:42` (via `callEntries`)
+- _Potential dynamic/unlinked call sites (1 unlinked reference(s) named `parseJson` — verify before changing signature):_
+  - `adapter.parseJson` in `packages/runtime/src/plugins/bridge.ts:19`
 ````
 
 ---

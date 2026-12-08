@@ -66,9 +66,60 @@ Graph context beyond 1-hop callers is shown to the agent but never scored:
 - **Edge confidence**: 1-hop callers resolved by name-matching (`fuzzy`, `function-ref`, or resolver confidence below 0.9) are tagged `[inferred]`; heuristic edges or confidence below 0.7 are tagged `[heuristic]`.
 - **Unlinked call sites**: references with the symbol's name that CodeGraph could not resolve (e.g. `target.persistInvoice()` on an `any` or interface receiver). Names under 4 characters, common built-in method names, runtime namespaces (`JSON.`, `Effect.`, ...), and names with more than 25 unlinked references are skipped.
 - **Rationale notes**: `WHY:`/`NOTE:`/`IMPORTANT:`/`RATIONALE:`/`HACK:`/`INVARIANT:` comments and `ADR-`/`RFC-` references near the symbol or in the file header.
-- **Circular imports** (`evidence.importCycles()`, included in the `antiSlop` boundary preset): import cycles through the diagnostic's file.
+- **Circular imports** (`evidence.importCycles()`, included in both `presets.typescriptBoundary()` and `presets.antiSlop()`): import cycles through the diagnostic's file.
 
-## 5. Monorepo Path Semantics
+## 5. Configuring Graph Context & Rationale Comments
+
+2-hop callers, edge confidence tags, unlinked dynamic call sites, and rationale comments work automatically with no config changes. You only need handler options when you want to request `evidence.importCycles()` on a custom rule or opt out of 2-hop traversal on a noisy rule:
+
+```ts
+import { defineHandler, evidence } from "@zacharytamas/splint"
+
+export const customBoundaryHandler = defineHandler({
+  id: "repo/no-untyped-bus-payload",
+  match: "repo/no-untyped-bus-payload",
+  weight: 3,
+  plan: () => ({
+    title: "Decode event bus payloads at the handler boundary",
+    intent: "Passing untyped payloads across modules hides breaking schema changes.",
+    evidence: [
+      evidence.enclosingSymbol(),
+      // Opt out of 2-hop callers on high-fan-in helpers when 1-hop callers are enough:
+      evidence.callers({ includeTransitive: false, limit: 8 }),
+      evidence.nearbyTypes({ scopes: ["caller-type", "same-file", "imported"] }),
+      // Surface circular import chains through the diagnostic's file (default limit: 3):
+      evidence.importCycles({ limit: 3 }),
+    ],
+  }),
+})
+```
+
+### Authoring Comments for Design Rationale & References
+
+Splint extracts `### Design Rationale & References` automatically from comment-only lines without requiring any handler config:
+
+- **Recognized tags** (case-insensitive): `WHY:`, `NOTE:`, `IMPORTANT:`, `RATIONALE:`, `HACK:`, and `INVARIANT:`.
+- **Recognized doc references**: `ADR-NNNN` (normalized to 4 digits, e.g. `ADR-14` -> `ADR-0014`) and `RFC-NNNN` (e.g. `RFC 9110` -> `RFC-9110`).
+- **Scanned regions**:
+  - Contiguous comment lines immediately above the enclosing symbol (up to 15 lines).
+  - Comment-only lines inside the enclosing symbol's body.
+  - File-header comments before the first code statement (up to 25 lines; a leading `#!` shebang on line 1 is skipped cleanly).
+- **Supported comment styles**: `//` line comments, multiline `/* ... */` or JSDoc blocks (with or without leading `*`), and JSX `{/* ... */}` or multiline `{\n  // ...\n}` comments. Trailing inline comments on code lines (such as `return x // WHY: ...`) and comment-like text inside strings, template literals, or JSX text are intentionally ignored.
+- **Ordering and cap**: Up to 6 notes per packet, ordered with symbol-scoped notes first and file-header notes second.
+
+```ts
+// See ADR-14 for boundary decoding rules.
+
+/*
+  WHY: upstream webhook payloads arrive as stringified amounts.
+*/
+export function parseInvoice(raw: string) {
+  // INVARIANT: amountCents is always a non-negative integer
+  return JSON.parse(raw) // NOTE: trailing code comments are ignored
+}
+```
+
+## 6. Monorepo Path Semantics
 
 Inside a git repository, running `splint check packages/api` discovers a root `splint.config.ts` automatically (walking up to `.git`, never outside the repository):
 
@@ -76,7 +127,7 @@ Inside a git repository, running `splint check packages/api` discovers a root `s
 - All config paths (`exclude`, handler `include`/`exclude`, `linters[].configPath`, and `evidence.symbol()` / `evidence.moduleExports()`) resolve consistently relative to `dirname(configPath)` (the repo root).
 - CodeGraph indexes at the root config directory, so cross-package `evidence.symbol("packages/shared/src/helpers.ts", "decodePayload")` and cross-package callers resolve cleanly.
 
-## 6. Debugging Setup & Broken References
+## 7. Debugging Setup & Broken References
 
 - Run `pnpm exec splint doctor .` (or `--json`) to verify config loading/schema validation, duplicate handler IDs across custom handlers and presets, detected linter configs and runnable binaries (including `oxlint-tsgolint` for `--oxlint-type-aware`), and read-only CodeGraph index health.
 - If a handler references a renamed file or symbol in `evidence.symbol(...)` or `evidence.moduleExports(...)`, Splint omits the dangling reference from packet headers, surfaces an `### Unresolved Evidence References` section (with available symbol hints from that file), and emits `Warning [UnresolvedEvidence]` on `stderr`.
