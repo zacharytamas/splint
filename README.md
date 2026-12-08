@@ -168,6 +168,7 @@ export default defineConfig({
 | `evidence.symbol(filePath, symbolName)`                                             | Signature, docstring, and source of a canonical target helper (deduplicated across packets)                                                          |
 | `evidence.moduleExports(filePath)`                                                  | Exported API surface of an approved module (deduplicated)                                                                                            |
 | `evidence.exampleImporters(specifier, { limit? })`                                  | Live non-test in-repo examples already importing `specifier` (deduplicated)                                                                          |
+| `evidence.importCycles({ limit? })`                                                 | Circular import chains through the diagnostic's file, shortest first (default limit `3`)                                                             |
 
 Every packet also carries **Design Rationale & References** extracted from comments around the enclosing symbol and the file header: `WHY:`, `NOTE:`, `IMPORTANT:`, `RATIONALE:`, `HACK:`, `INVARIANT:` tags plus `ADR-NNNN` / `RFC-NNNN` references (comment lines only, max 6 per packet).
 

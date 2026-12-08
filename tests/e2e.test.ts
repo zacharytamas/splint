@@ -279,7 +279,7 @@ describe("end-to-end splint analysis", () => {
   )
 
   it.live(
-    "surfaces unlinked call sites, inferred edges, and rationale comments from a live index",
+    "surfaces unlinked call sites, inferred edges, rationale comments, and import cycles from a live index",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -324,6 +324,21 @@ describe("end-to-end splint analysis", () => {
               "src/settle.ts",
               ["export function settleAny(x: any): number {", "  return x.settleLedger()", "}"],
             ],
+            [
+              "src/cycleA.ts",
+              [
+                'import { bValue } from "./cycleB.js"',
+                "export const aValue = (): number => bValue() + 1",
+              ],
+            ],
+            [
+              "src/cycleB.ts",
+              [
+                'import { aValue } from "./cycleA.js"',
+                "export const bValue = (): number => 1",
+                "export const bLoop = (): number => aValue()",
+              ],
+            ],
           ]
           for (const [rel, lines] of files) {
             yield* fs.writeFileString(path.join(dir, rel), `${lines.join("\n")}\n`)
@@ -348,7 +363,11 @@ describe("end-to-end splint analysis", () => {
 
           const report = yield* hydrateDiagnostics({
             targetDir: dir,
-            diagnostics: [diagAt("src/store.ts", 7), diagAt("src/ledger.ts", 3)],
+            diagnostics: [
+              diagAt("src/store.ts", 7),
+              diagAt("src/ledger.ts", 3),
+              diagAt("src/cycleA.ts", 2),
+            ],
             config: defineConfig({
               handlers: [
                 {
@@ -358,6 +377,7 @@ describe("end-to-end splint analysis", () => {
                     evidence: [
                       evidence.enclosingSymbol(),
                       evidence.callers({ includeTests: false }),
+                      evidence.importCycles(),
                     ],
                   }),
                 },
@@ -389,6 +409,13 @@ describe("end-to-end splint analysis", () => {
             [["settleAny", "inferred"]],
           )
 
+          const cyclic = byName.get("aValue")
+          assert.isDefined(cyclic)
+          assert.deepStrictEqual(
+            cyclic.importCycles?.map((c) => c.files),
+            [["src/cycleA.ts", "src/cycleB.ts"]],
+          )
+
           const formatter = yield* ReportFormatter
           const md = formatter.formatAgentMarkdown(report)
           assert.isTrue(md.includes("### Design Rationale & References"))
@@ -401,6 +428,8 @@ describe("end-to-end splint analysis", () => {
           assert.isTrue(md.includes("### Indirect & Unlinked Callers"))
           assert.isTrue(md.includes("  - `target.persistInvoice` in `src/dynamic.ts:2`"))
           assert.isTrue(md.includes("in `src/settle.ts:1` (calls at L2) [inferred]"))
+          assert.isTrue(md.includes("### Circular Imports"))
+          assert.isTrue(md.includes("- `src/cycleA.ts` -> `src/cycleB.ts` -> `src/cycleA.ts`"))
         }),
       ).pipe(Effect.provide(LiveLayer)),
   )

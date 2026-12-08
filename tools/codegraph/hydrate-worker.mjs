@@ -437,6 +437,7 @@ async function main() {
     const calleesBySymbolId = []
     const impactBySymbolId = []
     const unlinkedBySymbolName = []
+    let circularDependencies = []
     const symbols = []
     const moduleExports = []
     const exampleImporters = []
@@ -487,6 +488,10 @@ async function main() {
               addSchemaNode(node)
             }
           }
+        }
+
+        if (locationPlans.some((p) => p.wantImportCycles === true)) {
+          circularDependencies = cg.findCircularDependencies()
         }
 
         const fetchedCallers = new Map()
@@ -670,6 +675,7 @@ async function main() {
         calleesBySymbolId,
         impactBySymbolId,
         unlinkedBySymbolName,
+        circularDependencies,
         sharedEvidence: {
           symbols,
           moduleExports,

@@ -11,6 +11,7 @@ const BOUNDARY_EVIDENCE = [
   evidence.callers({ includeTests: false, includeSnippets: true }),
   evidence.callees({ includeSignatures: true }),
   evidence.nearbyTypes({ scopes: DEFAULT_NEARBY_TYPE_SCOPES, limit: 6 }),
+  evidence.importCycles(),
 ] as const
 
 const CALLER_CALLEE_EVIDENCE = [

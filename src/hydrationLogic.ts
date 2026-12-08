@@ -6,6 +6,7 @@ import {
   CallerEdge,
   DEFAULT_NEARBY_TYPE_SCOPES,
   type EdgeConfidence,
+  ImportCycle,
   RationaleNote,
   SchemaCandidate,
   type SchemaProximity,
@@ -1744,6 +1745,26 @@ export const extractRationaleNotes = (
     .slice(0, MAX_RATIONALE_NOTES)
 }
 
+export const extractImportCyclesForFile = (
+  filePath: string,
+  allCycles: ReadonlyArray<ReadonlyArray<string>>,
+  limit = 3,
+): ReadonlyArray<ImportCycle> => {
+  const byKey = new Map<string, ReadonlyArray<string>>()
+  for (const cycle of allCycles) {
+    const idx = cycle.indexOf(filePath)
+    if (idx === -1) {
+      continue
+    }
+    const rotated = [...cycle.slice(idx), ...cycle.slice(0, idx)]
+    byKey.set(rotated.join("\u0000"), rotated)
+  }
+  return Array.from(byKey.values())
+    .sort((a, b) => a.length - b.length || a.join("/").localeCompare(b.join("/")))
+    .slice(0, limit)
+    .map((files) => new ImportCycle({ files: [...files] }))
+}
+
 const nonEmpty = <A>(items: ReadonlyArray<A> | undefined): Array<A> | undefined =>
   items !== undefined && items.length > 0 ? [...items] : undefined
 
@@ -1760,8 +1781,11 @@ export const hydrateLocationContext = (params: {
   readonly nearbyTypeScopes?: ReadonlyArray<SchemaProximity> | undefined
   readonly nearbyTypeLimit?: number | undefined
   readonly wantTransitiveCallers?: boolean | undefined
+  readonly wantImportCycles?: boolean | undefined
+  readonly importCycleLimit?: number | undefined
   readonly impactGraph?: RawImpactGraph | undefined
   readonly unlinkedGroup?: RawUnlinkedGroup | undefined
+  readonly allImportCycles?: ReadonlyArray<ReadonlyArray<string>> | undefined
   readonly fileNodes: ReadonlyArray<RawGraphNode>
   readonly callerRows: ReadonlyArray<RawCallSiteRow>
   readonly calleeRows: ReadonlyArray<RawCallSiteRow>
@@ -1866,7 +1890,6 @@ export const hydrateLocationContext = (params: {
           readFileLines: params.readFileLines,
         })
       : undefined
-
   const unlinked =
     params.wantCallers && enclosingSymbol !== null
       ? mapUnlinkedCallSites({
@@ -1874,8 +1897,14 @@ export const hydrateLocationContext = (params: {
           selfId: enclosingSymbol.id,
         })
       : undefined
-
   const rationaleNotes = extractRationaleNotes(fileLines, enclosingSymbol, params.filePath)
+  const importCycles = params.wantImportCycles
+    ? extractImportCyclesForFile(
+        params.filePath,
+        params.allImportCycles ?? [],
+        params.importCycleLimit,
+      )
+    : []
 
   return new SymbolContext({
     enclosingSymbol,
@@ -1891,5 +1920,6 @@ export const hydrateLocationContext = (params: {
     unlinkedCallSites: nonEmpty(unlinked?.unlinkedCallSites),
     totalUnlinkedCallSites: unlinked?.totalUnlinkedCallSites,
     rationaleNotes: nonEmpty(rationaleNotes),
+    importCycles: nonEmpty(importCycles),
   })
 }
