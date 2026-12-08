@@ -3,6 +3,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem, Path } from "effect"
 import {
   callerUsesMember,
+  classifyEdgeConfidence,
   createPackageImportsReader,
   findEnclosingSymbol,
   hydrateLocationContext,
@@ -10,10 +11,12 @@ import {
   mapCalleeRows,
   mapCallerRows,
   mapTransitiveCallers,
+  mapUnlinkedCallSites,
   type RawCallSiteRow,
   type RawGraphNode,
   type RawImpactGraph,
   resolveImportedPaths,
+  resolveUnlinkedLookupName,
 } from "../src/hydrationLogic.js"
 
 const node = (
@@ -518,6 +521,55 @@ describe("hydrationLogic unit tests", () => {
 })
 
 describe("2-hop transitive callers", () => {
+  it.effect("classifies caller edge confidence from provenance, resolver, and score", () =>
+    Effect.sync(() => {
+      assert.strictEqual(classifyEdgeConfidence([{ kind: "calls" }]), "exact")
+      assert.strictEqual(
+        classifyEdgeConfidence([{ kind: "calls", resolvedBy: "import", confidence: 0.9 }]),
+        "exact",
+      )
+      assert.strictEqual(classifyEdgeConfidence([{ kind: "calls", provenance: "scip" }]), "exact")
+      assert.strictEqual(
+        classifyEdgeConfidence([{ kind: "calls", resolvedBy: "instance-method", confidence: 0.9 }]),
+        "exact",
+      )
+      assert.strictEqual(
+        classifyEdgeConfidence([{ kind: "calls", resolvedBy: "function-ref", confidence: 0.95 }]),
+        "inferred",
+      )
+      assert.strictEqual(
+        classifyEdgeConfidence([{ kind: "calls", resolvedBy: "instance-method", confidence: 0.7 }]),
+        "inferred",
+      )
+      assert.strictEqual(
+        classifyEdgeConfidence([
+          { kind: "calls", resolvedBy: "import", confidence: 0.9 },
+          { kind: "calls", provenance: "heuristic" },
+        ]),
+        "heuristic",
+      )
+      assert.strictEqual(
+        classifyEdgeConfidence([{ kind: "calls", resolvedBy: "fuzzy", confidence: 0.5 }]),
+        "heuristic",
+      )
+
+      const mapped = mapCallerRows({
+        rows: [
+          {
+            node: node({ id: "c1", name: "viaAny", kind: "function", filePath: "src/a.ts" }),
+            edges: [{ kind: "calls", line: 2, resolvedBy: "instance-method", confidence: 0.7 }],
+          },
+        ],
+        selfId: "self",
+        targetFilePath: "src/self.ts",
+        memberName: null,
+        wantSnippets: false,
+        readFileLines: () => null,
+      })
+      assert.strictEqual(mapped.callers[0]?.confidence, "inferred")
+    }),
+  )
+
   it.effect(
     "maps 2-hop production callers through 1-hop callers, excluding self, tests, files, and 1-hop nodes",
     () =>
@@ -763,5 +815,92 @@ describe("2-hop transitive callers", () => {
           [["metaRoute", "readMeta"]],
         )
       }),
+  )
+
+  it.effect("filters unlinked call sites by rarity, self, tests, and runtime namespaces", () =>
+    Effect.sync(() => {
+      const ref = (fromNodeId: string, referenceName: string, filePath: string, line: number) => ({
+        fromNodeId,
+        referenceName,
+        referenceKind: "calls",
+        filePath,
+        line,
+      })
+      const result = mapUnlinkedCallSites({
+        group: {
+          symbolName: "persistInvoice",
+          total: 10,
+          refs: [
+            // First 8 refs are filtered out (tests, self, runtime namespace, non-call),
+            // while production call sites sit at indices 9-10 within the 25-ref rarity window.
+            ref("t1", "mock.persistInvoice", "tests/a.test.ts", 1),
+            ref("t2", "mock.persistInvoice", "tests/b.test.ts", 2),
+            ref("t3", "mock.persistInvoice", "tests/c.test.ts", 3),
+            ref("t4", "mock.persistInvoice", "tests/d.test.ts", 4),
+            ref("self", "this.persistInvoice", "src/self.ts", 3),
+            ref("n4", "Effect.persistInvoice", "src/b.ts", 2),
+            { ...ref("n6", "PersistInvoice", "src/types.ts", 1), referenceKind: "type_of" },
+            ref("n2", "store.persistInvoice", "src/a.ts", 9),
+            ref("n2", "store.persistInvoice", "src/a.ts", 9),
+            ref("n1", "target.persistInvoice", "src/z.ts", 4),
+            ref("n5", "registry.persistInvoice", "src/a.ts", 2),
+          ],
+        },
+        selfId: "self",
+      })
+      assert.deepStrictEqual(
+        result.unlinkedCallSites.map((r) => `${r.filePath}:${r.line}:${r.referenceName}`),
+        [
+          "src/a.ts:2:registry.persistInvoice",
+          "src/a.ts:9:store.persistInvoice",
+          "src/z.ts:4:target.persistInvoice",
+        ],
+      )
+      assert.strictEqual(result.totalUnlinkedCallSites, 3)
+
+      const generic = mapUnlinkedCallSites({
+        group: { symbolName: "render", total: 26, refs: [ref("n1", "x.render", "src/a.ts", 1)] },
+        selfId: "self",
+      })
+      assert.strictEqual(generic.unlinkedCallSites.length, 0)
+      assert.strictEqual(generic.totalUnlinkedCallSites, 0)
+
+      const allFiltered = mapUnlinkedCallSites({
+        group: { symbolName: "x", total: 1, refs: [ref("self", "this.x", "src/self.ts", 1)] },
+        selfId: "self",
+      })
+      assert.strictEqual(allFiltered.totalUnlinkedCallSites, 0)
+    }),
+  )
+
+  it.effect("resolves unlinked lookup names by memberName on passive types", () =>
+    Effect.sync(() => {
+      const orderLines = ["export interface Order {", "  persistInvoice(raw: any): void", "}"]
+      const orderNode = node({
+        id: "iface:Order",
+        name: "Order",
+        kind: "interface",
+        filePath: "src/order.ts",
+        startLine: 1,
+        endLine: 3,
+      })
+      const memberSym = findEnclosingSymbol([orderNode], 2, orderLines)
+      assert.strictEqual(resolveUnlinkedLookupName(memberSym), "persistInvoice")
+
+      const bareSym = findEnclosingSymbol([orderNode], 1, orderLines)
+      assert.strictEqual(resolveUnlinkedLookupName(bareSym), null)
+
+      const fnNode = node({
+        id: "fn:persistInvoice",
+        name: "persistInvoice",
+        kind: "function",
+        filePath: "src/invoice.ts",
+        startLine: 1,
+        endLine: 3,
+      })
+      const fnSym = findEnclosingSymbol([fnNode], 2, ["export function persistInvoice() {}"])
+      assert.strictEqual(resolveUnlinkedLookupName(fnSym), "persistInvoice")
+      assert.strictEqual(resolveUnlinkedLookupName(null), null)
+    }),
   )
 })

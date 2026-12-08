@@ -3,6 +3,7 @@ import { Effect, Schema } from "effect"
 import {
   CalleeEdge,
   CallerEdge,
+  type EdgeConfidence,
   ExportedSymbolSummary,
   HydratedDiagnostic,
   IndexSummary,
@@ -18,6 +19,7 @@ import {
   SymbolRef,
   symbolRefKey,
   TransitiveCallerEdge,
+  UnlinkedReference,
   UnresolvedEvidenceRef,
 } from "../src/domain.js"
 import {
@@ -646,7 +648,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
           remediationHint: null,
           checklist: [],
         })
-      const caller = (name: string) =>
+      const caller = (name: string, confidence?: EdgeConfidence) =>
         new CallerEdge({
           symbolName: name,
           kind: "function",
@@ -654,6 +656,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
           startLine: 1,
           callLines: [2],
           relationships: ["calls"],
+          confidence,
         })
       const transitive = new TransitiveCallerEdge({
         symbolName: "syncBilling",
@@ -663,15 +666,23 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
         viaSymbol: "handleBilling",
         relationships: ["calls"],
       })
+      const unlinked = new UnlinkedReference({
+        referenceName: "target.parse",
+        referenceKind: "calls",
+        filePath: "src/dynamic.ts",
+        line: 2,
+      })
 
       const parseContext = new SymbolContext({
         enclosingSymbol: symbol("parse", "src/parse.ts", 3),
-        callers: [caller("callerA"), caller("callerB")],
+        callers: [caller("exactCaller", "exact"), caller("guessCaller", "inferred")],
         totalProdCallers: 3,
         callees: [],
         nearbyTypes: [],
         transitiveCallers: [transitive],
         totalTransitiveProdCallers: 2,
+        unlinkedCallSites: [unlinked],
+        totalUnlinkedCallSites: 3,
       })
 
       const report = buildSplintReport({
@@ -692,9 +703,22 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
             "rule/a",
             new SymbolContext({
               enclosingSymbol: symbol("lonely", "src/lonely.ts", 1),
-              callers: [caller("singleCaller")],
+              callers: [caller("heuristicCaller", "heuristic")],
               callees: [],
               nearbyTypes: [],
+            }),
+          ),
+          hydrated(
+            "src/orphan.ts",
+            2,
+            "rule/a",
+            new SymbolContext({
+              enclosingSymbol: symbol("orphan", "src/orphan.ts", 1),
+              callers: [],
+              callees: [],
+              nearbyTypes: [],
+              unlinkedCallSites: [unlinked],
+              totalUnlinkedCallSites: 1,
             }),
           ),
         ],
@@ -711,21 +735,35 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
       assert.isDefined(parsePacket)
       assert.strictEqual(parsePacket.transitiveCallers?.length, 1)
       assert.strictEqual(parsePacket.transitiveCallerCount, 2)
+      assert.strictEqual(parsePacket.unlinkedCallSites?.length, 1)
+      assert.strictEqual(parsePacket.unlinkedCallSiteCount, 3)
       assert.strictEqual(parsePacket.blastRadiusScore, 8)
 
       const filtered = filterSplintReport(report, { rule: "rule/b" })
       assert.strictEqual(filtered.packets[0]?.transitiveCallerCount, 2)
+      assert.strictEqual(filtered.packets[0]?.unlinkedCallSites?.length, 1)
 
       const formatter = yield* ReportFormatter
       const md = formatter.formatAgentMarkdown(report)
       assert.isTrue(md.includes("| 3 (+2 2-hop) |"))
       assert.isTrue(md.includes("| 1 |"))
+      assert.isTrue(md.includes("in `src/exactCaller.ts:1` (calls at L2)\n"))
+      assert.isTrue(md.includes("in `src/guessCaller.ts:1` (calls at L2) [inferred]"))
+      assert.isTrue(md.includes("in `src/heuristicCaller.ts:1` (calls at L2) [heuristic]"))
       assert.isTrue(md.includes("- *2-hop transitive callers (2):*"))
       assert.isTrue(
         md.includes(
           "  - `syncBilling` (function) in `src/routes/billing.ts:18` (via `handleBilling`)",
         ),
       )
+      assert.isTrue(
+        md.includes(
+          "- *Potential dynamic/unlinked call sites (3 unlinked reference(s) named `parse` — verify before changing signature):*",
+        ),
+      )
+      assert.isTrue(md.includes("  - `target.parse` in `src/dynamic.ts:2`"))
+      assert.isTrue(md.includes("### Indirect & Unlinked Callers"))
+      assert.isTrue(md.includes("named `orphan`"))
 
       const leaderboard = formatter.formatLeaderboard(report)
       assert.isTrue(leaderboard.includes("3 (+2 2-hop)"))
@@ -734,6 +772,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
       const decoded = yield* decodeReportJson(formatter.formatJson(report))
       const decodedParse = decoded.packets.find((p) => p.symbolName === "parse")
       assert.strictEqual(decodedParse?.transitiveCallers?.[0]?.viaSymbol, "handleBilling")
+      assert.strictEqual(decodedParse?.callers[1]?.confidence, "inferred")
     }).pipe(Effect.provide(ReportFormatter.layer)),
   )
 })

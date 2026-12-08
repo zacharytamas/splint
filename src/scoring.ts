@@ -12,6 +12,7 @@ import {
   SharedEvidence,
   SplintReport,
   type TransitiveCallerEdge,
+  type UnlinkedReference,
 } from "./domain.js"
 
 interface SymbolAccumulator {
@@ -32,6 +33,8 @@ interface SymbolAccumulator {
   readonly typesByKey: Map<string, SchemaCandidate>
   readonly transitiveByKey: Map<string, TransitiveCallerEdge>
   totalTransitiveCallers: number
+  readonly unlinkedByKey: Map<string, UnlinkedReference>
+  totalUnlinkedCallSites: number
   readonly referenceKeys: Set<string>
   readonly checklist: Set<string>
   readonly diagnostics: Array<HydratedDiagnostic>
@@ -248,6 +251,8 @@ export const buildSplintReport = (params: {
         typesByKey: new Map<string, SchemaCandidate>(),
         transitiveByKey: new Map<string, TransitiveCallerEdge>(),
         totalTransitiveCallers: 0,
+        unlinkedByKey: new Map<string, UnlinkedReference>(),
+        totalUnlinkedCallSites: 0,
         referenceKeys: new Set<string>(),
         checklist: new Set<string>(),
         diagnostics: [],
@@ -323,6 +328,18 @@ export const buildSplintReport = (params: {
         item.context.totalTransitiveProdCallers,
       )
     }
+
+    addUnique(
+      acc.unlinkedByKey,
+      item.context.unlinkedCallSites,
+      (r) => `${r.filePath}:${r.line}:${r.referenceName}`,
+    )
+    if (item.context.totalUnlinkedCallSites !== undefined) {
+      acc.totalUnlinkedCallSites = Math.max(
+        acc.totalUnlinkedCallSites,
+        item.context.totalUnlinkedCallSites,
+      )
+    }
   }
 
   const unsorted = Array.from(buckets.values()).map((acc) => {
@@ -345,6 +362,7 @@ export const buildSplintReport = (params: {
     )
     const nearbyTypes = Array.from(acc.typesByKey.values())
     const transitiveCallers = Array.from(acc.transitiveByKey.values())
+    const unlinkedCallSites = Array.from(acc.unlinkedByKey.values())
     const sortedDiagnostics = [...acc.diagnostics].sort((a, b) => {
       if (a.diagnostic.line !== b.diagnostic.line) {
         return a.diagnostic.line - b.diagnostic.line
@@ -402,6 +420,11 @@ export const buildSplintReport = (params: {
       transitiveCallerCount:
         acc.totalTransitiveCallers > 0 || transitiveCallers.length > 0
           ? Math.max(acc.totalTransitiveCallers, transitiveCallers.length)
+          : undefined,
+      unlinkedCallSites: unlinkedCallSites.length > 0 ? unlinkedCallSites : undefined,
+      unlinkedCallSiteCount:
+        acc.totalUnlinkedCallSites > 0 || unlinkedCallSites.length > 0
+          ? Math.max(acc.totalUnlinkedCallSites, unlinkedCallSites.length)
           : undefined,
     }
   })

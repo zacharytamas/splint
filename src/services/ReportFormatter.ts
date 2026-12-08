@@ -346,6 +346,19 @@ const renderIndirectCallerLines = (packet: RankedSymbolPacket): Array<string> =>
       )
     }
   }
+  const unlinked = packet.unlinkedCallSites ?? []
+  if (unlinked.length > 0) {
+    const count = Math.max(packet.unlinkedCallSiteCount ?? 0, unlinked.length)
+    const matchedName = packet.symbolName.includes(".")
+      ? (packet.symbolName.split(".").at(-1) ?? packet.symbolName)
+      : packet.symbolName
+    lines.push(
+      `- *Potential dynamic/unlinked call sites (${count} unlinked reference(s) named \`${matchedName}\` — verify before changing signature):*`,
+    )
+    for (const ref of unlinked) {
+      lines.push(`  - \`${ref.referenceName}\` in \`${ref.filePath}:${ref.line}\``)
+    }
+  }
   return lines
 }
 
@@ -434,8 +447,12 @@ const renderPacketMarkdown = (
         const callLineText =
           caller.callLines.length > 0 ? ` (calls at L${caller.callLines.join(", L")})` : ""
         const sameFileTag = caller.filePath === packet.filePath ? " [same-file]" : ""
+        const confidenceTag =
+          caller.confidence === "heuristic" || caller.confidence === "inferred"
+            ? ` [${caller.confidence}]`
+            : ""
         lines.push(
-          `- \`${caller.symbolName}\` (${caller.kind}) in \`${caller.filePath}:${caller.startLine}\`${callLineText}${sameFileTag}`,
+          `- \`${caller.symbolName}\` (${caller.kind}) in \`${caller.filePath}:${caller.startLine}\`${callLineText}${sameFileTag}${confidenceTag}`,
         )
         if (caller.snippet !== undefined && caller.snippet !== null) {
           lines.push(...renderFencedCode(caller.snippet, "ts", "  "))
@@ -456,7 +473,7 @@ const renderPacketMarkdown = (
     lines.push(...indirectCallerLines)
     lines.push("")
   } else if (indirectCallerLines.length > 0) {
-    lines.push("### Indirect Callers")
+    lines.push("### Indirect & Unlinked Callers")
     lines.push(...indirectCallerLines)
     lines.push("")
   }
