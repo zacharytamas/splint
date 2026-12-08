@@ -1060,6 +1060,7 @@ interface ScannedCommentLine {
 const REGEX_PRECEDING_KEYWORDS: ReadonlySet<string> = new Set([
   "return",
   "case",
+  "default",
   "throw",
   "in",
   "of",
@@ -1073,6 +1074,7 @@ const REGEX_PRECEDING_KEYWORDS: ReadonlySet<string> = new Set([
   "new",
   "instanceof",
 ])
+const CONTROL_FLOW_PAREN_KEYWORDS: ReadonlySet<string> = new Set(["if", "while", "for", "with"])
 
 const isIdentStartCode = (code: number): boolean =>
   (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 36
@@ -1088,6 +1090,7 @@ const JSX_FILE_PATTERN = /\.[cm]?[jt]sx$/i
 type LexFrame =
   | { readonly kind: "code" }
   | { readonly kind: "block-comment"; readonly jsxComment: boolean }
+  | { readonly kind: "string"; readonly quote: "'" | '"'; readonly allowUnescapedNewline: boolean }
   | { readonly kind: "template" }
   | { readonly kind: "template-expr"; braceDepth: number }
   | { readonly kind: "jsx-tag"; angleDepth: number }
@@ -1164,7 +1167,9 @@ export const scanCommentLines = (
   }
 
   const stack: Array<LexFrame> = [{ kind: "code" }]
+  const parenControlFlowStack: Array<boolean> = []
   let canStartRegex = true
+  let lastWord = ""
   const result: Array<ScannedCommentLine> = []
 
   const topFrame = (): LexFrame => stack[stack.length - 1] ?? { kind: "code" }
@@ -1180,10 +1185,11 @@ export const scanCommentLines = (
     const len = line.length
     let hasCode = false
     let hasComment = false
+    let lineEndedWithBackslash = false
     const commentChunks: Array<string> = []
 
     const initialKind = topFrame().kind
-    if (initialKind === "template") {
+    if (initialKind === "template" || initialKind === "string") {
       hasCode = true
     } else if (initialKind === "block-comment") {
       hasComment = true
@@ -1191,6 +1197,27 @@ export const scanCommentLines = (
 
     while (i < len) {
       const frame = topFrame()
+
+      if (frame.kind === "string") {
+        const ch = line.charAt(i)
+        if (ch === "\\") {
+          if (i + 1 >= len) {
+            lineEndedWithBackslash = true
+            i = len
+            break
+          }
+          i += 2
+          continue
+        }
+        if (ch === frame.quote) {
+          stack.pop()
+          canStartRegex = false
+          i += 1
+          continue
+        }
+        i += 1
+        continue
+      }
 
       if (frame.kind === "block-comment") {
         const closeIdx = line.indexOf("*/", i)
@@ -1324,25 +1351,14 @@ export const scanCommentLines = (
         }
         hasCode = true
         if (ch === "'" || ch === '"') {
-          const quote = ch
+          stack.push({ kind: "string", quote: ch, allowUnescapedNewline: true })
           i += 1
-          while (i < len) {
-            const inner = line.charAt(i)
-            if (inner === "\\") {
-              i += 2
-              continue
-            }
-            if (inner === quote) {
-              i += 1
-              break
-            }
-            i += 1
-          }
           continue
         }
         if (ch === "{") {
           stack.push({ kind: "jsx-expr", braceDepth: 1 })
           canStartRegex = true
+          lastWord = ""
           i += 1
           continue
         }
@@ -1413,25 +1429,14 @@ export const scanCommentLines = (
       hasCode = true
 
       if (ch === "'" || ch === '"') {
-        const quote = ch
+        lastWord = ""
+        stack.push({ kind: "string", quote: ch, allowUnescapedNewline: false })
         i += 1
-        while (i < len) {
-          const inner = line.charAt(i)
-          if (inner === "\\") {
-            i += 2
-            continue
-          }
-          if (inner === quote) {
-            i += 1
-            break
-          }
-          i += 1
-        }
-        canStartRegex = false
         continue
       }
 
       if (ch === "`") {
+        lastWord = ""
         stack.push({ kind: "template" })
         i += 1
         continue
@@ -1440,6 +1445,7 @@ export const scanCommentLines = (
       if (allowJsx && ch === "<" && canStartRegex) {
         const nextIndex = tryAdvanceJsxOpen(line, i, stack)
         if (nextIndex !== null) {
+          lastWord = ""
           i = nextIndex
           canStartRegex = false
           continue
@@ -1447,6 +1453,7 @@ export const scanCommentLines = (
       }
 
       if (ch === "/" && canStartRegex) {
+        lastWord = ""
         i += 1
         let inCharClass = false
         while (i < len) {
@@ -1475,7 +1482,23 @@ export const scanCommentLines = (
         continue
       }
 
+      if (ch === "(") {
+        parenControlFlowStack.push(CONTROL_FLOW_PAREN_KEYWORDS.has(lastWord))
+        lastWord = ""
+        canStartRegex = true
+        i += 1
+        continue
+      }
+
+      if (ch === ")") {
+        lastWord = ""
+        canStartRegex = parenControlFlowStack.pop() === true
+        i += 1
+        continue
+      }
+
       if (ch === "{") {
+        lastWord = ""
         if (frame.kind === "template-expr" || frame.kind === "jsx-expr") {
           frame.braceDepth += 1
         }
@@ -1485,6 +1508,7 @@ export const scanCommentLines = (
       }
 
       if (ch === "}") {
+        lastWord = ""
         if (frame.kind === "template-expr" || frame.kind === "jsx-expr") {
           if (frame.braceDepth > 1) {
             frame.braceDepth -= 1
@@ -1508,11 +1532,13 @@ export const scanCommentLines = (
           i += 1
         }
         const word = line.slice(start, i)
+        lastWord = word
         canStartRegex = REGEX_PRECEDING_KEYWORDS.has(word)
         continue
       }
 
       if (isDigitCode(code)) {
+        lastWord = ""
         i += 1
         while (i < len && isNumberPartCode(line.charCodeAt(i))) {
           i += 1
@@ -1521,8 +1547,18 @@ export const scanCommentLines = (
         continue
       }
 
-      canStartRegex = ch !== ")" && ch !== "]"
+      lastWord = ""
+      canStartRegex = ch !== "]"
       i += 1
+    }
+
+    const endingFrame = topFrame()
+    if (
+      endingFrame.kind === "string" &&
+      !endingFrame.allowUnescapedNewline &&
+      !lineEndedWithBackslash
+    ) {
+      stack.pop()
     }
 
     if (hasCode) {
