@@ -4,8 +4,8 @@ import { type LintDiagnostic, LinterError, type LinterKind } from "../domain.js"
 import { normalizePath } from "../handlers.js"
 import {
   formatCommandFailureMessage,
+  PACKAGE_ROOT_DIR,
   resolveBinaryUpwards,
-  resolveLocalBinary,
   runCommandOutput,
 } from "./ProcessRunner.js"
 
@@ -61,15 +61,34 @@ export const findConfigUpwards = Effect.fn("LinterAdapter.findConfigUpwards")(fu
   }
 })
 
+export interface ResolvedBinary {
+  readonly path: string
+  readonly source: "repo" | "bundled" | "PATH"
+}
+
+export const resolveRepoBinaryWithSource = Effect.fn("LinterAdapter.resolveRepoBinaryWithSource")(
+  function* (
+    targetDir: string,
+    binaryName: string,
+  ): Effect.fn.Return<ResolvedBinary, never, FileSystem.FileSystem | Path.Path> {
+    const repoBinary = yield* resolveBinaryUpwards(targetDir, binaryName)
+    if (repoBinary !== null) {
+      return { path: repoBinary, source: "repo" }
+    }
+    const bundledBinary = yield* resolveBinaryUpwards(PACKAGE_ROOT_DIR, binaryName)
+    if (bundledBinary !== null) {
+      return { path: bundledBinary, source: "bundled" }
+    }
+    return { path: binaryName, source: "PATH" }
+  },
+)
+
 export const resolveRepoBinary = Effect.fn("LinterAdapter.resolveRepoBinary")(function* (
   targetDir: string,
   binaryName: string,
 ): Effect.fn.Return<string, never, FileSystem.FileSystem | Path.Path> {
-  const repoBinary = yield* resolveBinaryUpwards(targetDir, binaryName)
-  if (repoBinary !== null) {
-    return repoBinary
-  }
-  return yield* resolveLocalBinary(binaryName)
+  const resolved = yield* resolveRepoBinaryWithSource(targetDir, binaryName)
+  return resolved.path
 })
 
 export const resolveDiagnosticPath = Effect.fn("LinterAdapter.resolveDiagnosticPath")(function* (

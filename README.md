@@ -310,30 +310,35 @@ Prints a terminal blast-radius leaderboard (or `--json`) weighted by handler sev
 
 Reads Biome (`biome lint --reporter=json`) or Oxlint (`oxlint --format=json`) output from `stdin` (auto-detected by default, or override with `--from biome|oxlint`) and hydrates it with `splint.config.ts` + CodeGraph. Shares `check`'s exit-code semantics.
 
+### `splint doctor [dir]`
+
+Inspects `splint.config.*` discovery and validation, duplicate handler IDs (across custom handlers and presets), detected Biome/Oxlint configs and binaries (including `oxlint-tsgolint` availability for `--oxlint-type-aware`), and read-only CodeGraph index health (supports `--json`). Exits `0` when healthy (including warnings) and `1` when any error-level check fails.
+
 ### Shared Flags
 
-| Flag                     | Description                                                                             | Default                        |
-| ------------------------ | --------------------------------------------------------------------------------------- | ------------------------------ |
-| `--config <path>`        | Explicit path to `splint.config.ts/.mjs/.js`                                            | auto-discovered in `[dir]`     |
-| `--linter <spec>`        | Linter(s) to run: `auto`, `biome`, `oxlint`, or `biome,oxlint` (`rank` / `check`)       | `auto` (runs detected configs) |
-| `--biome-config <path>`  | Override the target repo's `biome.json` (also enables `biome` in `auto` mode)           | repo's own `biome.json`        |
-| `--oxlint-config <path>` | Override `.oxlintrc.json` / `oxlint.config.ts` (also enables `oxlint` in `auto` mode)   | repo's own Oxlint config       |
-| `--oxlint-type-aware`    | Pass `--type-aware` to Oxlint (also enables `oxlint` in `auto` mode)                    | `false`                        |
-| `--from <format>`        | Stdin JSON format for `hydrate` (`auto`, `biome`, `oxlint`)                             | `auto`                         |
-| `--changed`              | Only scan git-modified and untracked files                                              | `false`                        |
-| `--diff`                 | Ratchet mode: only report enclosing symbols touched by `git diff` (implies `--changed`) | `false`                        |
-| `--base <ref>`           | Git base ref for `--changed` / `--diff`                                                 | working tree vs `HEAD`         |
-| `--files <csv>`          | Explicit comma-separated file list to lint                                              | all files                      |
-| `-l, --limit <n>`        | Cap output to top `n` ranked symbols                                                    | all                            |
-| `--rule <id>`            | Filter by handler ID or linter rule category                                            | all                            |
-| `--min-callers <n>`      | Require at least `n` effective callers                                                  | `0`                            |
-| `--file <substring>`     | Only include files matching `<substring>`                                               | all                            |
-| `--exclude <patterns>`   | Comma-separated path globs/prefixes to exclude                                          | none                           |
-| `--include-test-callers` | Include test-file callers in blast-radius scoring                                       | `false`                        |
-| `--hook claude`          | Emit Claude Code `Stop` hook block JSON (`check` / `hydrate`)                           | off                            |
-| `--fail-on-warnings`     | Treat warning-level diagnostics as blocking (exit `1` / block Stop hook)                | `false`                        |
-| `--exit-zero`            | Exit with code `0` even when actionable diagnostics remain (`check` / `hydrate`)        | `false` (exits `1` on errors)  |
-| `--fail-on-violations`   | Exit with code `1` when blocking diagnostics remain (`rank`)                            | `false`                        |
+| Flag                     | Description                                                                                  | Default                         |
+| ------------------------ | -------------------------------------------------------------------------------------------- | ------------------------------- |
+| `--config <path>`        | Explicit path to `splint.config.ts/.mjs/.js`                                                 | auto-discovered up to repo root |
+| `--linter <spec>`        | Linter(s) to run: `auto`, `biome`, `oxlint`, or `biome,oxlint` (`rank` / `check` / `doctor`) | `auto` (runs detected configs)  |
+| `--biome-config <path>`  | Override the target repo's `biome.json` (also enables `biome` in `auto` mode)                | repo's own `biome.json`         |
+| `--oxlint-config <path>` | Override `.oxlintrc.json` / `oxlint.config.ts` (also enables `oxlint` in `auto` mode)        | repo's own Oxlint config        |
+| `--oxlint-type-aware`    | Pass `--type-aware` to Oxlint (also enables `oxlint` in `auto` mode)                         | `false`                         |
+| `--from <format>`        | Stdin JSON format for `hydrate` (`auto`, `biome`, `oxlint`)                                  | `auto`                          |
+| `--changed`              | Only scan git-modified and untracked files                                                   | `false`                         |
+| `--diff`                 | Ratchet mode: only report enclosing symbols touched by `git diff` (implies `--changed`)      | `false`                         |
+| `--base <ref>`           | Git base ref for `--changed` / `--diff`                                                      | working tree vs `HEAD`          |
+| `--files <csv>`          | Explicit comma-separated file list to lint                                                   | all files                       |
+| `-l, --limit <n>`        | Cap output to top `n` ranked symbols                                                         | all                             |
+| `--rule <id>`            | Filter by handler ID or linter rule category                                                 | all                             |
+| `--min-callers <n>`      | Require at least `n` effective callers                                                       | `0`                             |
+| `--file <substring>`     | Only include files matching `<substring>`                                                    | all                             |
+| `--exclude <patterns>`   | Comma-separated or repeatable path globs/prefixes to exclude                                 | none                            |
+| `--unmatched`            | Only include diagnostics matching no handler and emit starter `defineHandler` snippets       | `false`                         |
+| `--include-test-callers` | Include test-file callers in blast-radius scoring                                            | `false`                         |
+| `--hook claude`          | Emit Claude Code `Stop` hook block JSON (`check` / `hydrate`)                                | off                             |
+| `--fail-on-warnings`     | Treat warning-level diagnostics as blocking (exit `1` / block Stop hook)                     | `false`                         |
+| `--exit-zero`            | Exit with code `0` even when actionable diagnostics remain (`check` / `hydrate`)             | `false` (exits `1` on errors)   |
+| `--fail-on-violations`   | Exit with code `1` when blocking diagnostics remain (`rank`)                                 | `false`                         |
 
 ---
 

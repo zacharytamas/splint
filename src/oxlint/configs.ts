@@ -1,11 +1,19 @@
+/** Built-in Oxlint plugin names enabled by Splint's Oxlint presets. */
 export type OxlintBuiltinPlugin = "typescript"
 
+/**
+ * Shareable Oxlint configuration object compatible with `defineConfig({ extends: [...] })` in `oxlint.config.ts`.
+ */
 export interface OxlintConfigPreset {
+  /** Built-in Oxlint plugins enabled by this preset. */
   plugins?: Array<OxlintBuiltinPlugin>
+  /** External JS plugin package specifiers (ESLint v9 `{ meta, rules }` format). */
   jsPlugins?: Array<string>
+  /** Optional Oxlint runner options (e.g. `typeAware: true` for `oxlint-tsgolint`). */
   options?: {
     typeAware?: boolean
   }
+  /** Rule severity configuration keyed by `<plugin>/<rule-name>`. */
   rules: Record<string, "error" | "warn" | "off">
 }
 
@@ -43,18 +51,47 @@ const ANTI_SLOP_CORE_RULES: Readonly<Record<string, "error">> = {
   "anti-slop/no-unknown-returns": "error",
 }
 
+/** Package export specifier for Splint's Oxlint JS plugin implementing the 5 core `anti-slop` rules. */
 export const OXLINT_ANTI_SLOP_PLUGIN_SPECIFIER = "@zacharytamas/splint/oxlint/plugin"
 
+/**
+ * Shareable Oxlint configuration preset builders for `oxlint.config.ts`.
+ *
+ * @example
+ * ```ts
+ * import { defineConfig } from "oxlint"
+ * import { oxlintConfigs } from "@zacharytamas/splint/oxlint/configs"
+ *
+ * export default defineConfig({
+ *   extends: [oxlintConfigs.antiSlop({ typeAware: true })],
+ * })
+ * ```
+ */
 export const oxlintConfigs = {
+  /**
+   * Syntax-only TypeScript boundary rules (`no-explicit-any`, `no-non-null-assertion`, banned object/wrapper types, `prefer-as-const`).
+   * Pairs with `presets.typescriptBoundary()` in `splint.config.ts`.
+   */
   typescriptBoundary: (): OxlintConfigPreset => ({
     plugins: ["typescript"],
     rules: { ...TYPESCRIPT_BOUNDARY_RULES },
   }),
+  /**
+   * Native TypeScript boundary rules plus `oxlint-tsgolint` type-aware rules (`no-unsafe-*`, `no-floating-promises`, `switch-exhaustiveness-check`, etc.).
+   * Requires `oxlint-tsgolint` to be installed.
+   */
   typeAware: (): OxlintConfigPreset => ({
     plugins: ["typescript"],
     options: { typeAware: true },
     rules: { ...TYPE_AWARE_BOUNDARY_RULES },
   }),
+  /**
+   * Core `anti-slop` Oxlint preset: TypeScript boundary rules plus Splint's 5 core `anti-slop` JS plugin rules.
+   * Pairs with `presets.antiSlop()` in `splint.config.ts`.
+   *
+   * @param options.typeAware Set to `true` to also enable `oxlint-tsgolint` type-aware boundary rules (default `false`).
+   * @param options.pluginSpecifier Override the JS plugin specifier (defaults to `"@zacharytamas/splint/oxlint/plugin"`).
+   */
   antiSlop: (options?: {
     readonly pluginSpecifier?: string | undefined
     readonly typeAware?: boolean | undefined

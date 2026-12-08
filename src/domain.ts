@@ -190,12 +190,22 @@ export class ResolvedExampleImportersEvidence extends Schema.Class<
   examples: Schema.Array(ExampleImporterMatch),
 }) {}
 
+export class UnresolvedEvidenceRef extends Schema.Class<
+  UnresolvedEvidenceRef,
+  { readonly brand: unique symbol }
+>("splint/domain/UnresolvedEvidenceRef")({
+  refKey: Schema.String,
+  kind: Schema.Literals(["symbol", "moduleExports"]),
+  reason: Schema.String,
+}) {}
+
 export class SharedEvidence extends Schema.Class<SharedEvidence, { readonly brand: unique symbol }>(
   "splint/domain/SharedEvidence",
 )({
   symbols: Schema.Array(ResolvedSymbolEvidence),
   moduleExports: Schema.Array(ResolvedModuleExportsEvidence),
   exampleImporters: Schema.Array(ResolvedExampleImportersEvidence),
+  unresolvedReferences: Schema.Array(UnresolvedEvidenceRef),
 }) {}
 
 export class SymbolContext extends Schema.Class<SymbolContext, { readonly brand: unique symbol }>(
@@ -228,6 +238,7 @@ export class HydratedDiagnostic extends Schema.Class<
 >("splint/domain/HydratedDiagnostic")({
   diagnostic: LintDiagnostic,
   handlerId: Schema.String,
+  matchedHandler: Schema.Boolean,
   ruleWeight: Schema.Finite,
   context: SymbolContext,
   referenceKeys: Schema.Array(Schema.String),

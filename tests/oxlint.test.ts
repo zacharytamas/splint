@@ -530,6 +530,7 @@ describe("Oxlint support and multi-linter orchestration", () => {
                 help: null,
               }),
               handlerId: "ts/no-explicit-any",
+              matchedHandler: true,
               ruleWeight: 3,
               context: new SymbolContext({
                 enclosingSymbol: new SymbolRef({
@@ -558,6 +559,7 @@ describe("Oxlint support and multi-linter orchestration", () => {
             symbols: [],
             moduleExports: [],
             exampleImporters: [],
+            unresolvedReferences: [],
           }),
         })
         assert.strictEqual(
@@ -640,6 +642,7 @@ describe("Oxlint support and multi-linter orchestration", () => {
                   help: null,
                 }),
                 handlerId: "ts/no-explicit-any",
+                matchedHandler: true,
                 ruleWeight: 3,
                 context: new SymbolContext({
                   enclosingSymbol: new SymbolRef({
@@ -668,6 +671,7 @@ describe("Oxlint support and multi-linter orchestration", () => {
               symbols: [],
               moduleExports: [],
               exampleImporters: [],
+              unresolvedReferences: [],
             }),
           })
 

@@ -1,4 +1,15 @@
+// Config authoring API
+
 export * from "./configLoader.js"
+export {
+  DoctorCheck,
+  DoctorCheckStatus,
+  type DoctorOptions,
+  DoctorReport,
+  formatDoctorReport,
+  formatDoctorReportJson,
+  runDoctor,
+} from "./doctor.js"
 export * from "./domain.js"
 export * from "./handlers.js"
 export {
@@ -22,6 +33,7 @@ export {
 export {
   type BatchHydrationRequest,
   type BatchHydrationResult,
+  type CodeGraphInspectResult,
   CodeGraphService,
   type ExampleImportersRefRequest,
   type LocationHydrationPlan,
@@ -41,7 +53,9 @@ export {
   findConfigUpwards,
   type LinterAdapter,
   type LinterTargetConfig,
+  type ResolvedBinary,
   resolveRepoBinary,
+  resolveRepoBinaryWithSource,
   runLinterAdapter,
 } from "./services/LinterAdapter.js"
 export {

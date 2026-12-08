@@ -17,6 +17,7 @@ import {
   SymbolContext,
   SymbolRef,
   symbolRefKey,
+  UnresolvedEvidenceRef,
 } from "../src/domain.js"
 import {
   buildSplintReport,
@@ -73,6 +74,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
             help: null,
           }),
           handlerId: "anti-slop/no-unknown-returns",
+          matchedHandler: true,
           ruleWeight: 3,
           context: new SymbolContext({
             enclosingSymbol: new SymbolRef({
@@ -149,6 +151,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
             help: null,
           }),
           handlerId: "anti-slop/no-shape-in-symbol-names",
+          matchedHandler: true,
           ruleWeight: 0.5,
           context: new SymbolContext({
             enclosingSymbol: new SymbolRef({
@@ -220,6 +223,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
               }),
             ],
             exampleImporters: [],
+            unresolvedReferences: [],
           }),
         })
 
@@ -293,6 +297,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
             help: null,
           }),
           handlerId: "lint/style/useTemplate",
+          matchedHandler: true,
           ruleWeight: 1,
           context: new SymbolContext({
             enclosingSymbol: new SymbolRef({
@@ -331,6 +336,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
             symbols: [],
             moduleExports: [],
             exampleImporters: [],
+            unresolvedReferences: [],
           }),
         })
 
@@ -352,6 +358,207 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
 
         const leaderboard = formatter.formatLeaderboard(report)
         assert.isTrue(leaderboard.includes("Config: (default: presets.typescriptBoundary())"))
+      }).pipe(Effect.provide(ReportFormatter.layer)),
+  )
+
+  it.effect(
+    "filters unmatched diagnostics, generates starter handler scaffolding, and warns on unresolved evidence refs",
+    () =>
+      Effect.gen(function* () {
+        const matchedDiag = new HydratedDiagnostic({
+          diagnostic: new LintDiagnostic({
+            filePath: "src/api.ts",
+            absolutePath: "/repo/src/api.ts",
+            line: 10,
+            column: 1,
+            endLine: 10,
+            endColumn: 20,
+            ruleId: "ts/no-explicit-any",
+            category: "lint/suspicious/noExplicitAny",
+            severity: "error",
+            message: "Unexpected any.",
+            sourceLine: "export const a: any = 1",
+            linter: "biome",
+            help: null,
+          }),
+          handlerId: "ts/no-explicit-any",
+          matchedHandler: true,
+          ruleWeight: 3,
+          context: new SymbolContext({
+            enclosingSymbol: new SymbolRef({
+              id: "fn-api",
+              name: "handleApi",
+              qualifiedName: "handleApi",
+              kind: "function",
+              filePath: "src/api.ts",
+              startLine: 8,
+              endLine: 14,
+              signature: "()",
+              isExported: true,
+            }),
+            callers: [],
+            callees: [],
+            nearbyTypes: [],
+          }),
+          referenceKeys: ["symbol:src/helpers.ts::missingHelper"],
+          sourceSnippet: "> 10 | export const a: any = 1",
+          remediationHint: null,
+          checklist: [],
+        })
+
+        const unmatchedPluginDiagA = new HydratedDiagnostic({
+          diagnostic: new LintDiagnostic({
+            filePath: "src/worker.ts",
+            absolutePath: "/repo/src/worker.ts",
+            line: 4,
+            column: 3,
+            endLine: 4,
+            endColumn: 25,
+            ruleId: "plugin/avoid-calling-foo-abc123",
+            category: "plugin",
+            severity: "error",
+            message: "Avoid calling `foo()` directly; use the gateway.",
+            sourceLine: "  foo()",
+            linter: "biome",
+            help: null,
+          }),
+          handlerId: "plugin/avoid-calling-foo-abc123",
+          matchedHandler: false,
+          ruleWeight: 1,
+          context: new SymbolContext({
+            enclosingSymbol: null,
+            callers: [],
+            callees: [],
+            nearbyTypes: [],
+          }),
+          referenceKeys: [],
+          sourceSnippet: "> 4 |   foo()",
+          remediationHint: null,
+          checklist: [],
+        })
+
+        const unmatchedPluginDiagB = new HydratedDiagnostic({
+          diagnostic: new LintDiagnostic({
+            filePath: "src/worker.ts",
+            absolutePath: "/repo/src/worker.ts",
+            line: 8,
+            column: 3,
+            endLine: 8,
+            endColumn: 25,
+            ruleId: "plugin/avoid-calling-bar-def456",
+            category: "plugin",
+            severity: "error",
+            message: "Avoid calling `bar()` directly; use the gateway.",
+            sourceLine: "  bar()",
+            linter: "biome",
+            help: null,
+          }),
+          handlerId: "plugin/avoid-calling-bar-def456",
+          matchedHandler: false,
+          ruleWeight: 1,
+          context: new SymbolContext({
+            enclosingSymbol: null,
+            callers: [],
+            callees: [],
+            nearbyTypes: [],
+          }),
+          referenceKeys: [],
+          sourceSnippet: "> 8 |   bar()",
+          remediationHint: null,
+          checklist: [],
+        })
+
+        // Distinct plugin message whose first 4 words collide with `avoid-calling-foo` to verify unique ID allocation.
+        const collidingPluginDiag = new HydratedDiagnostic({
+          diagnostic: new LintDiagnostic({
+            filePath: "src/worker.ts",
+            absolutePath: "/repo/src/worker.ts",
+            line: 12,
+            column: 3,
+            endLine: 12,
+            endColumn: 25,
+            ruleId: "plugin/avoid-calling-foo-999999",
+            category: "plugin",
+            severity: "error",
+            message: "Avoid calling `foo()` inside render loops.",
+            sourceLine: "  foo()",
+            linter: "biome",
+            help: null,
+          }),
+          handlerId: "plugin/avoid-calling-foo-999999",
+          matchedHandler: false,
+          ruleWeight: 1,
+          context: new SymbolContext({
+            enclosingSymbol: null,
+            callers: [],
+            callees: [],
+            nearbyTypes: [],
+          }),
+          referenceKeys: [],
+          sourceSnippet: "> 12 |   foo()",
+          remediationHint: null,
+          checklist: [],
+        })
+
+        const report = buildSplintReport({
+          targetDir: "/repo",
+          configSource: "/repo/splint.config.ts",
+          indexSummary: new IndexSummary({
+            action: "mock",
+            fileCount: 2,
+            nodeCount: 2,
+            edgeCount: 0,
+          }),
+          hydratedDiagnostics: [
+            matchedDiag,
+            unmatchedPluginDiagA,
+            unmatchedPluginDiagB,
+            collidingPluginDiag,
+          ],
+          ruleGuide: [],
+          sharedEvidence: new SharedEvidence({
+            symbols: [],
+            moduleExports: [],
+            exampleImporters: [],
+            unresolvedReferences: [
+              new UnresolvedEvidenceRef({
+                refKey: "symbol:src/helpers.ts::missingHelper",
+                kind: "symbol",
+                reason: "Symbol `missingHelper` was not found in `src/helpers.ts`.",
+              }),
+            ],
+          }),
+        })
+
+        const formatter = yield* ReportFormatter
+
+        const md = formatter.formatAgentMarkdown(report)
+        assert.isFalse(md.includes("References (see Shared Reference Evidence above)"))
+        assert.isTrue(md.includes("### Unresolved Evidence References"))
+        assert.isTrue(md.includes("symbol:src/helpers.ts::missingHelper"))
+
+        const warnings = formatter.formatUnresolvedWarnings(report)
+        assert.strictEqual(warnings.length, 1)
+        assert.isTrue(warnings[0]?.includes("Warning [UnresolvedEvidence]"))
+
+        const unmatchedReport = filterSplintReport(report, { unmatchedOnly: true })
+        assert.strictEqual(unmatchedReport.totalDiagnostics, 3)
+        assert.strictEqual(unmatchedReport.packets[0]?.filePath, "src/worker.ts")
+
+        const scaffolding = formatter.formatUnmatchedScaffolding(unmatchedReport)
+        assert.isTrue(scaffolding.includes("handlers: ["))
+        assert.isTrue(scaffolding.includes("defineHandler({"))
+        assert.isTrue(scaffolding.includes("// 2 diagnostic(s)"))
+        assert.isTrue(
+          scaffolding.includes("message: /Avoid calling `[^`]+` directly; use the gateway\\./"),
+        )
+        assert.isTrue(scaffolding.includes('message: "Avoid calling `foo()` inside render loops."'))
+        const generatedRegex = /Avoid calling `[^`]+` directly; use the gateway\./
+        assert.isTrue(generatedRegex.test(unmatchedPluginDiagA.diagnostic.message))
+        assert.isTrue(generatedRegex.test(unmatchedPluginDiagB.diagnostic.message))
+        assert.isFalse(generatedRegex.test(collidingPluginDiag.diagnostic.message))
+        assert.isTrue(scaffolding.includes('id: "repo/avoid-calling-foo"'))
+        assert.isTrue(scaffolding.includes('id: "repo/avoid-calling-foo-2"'))
       }).pipe(Effect.provide(ReportFormatter.layer)),
   )
 })

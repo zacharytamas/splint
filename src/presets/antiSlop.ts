@@ -572,15 +572,43 @@ const ANTI_SLOP_CORE_HANDLERS: ReadonlyArray<DiagnosticHandler> = ANTI_SLOP_PLUG
   (handler) => CORE_ANTI_SLOP_IDS.has(handler.id),
 )
 
+/**
+ * Built-in Splint handler presets for `splint.config.ts`.
+ *
+ * Every preset matches both Biome and Oxlint rule IDs and attaches weighted blast-radius scoring,
+ * CodeGraph evidence requests, and deduplicated Rule Guide entries.
+ *
+ * @example
+ * ```ts
+ * import { defineConfig, presets } from "@zacharytamas/splint"
+ *
+ * export default defineConfig({
+ *   presets: [presets.antiSlop()],
+ * })
+ * ```
+ */
 export const presets = {
+  /**
+   * Built-in TypeScript boundary rules across Biome and Oxlint (including `oxlint-tsgolint` type-aware rules such as `no-unsafe-return`, `no-floating-promises`, and `switch-exhaustiveness-check`).
+   *
+   * Used automatically when no `splint.config.*` file is present.
+   */
   typescriptBoundary: (): SplintPreset => ({
     name: "typescript-boundary",
     handlers: TYPESCRIPT_BOUNDARY_HANDLERS,
   }),
+  /**
+   * Core `anti-slop` preset: includes all {@link presets.typescriptBoundary} handlers plus the 5 core `anti-slop` plugin rules
+   * (`no-chained-type-assertions`, `no-json-parse-assertion`, `no-module-mocking`, `no-try-catch-in-effect-gen`, and exported-only `no-unknown-returns`).
+   */
   antiSlop: (): SplintPreset => ({
     name: "anti-slop",
     handlers: [...TYPESCRIPT_BOUNDARY_HANDLERS, ...ANTI_SLOP_CORE_HANDLERS],
   }),
+  /**
+   * Strict `anti-slop` preset: includes all {@link presets.antiSlop} handlers plus 9 additional syntax heuristics
+   * (`no-unsafe-dictionary-type`, `no-runtime-typeof`, `no-reflect-get`, `no-reflect-apply`, `no-known-value-widening`, `no-object-parameters`, `no-unknown-type-aliases`, `no-conditional-empty-object-spread`, and `no-shape-in-symbol-names`).
+   */
   antiSlopStrict: (): SplintPreset => ({
     name: "anti-slop-strict",
     handlers: [...TYPESCRIPT_BOUNDARY_HANDLERS, ...ANTI_SLOP_PLUGIN_HANDLERS],
