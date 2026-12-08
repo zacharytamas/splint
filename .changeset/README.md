@@ -19,4 +19,4 @@ pnpm changeset --minor @zacharytamas/splint -m "Short summary of the feature"
 
 Commit the generated `.changeset/*.md` file with your PR. When merged to `main`, GitHub Actions opens or updates a `chore(release): version packages` PR that bumps `package.json`, updates `CHANGELOG.md`, and publishes to npm with provenance once merged.
 
-See [RELEASING.md](../RELEASING.md) for the full release and one-time setup guide.
+See [RELEASING.md](../RELEASING.md) for the full release workflow.
