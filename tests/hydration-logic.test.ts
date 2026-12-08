@@ -614,4 +614,154 @@ describe("2-hop transitive callers", () => {
         )
       }),
   )
+
+  it.effect(
+    "excludes test callers and non-matching interface-member callers from 1-hop bridges",
+    () =>
+      Effect.sync(() => {
+        const files = new Map<string, ReadonlyArray<string>>([
+          ["src/order.ts", ["export interface Order {", "  id: string", "  meta: any", "}"]],
+          [
+            "src/idConsumer.ts",
+            ["export function readId(order: Order) {", "  return order.id", "}"],
+          ],
+          [
+            "src/metaConsumer.ts",
+            ["export function readMeta(order: Order) {", "  return order.meta", "}"],
+          ],
+          [
+            "tests/order.test.ts",
+            ["export function makeOrder(order: Order) {", "  return order.meta", "}"],
+          ],
+        ])
+        const reader = (filePath: string) => files.get(filePath) ?? null
+
+        const orderNode = node({
+          id: "iface:Order",
+          name: "Order",
+          kind: "interface",
+          filePath: "src/order.ts",
+          startLine: 1,
+          endLine: 4,
+        })
+        const readIdNode = node({
+          id: "fn:readId",
+          name: "readId",
+          kind: "function",
+          filePath: "src/idConsumer.ts",
+          startLine: 1,
+          endLine: 3,
+        })
+        const readMetaNode = node({
+          id: "fn:readMeta",
+          name: "readMeta",
+          kind: "function",
+          filePath: "src/metaConsumer.ts",
+          startLine: 1,
+          endLine: 3,
+        })
+        const testHelperNode = node({
+          id: "fn:makeOrder",
+          name: "makeOrder",
+          kind: "function",
+          filePath: "tests/order.test.ts",
+          startLine: 1,
+          endLine: 3,
+        })
+
+        const impactGraph: RawImpactGraph = {
+          symbolId: "iface:Order",
+          nodes: [
+            {
+              id: "iface:Order",
+              name: "Order",
+              kind: "interface",
+              filePath: "src/order.ts",
+              startLine: 1,
+            },
+            {
+              id: "fn:readId",
+              name: "readId",
+              kind: "function",
+              filePath: "src/idConsumer.ts",
+              startLine: 1,
+            },
+            {
+              id: "fn:readMeta",
+              name: "readMeta",
+              kind: "function",
+              filePath: "src/metaConsumer.ts",
+              startLine: 1,
+            },
+            {
+              id: "fn:makeOrder",
+              name: "makeOrder",
+              kind: "function",
+              filePath: "tests/order.test.ts",
+              startLine: 1,
+            },
+            {
+              id: "fn:idRoute",
+              name: "idRoute",
+              kind: "function",
+              filePath: "src/routes/id.ts",
+              startLine: 1,
+            },
+            {
+              id: "fn:metaRoute",
+              name: "metaRoute",
+              kind: "function",
+              filePath: "src/routes/meta.ts",
+              startLine: 1,
+            },
+            {
+              id: "fn:harness",
+              name: "harness",
+              kind: "function",
+              filePath: "src/dev/harness.ts",
+              startLine: 1,
+            },
+          ],
+          edges: [
+            { source: "fn:readId", target: "iface:Order", kind: "references" },
+            { source: "fn:readMeta", target: "iface:Order", kind: "references" },
+            { source: "fn:makeOrder", target: "iface:Order", kind: "references" },
+            { source: "fn:idRoute", target: "fn:readId", kind: "calls" },
+            { source: "fn:metaRoute", target: "fn:readMeta", kind: "calls" },
+            { source: "fn:harness", target: "fn:makeOrder", kind: "calls" },
+          ],
+        }
+
+        const ctx = hydrateLocationContext({
+          filePath: "src/order.ts",
+          line: 3,
+          wantCallers: true,
+          wantCallerSnippets: false,
+          wantCallees: false,
+          wantCalleeSignatures: false,
+          wantNearbyTypes: false,
+          wantTransitiveCallers: true,
+          impactGraph,
+          fileNodes: [orderNode],
+          callerRows: [
+            { node: readIdNode, edges: [{ kind: "references", line: 1 }] },
+            { node: readMetaNode, edges: [{ kind: "references", line: 1 }] },
+            { node: testHelperNode, edges: [{ kind: "references", line: 1 }] },
+          ],
+          calleeRows: [],
+          callerCalleesByNodeId: new Map(),
+          baseSchemaNodes: [],
+          importedFiles: new Set(),
+          readFileLines: reader,
+        })
+
+        assert.strictEqual(ctx.enclosingSymbol?.memberName, "meta")
+        assert.strictEqual(ctx.totalProdCallers, 1)
+        assert.strictEqual(ctx.totalTransitiveProdCallers, 1)
+        assert.deepStrictEqual(
+          (ctx.transitiveCallers ?? []).map((c) => [c.symbolName, c.viaSymbol]),
+          [["metaRoute", "readMeta"]],
+        )
+      }),
+  )
 })
