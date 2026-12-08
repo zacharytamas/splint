@@ -914,11 +914,25 @@ describe("end-to-end splint analysis", () => {
           const unmatchedRes = yield* runCliWithStdin(["rank", extDir, "--unmatched"])
           assert.strictEqual(unmatchedRes.exitCode, 0)
           assert.isTrue(unmatchedRes.stdout.includes("Suggested `splint.config.ts` Handlers"))
+          assert.isTrue(unmatchedRes.stdout.includes("handlers: ["))
           assert.isTrue(unmatchedRes.stdout.includes("defineHandler({"))
           assert.isTrue(
             unmatchedRes.stdout.includes("Use structuredLogger.debug instead of console.debug."),
           )
           assert.isFalse(unmatchedRes.stdout.includes("repo/no-any"))
+
+          // `--unmatched` combined with `--hook claude` fails open with a notice instead of dropping blocking violations
+          const hookUnmatched = yield* runCliWithStdin([
+            "check",
+            extDir,
+            "--unmatched",
+            "--hook",
+            "claude",
+          ])
+          assert.strictEqual(hookUnmatched.exitCode, 0)
+          const hookUnmatchedPayload = yield* decodeClaudeHookJson(hookUnmatched.stdout.trim())
+          assert.strictEqual(hookUnmatchedPayload.decision, undefined)
+          assert.isTrue(hookUnmatchedPayload.systemMessage?.includes("--unmatched") === true)
 
           // `splint doctor` exits 1 when splint.config.ts is invalid
           yield* fs.writeFileString(

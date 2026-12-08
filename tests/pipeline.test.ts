@@ -137,6 +137,7 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
               ],
               moduleExports: [],
               exampleImporters: [],
+              unresolvedReferences: [],
             }),
           }),
           GitDiffService.layerMock({

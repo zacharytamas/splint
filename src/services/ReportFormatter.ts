@@ -102,9 +102,6 @@ const sliceReport = (report: SplintReport, limit?: number): SplintReport => {
   const visible = report.packets.slice(0, Math.max(0, limit))
   const activeRules = new Set(visible.flatMap((p) => p.rules))
   const activeRefs = new Set(visible.flatMap((p) => p.referenceKeys))
-  const unresolved = report.sharedEvidence.unresolvedReferences?.filter((entry) =>
-    activeRefs.has(entry.refKey),
-  )
   return new SplintReport({
     ...report,
     ruleGuide: report.ruleGuide.filter((entry) => activeRules.has(entry.ruleId)),
@@ -114,25 +111,12 @@ const sliceReport = (report: SplintReport, limit?: number): SplintReport => {
       exampleImporters: report.sharedEvidence.exampleImporters.filter((e) =>
         activeRefs.has(e.refKey),
       ),
-      unresolvedReferences:
-        unresolved !== undefined && unresolved.length > 0 ? unresolved : undefined,
+      unresolvedReferences: report.sharedEvidence.unresolvedReferences.filter((entry) =>
+        activeRefs.has(entry.refKey),
+      ),
     }),
     packets: visible,
   })
-}
-
-const collectResolvedReferenceKeys = (shared: SharedEvidence): ReadonlySet<string> => {
-  const resolved = new Set<string>()
-  for (const sym of shared.symbols) {
-    resolved.add(sym.refKey)
-  }
-  for (const mod of shared.moduleExports) {
-    resolved.add(mod.refKey)
-  }
-  for (const imp of shared.exampleImporters) {
-    resolved.add(imp.refKey)
-  }
-  return resolved
 }
 
 const renderLeaderboard = (report: SplintReport, limit?: number): string => {
@@ -250,7 +234,7 @@ const renderRuleGuideMarkdown = (entries: ReadonlyArray<RuleGuideEntry>): string
 }
 
 const renderSharedEvidenceMarkdown = (shared: SharedEvidence): string => {
-  const unresolved = shared.unresolvedReferences ?? []
+  const unresolved = shared.unresolvedReferences
   const hasAny =
     shared.symbols.length > 0 ||
     shared.moduleExports.length > 0 ||
@@ -323,7 +307,7 @@ const renderSharedEvidenceMarkdown = (shared: SharedEvidence): string => {
 const renderPacketMarkdown = (
   packet: RankedSymbolPacket,
   includeTestCallers: boolean,
-  resolvedRefKeys: ReadonlySet<string>,
+  unresolvedRefKeys: ReadonlySet<string>,
 ): string => {
   const lines: Array<string> = []
   const sigText = packet.signature !== null ? ` \`${packet.signature}\`` : ""
@@ -355,7 +339,7 @@ const renderPacketMarkdown = (
     `- **Score:** \`round(${packet.weightedViolations} weighted × ${breakdown.callerFactor} callerFactor × ${breakdown.kindFactor} kindFactor${visMath}) = ${packet.blastRadiusScore}\`${testNote}`,
   )
   lines.push(`- **Rules:** ${packet.rules.map((r) => `\`${r}\``).join(", ")}`)
-  const resolvedRefs = packet.referenceKeys.filter((k) => resolvedRefKeys.has(k))
+  const resolvedRefs = packet.referenceKeys.filter((k) => !unresolvedRefKeys.has(k))
   if (resolvedRefs.length > 0) {
     lines.push(
       `- **References (see Shared Reference Evidence above):** ${resolvedRefs.map((k) => `\`${k}\``).join(", ")}`,
@@ -563,9 +547,11 @@ const renderAgentMarkdown = (report: SplintReport, limit?: number): string => {
   lines.push("")
 
   const includeTestCallers = sliced.includeTestCallers === true
-  const resolvedRefKeys = collectResolvedReferenceKeys(sliced.sharedEvidence)
+  const unresolvedRefKeys = new Set(
+    sliced.sharedEvidence.unresolvedReferences.map((entry) => entry.refKey),
+  )
   for (const packet of visible) {
-    lines.push(renderPacketMarkdown(packet, includeTestCallers, resolvedRefKeys))
+    lines.push(renderPacketMarkdown(packet, includeTestCallers, unresolvedRefKeys))
     lines.push("")
     lines.push("---")
     lines.push("")
@@ -573,6 +559,13 @@ const renderAgentMarkdown = (report: SplintReport, limit?: number): string => {
 
   return lines.join("\n").trimEnd()
 }
+
+const normalizePluginMessageForGrouping = (message: string): string =>
+  message
+    .replace(/`[^`]+`/g, "`<id>`")
+    .replace(/"[^"]+"/g, '"<val>"')
+    .replace(/'[^']+'/g, "'<val>'")
+    .trim()
 
 const deriveSuggestedHandlerId = (category: string, handlerId: string): string => {
   if (category === "plugin") {
@@ -598,6 +591,15 @@ const extractMatchPhrase = (message: string): string => {
   return lastSpace >= 24 ? clipped.slice(0, lastSpace) : clipped
 }
 
+const longestCommonPrefix = (a: string, b: string): string => {
+  const maxLen = Math.min(a.length, b.length)
+  let i = 0
+  while (i < maxLen && a[i] === b[i]) {
+    i += 1
+  }
+  return a.slice(0, i).trim()
+}
+
 const renderUnmatchedScaffolding = (report: SplintReport): string => {
   const groups = new Map<
     string,
@@ -607,16 +609,21 @@ const renderUnmatchedScaffolding = (report: SplintReport): string => {
       readonly handlerId: string
       readonly sampleLocation: string
       readonly sampleMessage: string
+      commonPrefix: string
       count: number
     }
   >()
 
   for (const packet of report.packets) {
     for (const item of packet.diagnostics) {
-      if (item.matchedHandler !== false) {
+      if (item.matchedHandler) {
         continue
       }
-      const key = `${item.diagnostic.linter}::${item.diagnostic.category}::${item.handlerId}`
+      const groupDiscriminator =
+        item.diagnostic.category === "plugin"
+          ? normalizePluginMessageForGrouping(item.diagnostic.message)
+          : item.diagnostic.category
+      const key = `${item.diagnostic.linter}::${item.diagnostic.category}::${groupDiscriminator}`
       const existing = groups.get(key)
       if (existing === undefined) {
         groups.set(key, {
@@ -625,10 +632,18 @@ const renderUnmatchedScaffolding = (report: SplintReport): string => {
           handlerId: item.handlerId,
           sampleLocation: `${item.diagnostic.filePath}:${item.diagnostic.line}`,
           sampleMessage: item.diagnostic.message,
+          commonPrefix: extractMatchPhrase(item.diagnostic.message),
           count: 1,
         })
       } else {
         existing.count += 1
+        const nextPrefix = longestCommonPrefix(
+          existing.commonPrefix,
+          extractMatchPhrase(item.diagnostic.message),
+        )
+        if (nextPrefix.length >= 12) {
+          existing.commonPrefix = nextPrefix
+        }
       }
     }
   }
@@ -641,55 +656,66 @@ const renderUnmatchedScaffolding = (report: SplintReport): string => {
     (a, b) => b.count - a.count || a.handlerId.localeCompare(b.handlerId),
   )
 
+  const usedIds = new Map<string, number>()
+  const allocateUniqueId = (baseId: string): string => {
+    const count = usedIds.get(baseId) ?? 0
+    usedIds.set(baseId, count + 1)
+    return count === 0 ? baseId : `${baseId}-${count + 1}`
+  }
+
   const lines: Array<string> = []
   lines.push("## Suggested `splint.config.ts` Handlers (Unmatched Diagnostics)")
   lines.push("")
   lines.push(
-    `Found ${ordered.length} unmatched diagnostic pattern(s). Paste and customize in \`splint.config.ts\`:`,
+    `Found ${ordered.length} unmatched diagnostic pattern(s). Paste into \`defineConfig({ ... })\` in \`splint.config.ts\`:`,
   )
   lines.push("")
 
   const snippetLines: Array<string> = [
     'import { defineHandler, evidence } from "@zacharytamas/splint"',
     "",
+    "handlers: [",
   ]
 
   for (const [idx, group] of ordered.entries()) {
-    const suggestedId = deriveSuggestedHandlerId(group.category, group.handlerId)
+    const suggestedId = allocateUniqueId(deriveSuggestedHandlerId(group.category, group.handlerId))
+    const matchPhrase =
+      group.commonPrefix.length > 0 ? group.commonPrefix : extractMatchPhrase(group.sampleMessage)
     const matchExpr =
       group.category === "plugin"
-        ? `{ linter: ${JSON.stringify(group.linter)}, category: "plugin", message: ${JSON.stringify(extractMatchPhrase(group.sampleMessage))} }`
+        ? `{ linter: ${JSON.stringify(group.linter)}, category: "plugin", message: ${JSON.stringify(matchPhrase)} }`
         : JSON.stringify(group.category)
 
     snippetLines.push(
-      `// ${group.count} diagnostic(s) — e.g. ${group.sampleLocation} (${group.linter} / ${group.category})`,
+      `  // ${group.count} diagnostic(s) — e.g. ${group.sampleLocation} (${group.linter} / ${group.category})`,
     )
-    snippetLines.push("defineHandler({")
-    snippetLines.push(`  id: ${JSON.stringify(suggestedId)},`)
-    snippetLines.push(`  match: ${matchExpr},`)
-    snippetLines.push("  weight: 2,")
-    snippetLines.push("  plan: () => ({")
-    snippetLines.push(`    title: ${JSON.stringify(extractMatchPhrase(group.sampleMessage))},`)
+    snippetLines.push("  defineHandler({")
+    snippetLines.push(`    id: ${JSON.stringify(suggestedId)},`)
+    snippetLines.push(`    match: ${matchExpr},`)
+    snippetLines.push("    weight: 2,")
+    snippetLines.push("    plan: () => ({")
+    snippetLines.push(`      title: ${JSON.stringify(matchPhrase)},`)
     snippetLines.push(
-      '    intent: "Explain why this rule matters and what boundary invariant it enforces.",',
+      '      intent: "Explain why this rule matters and what boundary invariant it enforces.",',
     )
-    snippetLines.push("    evidence: [")
-    snippetLines.push("      evidence.enclosingSymbol(),")
-    snippetLines.push("      evidence.callers({ includeTests: false }),")
-    snippetLines.push("    ],")
+    snippetLines.push("      evidence: [")
+    snippetLines.push("        evidence.enclosingSymbol(),")
+    snippetLines.push("        evidence.callers({ includeTests: false }),")
+    snippetLines.push("      ],")
+    snippetLines.push("    }),")
     snippetLines.push("  }),")
-    snippetLines.push(idx < ordered.length - 1 ? "})," : "})")
     if (idx < ordered.length - 1) {
       snippetLines.push("")
     }
   }
 
+  snippetLines.push("]")
   lines.push(...renderFencedCode(snippetLines.join("\n"), "ts"))
   return lines.join("\n")
 }
 
 const renderUnresolvedWarnings = (report: SplintReport): ReadonlyArray<string> =>
-  (report.sharedEvidence.unresolvedReferences ?? []).map(
+  report.sharedEvidence.unresolvedReferences.map(
     (ref) => `Warning [UnresolvedEvidence]: ${ref.refKey} — ${ref.reason}`,
   )
 

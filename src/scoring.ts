@@ -167,16 +167,13 @@ const pruneSharedEvidence = (
   packets: ReadonlyArray<RankedSymbolPacket>,
 ): SharedEvidence => {
   const activeKeys = new Set(packets.flatMap((packet) => packet.referenceKeys))
-  const unresolved =
-    shared.unresolvedReferences !== undefined
-      ? shared.unresolvedReferences.filter((entry) => activeKeys.has(entry.refKey))
-      : undefined
   return new SharedEvidence({
     symbols: shared.symbols.filter((s) => activeKeys.has(s.refKey)),
     moduleExports: shared.moduleExports.filter((m) => activeKeys.has(m.refKey)),
     exampleImporters: shared.exampleImporters.filter((e) => activeKeys.has(e.refKey)),
-    unresolvedReferences:
-      unresolved !== undefined && unresolved.length > 0 ? unresolved : undefined,
+    unresolvedReferences: shared.unresolvedReferences.filter((entry) =>
+      activeKeys.has(entry.refKey),
+    ),
   })
 }
 
@@ -471,7 +468,7 @@ export const filterSplintReport = (
     }
     let diagnostics = packet.diagnostics
     if (unmatchedOnly) {
-      diagnostics = diagnostics.filter((item) => item.matchedHandler === false)
+      diagnostics = diagnostics.filter((item) => !item.matchedHandler)
     }
     if (ruleFilter !== undefined) {
       diagnostics = diagnostics.filter(

@@ -94,6 +94,7 @@ const emptySharedEvidence = new SharedEvidence({
   symbols: [],
   moduleExports: [],
   exampleImporters: [],
+  unresolvedReferences: [],
 })
 
 const mergeOptionalLimit = (
@@ -282,7 +283,7 @@ export const buildBatchRequest = (
   }
 }
 
-const resolveWorkspaceRoot = (
+export const resolveWorkspaceRoot = (
   resolvedTarget: string,
   configPath: string | null,
   path: Path.Path,
@@ -297,6 +298,63 @@ const resolveWorkspaceRoot = (
   }
   return resolvedTarget
 }
+
+export interface ResolvedRunLinterTargets {
+  readonly targets: ReadonlyArray<LinterTargetConfig>
+  readonly usedDefaultFallback: boolean
+}
+
+export const resolveRunLinterTargets = Effect.fn("splint.resolveRunLinterTargets")(function* (
+  resolvedTarget: string,
+  loaded: {
+    readonly configPath: string | null
+    readonly config: SplintConfig | null
+  },
+  options?: {
+    readonly linters?: ReadonlyArray<LinterTargetConfig> | undefined
+    readonly biomeConfigPath?: string | undefined
+    readonly oxlintConfigPath?: string | undefined
+    readonly oxlintTypeAware?: boolean | undefined
+  },
+): Effect.fn.Return<ResolvedRunLinterTargets, never, LinterService | Path.Path> {
+  const linterService = yield* LinterService
+  const path = yield* Path.Path
+  const configBaseDir =
+    loaded.configPath !== null && loaded.configPath !== INLINE_CONFIG_SOURCE
+      ? path.dirname(loaded.configPath)
+      : resolvedTarget
+  const configTargets =
+    loaded.config?.linters !== undefined
+      ? normalizeLinterEntries(loaded.config.linters).map((entry) =>
+          entry.configPath !== undefined && !path.isAbsolute(entry.configPath)
+            ? { ...entry, configPath: path.resolve(configBaseDir, entry.configPath) }
+            : entry,
+        )
+      : undefined
+  const hasExplicitTargets =
+    (options?.linters !== undefined && options.linters.length > 0) ||
+    (configTargets !== undefined && configTargets.length > 0)
+  const detectedLinters = hasExplicitTargets
+    ? []
+    : yield* linterService.detectLinters(resolvedTarget)
+
+  const usedDefaultFallback =
+    !hasExplicitTargets &&
+    detectedLinters.length === 0 &&
+    options?.biomeConfigPath === undefined &&
+    options?.oxlintConfigPath === undefined &&
+    options?.oxlintTypeAware !== true
+
+  const targets = resolveLinterTargets({
+    explicitTargets: options?.linters,
+    configTargets,
+    detectedLinters,
+    biomeConfigPath: options?.biomeConfigPath,
+    oxlintConfigPath: options?.oxlintConfigPath,
+    oxlintTypeAware: options?.oxlintTypeAware,
+  })
+  return { targets, usedDefaultFallback }
+})
 
 export const hydrateDiagnostics = Effect.fn("splint.hydrateDiagnostics")(function* (params: {
   readonly targetDir: string
@@ -594,32 +652,7 @@ export const analyzeRepository = Effect.fn("splint.analyzeRepository")(function*
 
   const resolvedTarget = path.resolve(targetDir)
   const loaded = yield* resolveSplintConfig(resolvedTarget, options)
-  const configBaseDir =
-    loaded.configPath !== null && loaded.configPath !== INLINE_CONFIG_SOURCE
-      ? path.dirname(loaded.configPath)
-      : resolvedTarget
-  const configTargets =
-    loaded.config.linters !== undefined
-      ? normalizeLinterEntries(loaded.config.linters).map((entry) =>
-          entry.configPath !== undefined && !path.isAbsolute(entry.configPath)
-            ? { ...entry, configPath: path.resolve(configBaseDir, entry.configPath) }
-            : entry,
-        )
-      : undefined
-  const hasExplicitTargets =
-    (options?.linters !== undefined && options.linters.length > 0) ||
-    (configTargets !== undefined && configTargets.length > 0)
-  const detectedLinters = hasExplicitTargets
-    ? []
-    : yield* linterService.detectLinters(resolvedTarget)
-  const targets = resolveLinterTargets({
-    explicitTargets: options?.linters,
-    configTargets,
-    detectedLinters,
-    biomeConfigPath: options?.biomeConfigPath,
-    oxlintConfigPath: options?.oxlintConfigPath,
-    oxlintTypeAware: options?.oxlintTypeAware,
-  })
+  const { targets } = yield* resolveRunLinterTargets(resolvedTarget, loaded, options)
   const activeLinters = targets.map((entry) => entry.name)
 
   const useChanged = options?.changed === true || options?.diff === true

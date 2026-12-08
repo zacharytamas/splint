@@ -8,7 +8,6 @@ import {
   type SchemaProximity,
   SharedEvidence,
   SymbolContext,
-  UnresolvedEvidenceRef,
 } from "../domain.js"
 import {
   createFileLineReader,
@@ -58,7 +57,6 @@ const InspectResponseSchema = Schema.Struct({
   indexState: Schema.NullOr(Schema.String),
   staleFileCount: Schema.Int,
   indexSummary: IndexSummary,
-  unresolvedReferences: Schema.Array(UnresolvedEvidenceRef),
 })
 
 export type CodeGraphInspectResult = (typeof InspectResponseSchema)["Type"]
@@ -159,10 +157,6 @@ export class CodeGraphService extends Context.Service<
     ) => Effect.Effect<BatchHydrationResult, CodeGraphError>
     readonly inspectIndex: (
       targetDir: string,
-      refs?: {
-        readonly symbolRefs?: ReadonlyArray<SymbolRefRequest> | undefined
-        readonly moduleExportRefs?: ReadonlyArray<ModuleExportsRefRequest> | undefined
-      },
     ) => Effect.Effect<CodeGraphInspectResult, CodeGraphError>
   }
 >()("splint/services/CodeGraphService") {
@@ -177,12 +171,13 @@ export class CodeGraphService extends Context.Service<
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const fs = yield* FileSystem.FileSystem
 
-      const ensureIndexedAndHydrate = Effect.fn("CodeGraphService.ensureIndexedAndHydrate")(
-        function* (
-          targetDir: string,
-          request: BatchHydrationRequest,
-        ): Effect.fn.Return<BatchHydrationResult, CodeGraphError> {
-          const resolvedDir = path.resolve(targetDir)
+      const runWorker = <A>(
+        resolvedDir: string,
+        payloadJson: string,
+        decode: (raw: string) => Effect.Effect<A, Schema.SchemaError>,
+        label: string,
+      ): Effect.Effect<A, CodeGraphError> =>
+        Effect.gen(function* () {
           const runtime = yield* resolveCodeGraphRuntime(path)
           const workerPath = codeGraphWorkerScriptPath()
 
@@ -192,26 +187,18 @@ export class CodeGraphService extends Context.Service<
                 Effect.mapError(
                   (err) =>
                     new CodeGraphError({
-                      message: `Failed to create temp directory for CodeGraph worker: ${err.message}`,
+                      message: `Failed to create temp directory for ${label}: ${err.message}`,
                       command: "makeTempDirectoryScoped",
                       stderr: "",
                     }),
                 ),
               )
               const requestPath = path.join(tempDir, "request.json")
-              const payload = JSON.stringify({
-                targetDir: resolvedDir,
-                mode: "ensureAndHydrate",
-                locationPlans: request.locationPlans,
-                symbolRefs: request.symbolRefs,
-                moduleExportRefs: request.moduleExportRefs,
-                exampleImporterRefs: request.exampleImporterRefs,
-              })
-              yield* fs.writeFileString(requestPath, payload).pipe(
+              yield* fs.writeFileString(requestPath, payloadJson).pipe(
                 Effect.mapError(
                   (err) =>
                     new CodeGraphError({
-                      message: `Failed to write CodeGraph worker request: ${err.message}`,
+                      message: `Failed to write ${label} request: ${err.message}`,
                       command: "writeFileString",
                       stderr: "",
                     }),
@@ -241,27 +228,49 @@ export class CodeGraphService extends Context.Service<
             const stderr = out.stderr.trim()
             const summary =
               out.exitCode === 0
-                ? "CodeGraph worker exited cleanly (code 0) but produced no JSON output."
-                : `CodeGraph worker failed with exit code ${out.exitCode}.`
+                ? `${label} exited cleanly (code 0) but produced no JSON output.`
+                : `${label} failed with exit code ${out.exitCode}.`
             return yield* new CodeGraphError({
               message: formatCommandFailureMessage(summary, stderr),
-              command: `codegraph-worker ${resolvedDir}`,
+              command: `${label} ${resolvedDir}`,
               stderr,
             })
           }
 
-          const decoded = yield* decodeWorkerResponse(out.stdout.trim()).pipe(
+          return yield* decode(out.stdout.trim()).pipe(
             Effect.mapError(
               (err) =>
                 new CodeGraphError({
                   message: formatCommandFailureMessage(
-                    `Failed to decode CodeGraph worker response: ${err.message}`,
+                    `Failed to decode ${label} response: ${err.message}`,
                     out.stderr.trim(),
                   ),
-                  command: `codegraph-worker ${resolvedDir}`,
+                  command: `${label} ${resolvedDir}`,
                   stderr: out.stderr.trim(),
                 }),
             ),
+          )
+        })
+
+      const ensureIndexedAndHydrate = Effect.fn("CodeGraphService.ensureIndexedAndHydrate")(
+        function* (
+          targetDir: string,
+          request: BatchHydrationRequest,
+        ): Effect.fn.Return<BatchHydrationResult, CodeGraphError> {
+          const resolvedDir = path.resolve(targetDir)
+          const payload = JSON.stringify({
+            targetDir: resolvedDir,
+            mode: "ensureAndHydrate",
+            locationPlans: request.locationPlans,
+            symbolRefs: request.symbolRefs,
+            moduleExportRefs: request.moduleExportRefs,
+            exampleImporterRefs: request.exampleImporterRefs,
+          })
+          const decoded = yield* runWorker(
+            resolvedDir,
+            payload,
+            decodeWorkerResponse,
+            "codegraph-worker",
           )
 
           const readFileLines = createFileLineReader(resolvedDir)
@@ -344,92 +353,13 @@ export class CodeGraphService extends Context.Service<
 
       const inspectIndex = Effect.fn("CodeGraphService.inspectIndex")(function* (
         targetDir: string,
-        refs?: {
-          readonly symbolRefs?: ReadonlyArray<SymbolRefRequest> | undefined
-          readonly moduleExportRefs?: ReadonlyArray<ModuleExportsRefRequest> | undefined
-        },
       ): Effect.fn.Return<CodeGraphInspectResult, CodeGraphError> {
         const resolvedDir = path.resolve(targetDir)
-        const runtime = yield* resolveCodeGraphRuntime(path)
-        const workerPath = codeGraphWorkerScriptPath()
-
-        const out = yield* Effect.scoped(
-          Effect.gen(function* () {
-            const tempDir = yield* fs
-              .makeTempDirectoryScoped({ prefix: "splint-cg-inspect-" })
-              .pipe(
-                Effect.mapError(
-                  (err) =>
-                    new CodeGraphError({
-                      message: `Failed to create temp directory for CodeGraph inspect worker: ${err.message}`,
-                      command: "makeTempDirectoryScoped",
-                      stderr: "",
-                    }),
-                ),
-              )
-            const requestPath = path.join(tempDir, "request.json")
-            const payload = JSON.stringify({
-              targetDir: resolvedDir,
-              mode: "inspect",
-              symbolRefs: refs?.symbolRefs ?? [],
-              moduleExportRefs: refs?.moduleExportRefs ?? [],
-            })
-            yield* fs.writeFileString(requestPath, payload).pipe(
-              Effect.mapError(
-                (err) =>
-                  new CodeGraphError({
-                    message: `Failed to write CodeGraph inspect request: ${err.message}`,
-                    command: "writeFileString",
-                    stderr: "",
-                  }),
-              ),
-            )
-
-            return yield* runCommandOutput(runtime.nodeBin, [
-              ...runtime.nodeArgs,
-              workerPath,
-              runtime.sdkEntry,
-              requestPath,
-            ]).pipe(
-              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-              Effect.mapError(
-                (err) =>
-                  new CodeGraphError({
-                    message: err.message,
-                    command: err.command,
-                    stderr: "",
-                  }),
-              ),
-            )
-          }),
-        )
-
-        if (out.exitCode !== 0 || out.stdout.trim().length === 0) {
-          const stderr = out.stderr.trim()
-          const summary =
-            out.exitCode === 0
-              ? "CodeGraph inspect worker exited cleanly (code 0) but produced no JSON output."
-              : `CodeGraph inspect worker failed with exit code ${out.exitCode}.`
-          return yield* new CodeGraphError({
-            message: formatCommandFailureMessage(summary, stderr),
-            command: `codegraph-inspect ${resolvedDir}`,
-            stderr,
-          })
-        }
-
-        return yield* decodeInspectResponse(out.stdout.trim()).pipe(
-          Effect.mapError(
-            (err) =>
-              new CodeGraphError({
-                message: formatCommandFailureMessage(
-                  `Failed to decode CodeGraph inspect response: ${err.message}`,
-                  out.stderr.trim(),
-                ),
-                command: `codegraph-inspect ${resolvedDir}`,
-                stderr: out.stderr.trim(),
-              }),
-          ),
-        )
+        const payload = JSON.stringify({
+          targetDir: resolvedDir,
+          mode: "inspect",
+        })
+        return yield* runWorker(resolvedDir, payload, decodeInspectResponse, "codegraph-inspect")
       })
 
       return CodeGraphService.of({ ensureIndexedAndHydrate, inspectIndex })
@@ -448,6 +378,7 @@ const emptySharedEvidence = new SharedEvidence({
   symbols: [],
   moduleExports: [],
   exampleImporters: [],
+  unresolvedReferences: [],
 })
 
 export const MockCodeGraphLayer = (fixture: MockCodeGraphFixture): Layer.Layer<CodeGraphService> =>
@@ -524,7 +455,6 @@ export const MockCodeGraphLayer = (fixture: MockCodeGraphFixture): Layer.Layer<C
                 nodeCount: fixture.contextsByLocation.size * 3,
                 edgeCount: fixture.contextsByLocation.size * 2,
               }),
-            unresolvedReferences: fixture.sharedEvidence?.unresolvedReferences ?? [],
           },
         ),
     }),

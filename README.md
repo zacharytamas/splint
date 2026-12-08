@@ -312,7 +312,7 @@ Reads Biome (`biome lint --reporter=json`) or Oxlint (`oxlint --format=json`) ou
 
 ### `splint doctor [dir]`
 
-Inspects `splint.config.*` discovery and validation, duplicate custom handler IDs, detected Biome/Oxlint configs and binaries (including `oxlint-tsgolint` availability for `--oxlint-type-aware`), CodeGraph index health, and static handler `evidence.symbol()` / `evidence.moduleExports()` targets (supports `--json`). Exits `0` when healthy (including warnings) and `1` when any error-level check fails.
+Inspects `splint.config.*` discovery and validation, duplicate handler IDs (across custom handlers and presets), detected Biome/Oxlint configs and binaries (including `oxlint-tsgolint` availability for `--oxlint-type-aware`), and read-only CodeGraph index health (supports `--json`). Exits `0` when healthy (including warnings) and `1` when any error-level check fails.
 
 ### Shared Flags
 

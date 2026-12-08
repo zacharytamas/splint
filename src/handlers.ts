@@ -79,7 +79,7 @@ export type EvidenceRequest =
 /**
  * Declarative builders for CodeGraph evidence attached to hydrated repair packets.
  *
- * All requests across a run are batched and deduplicated into a single O(1) CodeGraph pass.
+ * All requests across a run are batched and deduplicated into a single CodeGraph worker invocation.
  *
  * @example
  * ```ts

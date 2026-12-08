@@ -74,6 +74,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
             help: null,
           }),
           handlerId: "anti-slop/no-unknown-returns",
+          matchedHandler: true,
           ruleWeight: 3,
           context: new SymbolContext({
             enclosingSymbol: new SymbolRef({
@@ -150,6 +151,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
             help: null,
           }),
           handlerId: "anti-slop/no-shape-in-symbol-names",
+          matchedHandler: true,
           ruleWeight: 0.5,
           context: new SymbolContext({
             enclosingSymbol: new SymbolRef({
@@ -221,6 +223,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
               }),
             ],
             exampleImporters: [],
+            unresolvedReferences: [],
           }),
         })
 
@@ -294,6 +297,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
             help: null,
           }),
           handlerId: "lint/style/useTemplate",
+          matchedHandler: true,
           ruleWeight: 1,
           context: new SymbolContext({
             enclosingSymbol: new SymbolRef({
@@ -332,6 +336,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
             symbols: [],
             moduleExports: [],
             exampleImporters: [],
+            unresolvedReferences: [],
           }),
         })
 
@@ -401,7 +406,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
           checklist: [],
         })
 
-        const unmatchedPluginDiag = new HydratedDiagnostic({
+        const unmatchedPluginDiagA = new HydratedDiagnostic({
           diagnostic: new LintDiagnostic({
             filePath: "src/worker.ts",
             absolutePath: "/repo/src/worker.ts",
@@ -409,15 +414,15 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
             column: 3,
             endLine: 4,
             endColumn: 25,
-            ruleId: "plugin/use-structured-logger-abc123",
+            ruleId: "plugin/avoid-calling-foo-abc123",
             category: "plugin",
             severity: "error",
-            message: "Use structuredLogger instead of console.log.",
-            sourceLine: '  console.log("hi")',
+            message: "Avoid calling `foo()` directly; use the gateway.",
+            sourceLine: "  foo()",
             linter: "biome",
             help: null,
           }),
-          handlerId: "plugin/use-structured-logger-abc123",
+          handlerId: "plugin/avoid-calling-foo-abc123",
           matchedHandler: false,
           ruleWeight: 1,
           context: new SymbolContext({
@@ -427,7 +432,70 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
             nearbyTypes: [],
           }),
           referenceKeys: [],
-          sourceSnippet: '> 4 |   console.log("hi")',
+          sourceSnippet: "> 4 |   foo()",
+          remediationHint: null,
+          checklist: [],
+        })
+
+        const unmatchedPluginDiagB = new HydratedDiagnostic({
+          diagnostic: new LintDiagnostic({
+            filePath: "src/worker.ts",
+            absolutePath: "/repo/src/worker.ts",
+            line: 8,
+            column: 3,
+            endLine: 8,
+            endColumn: 25,
+            ruleId: "plugin/avoid-calling-bar-def456",
+            category: "plugin",
+            severity: "error",
+            message: "Avoid calling `bar()` directly; use the gateway.",
+            sourceLine: "  bar()",
+            linter: "biome",
+            help: null,
+          }),
+          handlerId: "plugin/avoid-calling-bar-def456",
+          matchedHandler: false,
+          ruleWeight: 1,
+          context: new SymbolContext({
+            enclosingSymbol: null,
+            callers: [],
+            callees: [],
+            nearbyTypes: [],
+          }),
+          referenceKeys: [],
+          sourceSnippet: "> 8 |   bar()",
+          remediationHint: null,
+          checklist: [],
+        })
+
+        // Distinct plugin message whose first 4 words collide with `avoid-calling-foo` to verify unique ID allocation.
+        const collidingPluginDiag = new HydratedDiagnostic({
+          diagnostic: new LintDiagnostic({
+            filePath: "src/worker.ts",
+            absolutePath: "/repo/src/worker.ts",
+            line: 12,
+            column: 3,
+            endLine: 12,
+            endColumn: 25,
+            ruleId: "plugin/avoid-calling-foo-999999",
+            category: "plugin",
+            severity: "error",
+            message: "Avoid calling `foo()` inside render loops.",
+            sourceLine: "  foo()",
+            linter: "biome",
+            help: null,
+          }),
+          handlerId: "plugin/avoid-calling-foo-999999",
+          matchedHandler: false,
+          ruleWeight: 1,
+          context: new SymbolContext({
+            enclosingSymbol: null,
+            callers: [],
+            callees: [],
+            nearbyTypes: [],
+          }),
+          referenceKeys: [],
+          sourceSnippet: "> 12 |   foo()",
           remediationHint: null,
           checklist: [],
         })
@@ -441,7 +509,12 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
             nodeCount: 2,
             edgeCount: 0,
           }),
-          hydratedDiagnostics: [matchedDiag, unmatchedPluginDiag],
+          hydratedDiagnostics: [
+            matchedDiag,
+            unmatchedPluginDiagA,
+            unmatchedPluginDiagB,
+            collidingPluginDiag,
+          ],
           ruleGuide: [],
           sharedEvidence: new SharedEvidence({
             symbols: [],
@@ -451,7 +524,6 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
               new UnresolvedEvidenceRef({
                 refKey: "symbol:src/helpers.ts::missingHelper",
                 kind: "symbol",
-                target: "src/helpers.ts::missingHelper",
                 reason: "Symbol `missingHelper` was not found in `src/helpers.ts`.",
               }),
             ],
@@ -470,17 +542,16 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
         assert.isTrue(warnings[0]?.includes("Warning [UnresolvedEvidence]"))
 
         const unmatchedReport = filterSplintReport(report, { unmatchedOnly: true })
-        assert.strictEqual(unmatchedReport.totalDiagnostics, 1)
+        assert.strictEqual(unmatchedReport.totalDiagnostics, 3)
         assert.strictEqual(unmatchedReport.packets[0]?.filePath, "src/worker.ts")
 
         const scaffolding = formatter.formatUnmatchedScaffolding(unmatchedReport)
+        assert.isTrue(scaffolding.includes("handlers: ["))
         assert.isTrue(scaffolding.includes("defineHandler({"))
-        assert.isTrue(scaffolding.includes('id: "repo/use-structured-logger"'))
-        assert.isTrue(
-          scaffolding.includes(
-            '{ linter: "biome", category: "plugin", message: "Use structuredLogger instead of console.log." }',
-          ),
-        )
+        assert.isTrue(scaffolding.includes("// 2 diagnostic(s)"))
+        assert.isTrue(scaffolding.includes('message: "Avoid calling `"'))
+        assert.isTrue(scaffolding.includes('id: "repo/avoid-calling-foo"'))
+        assert.isTrue(scaffolding.includes('id: "repo/avoid-calling-foo-2"'))
       }).pipe(Effect.provide(ReportFormatter.layer)),
   )
 })

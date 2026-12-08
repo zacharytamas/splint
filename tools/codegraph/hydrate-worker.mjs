@@ -72,6 +72,13 @@ function readSnippetLines(absPath, startLine, maxLines) {
   }
 }
 
+function describeMissingFile(targetDir, filePath) {
+  const absPath = path.join(targetDir, filePath)
+  return fs.existsSync(absPath)
+    ? `File \`${filePath}\` is not indexed in CodeGraph.`
+    : `File \`${filePath}\` does not exist.`
+}
+
 async function resolveSymbolRef(cg, targetDir, ref, trackedFileSet) {
   const fileNodes = cg.getNodesInFile(ref.filePath)
   let match = fileNodes.find((n) => n.name === ref.symbolName && n.kind !== "import")
@@ -82,13 +89,9 @@ async function resolveSymbolRef(cg, targetDir, ref, trackedFileSet) {
     )
   }
   if (!match) {
-    const absPath = path.join(targetDir, ref.filePath)
-    const fileExistsOnDisk = fs.existsSync(absPath)
     let reason
     if (fileNodes.length === 0 && !trackedFileSet.has(ref.filePath)) {
-      reason = fileExistsOnDisk
-        ? `File \`${ref.filePath}\` is not indexed in CodeGraph.`
-        : `File \`${ref.filePath}\` does not exist.`
+      reason = describeMissingFile(targetDir, ref.filePath)
     } else {
       const available = Array.from(
         new Set(
@@ -111,7 +114,6 @@ async function resolveSymbolRef(cg, targetDir, ref, trackedFileSet) {
       unresolved: {
         refKey: ref.refKey,
         kind: "symbol",
-        target: `${ref.filePath}::${ref.symbolName}`,
         reason,
       },
     }
@@ -145,17 +147,12 @@ async function resolveSymbolRef(cg, targetDir, ref, trackedFileSet) {
 function resolveModuleExportsRef(cg, targetDir, ref, trackedFileSet) {
   const fileNodes = cg.getNodesInFile(ref.filePath)
   if (fileNodes.length === 0 && !trackedFileSet.has(ref.filePath)) {
-    const absPath = path.join(targetDir, ref.filePath)
-    const fileExistsOnDisk = fs.existsSync(absPath)
     return {
       resolved: null,
       unresolved: {
         refKey: ref.refKey,
         kind: "moduleExports",
-        target: ref.filePath,
-        reason: fileExistsOnDisk
-          ? `File \`${ref.filePath}\` is not indexed in CodeGraph.`
-          : `File \`${ref.filePath}\` does not exist.`,
+        reason: describeMissingFile(targetDir, ref.filePath),
       },
     }
   }
@@ -276,7 +273,6 @@ async function main() {
               nodeCount: 0,
               edgeCount: 0,
             },
-            unresolvedReferences: [],
           }),
         )
         return
@@ -286,20 +282,6 @@ async function main() {
       const stats = cg.getStats()
       const changed = cg.getChangedFiles()
       const staleFileCount = changed.added.length + changed.modified.length + changed.removed.length
-      const trackedFileSet = new Set(cg.getFiles().map((fileRec) => fileRec.path))
-      const unresolvedReferences = []
-      for (const ref of symbolRefs) {
-        const outcome = await resolveSymbolRef(cg, targetDir, ref, trackedFileSet)
-        if (outcome.unresolved !== null) {
-          unresolvedReferences.push(outcome.unresolved)
-        }
-      }
-      for (const ref of moduleExportRefs) {
-        const outcome = resolveModuleExportsRef(cg, targetDir, ref, trackedFileSet)
-        if (outcome.unresolved !== null) {
-          unresolvedReferences.push(outcome.unresolved)
-        }
-      }
       process.stdout.write(
         JSON.stringify({
           initialized: true,
@@ -311,7 +293,6 @@ async function main() {
             nodeCount: stats.nodeCount ?? 0,
             edgeCount: stats.edgeCount ?? 0,
           },
-          unresolvedReferences,
         }),
       )
       return

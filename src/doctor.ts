@@ -1,24 +1,17 @@
 import { Effect, FileSystem, Path, Result, Schema } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
-import { loadSplintConfig, normalizeLinterEntries } from "./configLoader.js"
-import { LinterKind, moduleExportsRefKey, symbolRefKey, UnresolvedEvidenceRef } from "./domain.js"
-import type { DiagnosticInput, SplintConfig } from "./handlers.js"
+import { DEFAULT_CONFIG_LABEL, loadSplintConfig } from "./configLoader.js"
+import { LinterKind } from "./domain.js"
+import type { SplintConfig } from "./handlers.js"
+import { resolveRunLinterTargets, resolveWorkspaceRoot } from "./pipeline.js"
+import { CodeGraphService } from "./services/CodeGraphService.js"
 import {
-  CodeGraphService,
-  type ModuleExportsRefRequest,
-  type SymbolRefRequest,
-} from "./services/CodeGraphService.js"
-import { findConfigUpwards, type LinterTargetConfig } from "./services/LinterAdapter.js"
-import {
-  detectConfiguredLinters,
-  LINTER_ADAPTERS,
-  resolveLinterTargets,
-} from "./services/LinterService.js"
-import {
-  PACKAGE_ROOT_DIR,
-  resolveBinaryUpwards,
-  runCommandOutput,
-} from "./services/ProcessRunner.js"
+  findConfigUpwards,
+  type LinterTargetConfig,
+  resolveRepoBinaryWithSource,
+} from "./services/LinterAdapter.js"
+import { LINTER_ADAPTERS, type LinterService } from "./services/LinterService.js"
+import { resolveBinaryUpwards, runCommandOutput } from "./services/ProcessRunner.js"
 
 export const DoctorCheckStatus = Schema.Literals(["ok", "warn", "error"])
 export type DoctorCheckStatus = (typeof DoctorCheckStatus)["Type"]
@@ -55,7 +48,8 @@ export interface DoctorOptions {
 
 const encodeDoctorJson = Schema.encodeSync(Schema.fromJsonString(DoctorReport, { space: 2 }))
 
-const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+const VERSION_PROBE_TIMEOUT = "5 seconds"
+const CODEGRAPH_INSPECT_TIMEOUT = "10 seconds"
 
 const findPackageUpwards = Effect.fnUntraced(function* (
   startDir: string,
@@ -79,144 +73,6 @@ const findPackageUpwards = Effect.fnUntraced(function* (
   }
 })
 
-const collectStaticEvidenceRefs = Effect.fnUntraced(function* (
-  config: SplintConfig,
-  resolvedTarget: string,
-  activeLinters: ReadonlyArray<LinterKind>,
-): Effect.fn.Return<{
-  readonly symbolRefs: ReadonlyArray<SymbolRefRequest>
-  readonly moduleExportRefs: ReadonlyArray<ModuleExportsRefRequest>
-  readonly handlerIdsByRefKey: ReadonlyMap<string, ReadonlyArray<string>>
-}> {
-  const symbolRefs = new Map<string, SymbolRefRequest>()
-  const moduleExportRefs = new Map<string, ModuleExportsRefRequest>()
-  const handlerIdsByRefKey = new Map<string, Array<string>>()
-
-  const addHandlerRef = (refKey: string, handlerId: string): void => {
-    const existing = handlerIdsByRefKey.get(refKey)
-    if (existing === undefined) {
-      handlerIdsByRefKey.set(refKey, [handlerId])
-    } else if (!existing.includes(handlerId)) {
-      existing.push(handlerId)
-    }
-  }
-
-  const probeDiag: DiagnosticInput = {
-    filePath: "src/index.ts",
-    absolutePath: `${resolvedTarget}/src/index.ts`,
-    line: 1,
-    column: 1,
-    endLine: 1,
-    endColumn: 1,
-    category: "plugin",
-    severity: "error",
-    message: "",
-    sourceLine: null,
-    linter: activeLinters[0] ?? "biome",
-    help: null,
-    activeLinters: activeLinters.length > 0 ? activeLinters : ["biome"],
-  }
-
-  for (const handler of config.handlers ?? []) {
-    const planOutcome = yield* Effect.try({
-      try: () => handler.plan(probeDiag),
-      catch: () => null,
-    }).pipe(Effect.orElseSucceed(() => null))
-    if (planOutcome === null || planOutcome.evidence === undefined) {
-      continue
-    }
-    for (const req of planOutcome.evidence) {
-      if (req._tag === "Symbol") {
-        const refKey = symbolRefKey(req.filePath, req.symbolName)
-        addHandlerRef(refKey, handler.id)
-        if (!symbolRefs.has(refKey)) {
-          symbolRefs.set(refKey, {
-            refKey,
-            filePath: req.filePath,
-            symbolName: req.symbolName,
-          })
-        }
-      } else if (req._tag === "ModuleExports") {
-        const refKey = moduleExportsRefKey(req.filePath)
-        addHandlerRef(refKey, handler.id)
-        if (!moduleExportRefs.has(refKey)) {
-          moduleExportRefs.set(refKey, {
-            refKey,
-            filePath: req.filePath,
-          })
-        }
-      }
-    }
-  }
-
-  return {
-    symbolRefs: Array.from(symbolRefs.values()),
-    moduleExportRefs: Array.from(moduleExportRefs.values()),
-    handlerIdsByRefKey,
-  }
-})
-
-const validateRefsOnDisk = Effect.fnUntraced(function* (
-  resolvedTarget: string,
-  symbolRefs: ReadonlyArray<SymbolRefRequest>,
-  moduleExportRefs: ReadonlyArray<ModuleExportsRefRequest>,
-): Effect.fn.Return<
-  ReadonlyArray<UnresolvedEvidenceRef>,
-  never,
-  FileSystem.FileSystem | Path.Path
-> {
-  const fs = yield* FileSystem.FileSystem
-  const path = yield* Path.Path
-  const unresolved: Array<UnresolvedEvidenceRef> = []
-
-  for (const ref of symbolRefs) {
-    const absPath = path.resolve(resolvedTarget, ref.filePath)
-    const exists = yield* fs.exists(absPath).pipe(Effect.orElseSucceed(() => false))
-    if (!exists) {
-      unresolved.push(
-        new UnresolvedEvidenceRef({
-          refKey: ref.refKey,
-          kind: "symbol",
-          target: `${ref.filePath}::${ref.symbolName}`,
-          reason: `File \`${ref.filePath}\` does not exist.`,
-        }),
-      )
-      continue
-    }
-    const content = yield* fs.readFileString(absPath).pipe(Effect.orElseSucceed(() => null))
-    if (content !== null) {
-      const symbolRegex = new RegExp(`\\b${escapeRegExp(ref.symbolName)}\\b`)
-      if (!symbolRegex.test(content)) {
-        unresolved.push(
-          new UnresolvedEvidenceRef({
-            refKey: ref.refKey,
-            kind: "symbol",
-            target: `${ref.filePath}::${ref.symbolName}`,
-            reason: `Symbol \`${ref.symbolName}\` was not found in \`${ref.filePath}\`.`,
-          }),
-        )
-      }
-    }
-  }
-
-  for (const ref of moduleExportRefs) {
-    const absPath = path.resolve(resolvedTarget, ref.filePath)
-    const exists = yield* fs.exists(absPath).pipe(Effect.orElseSucceed(() => false))
-    if (!exists) {
-      unresolved.push(
-        new UnresolvedEvidenceRef({
-          refKey: ref.refKey,
-          kind: "moduleExports",
-          target: ref.filePath,
-          reason: `File \`${ref.filePath}\` does not exist.`,
-        }),
-      )
-    }
-  }
-
-  return unresolved
-})
-
 const checkLinterBinary = Effect.fnUntraced(function* (
   resolvedTarget: string,
   target: LinterTargetConfig,
@@ -234,17 +90,12 @@ const checkLinterBinary = Effect.fnUntraced(function* (
       ? path.resolve(target.configPath)
       : yield* findConfigUpwards(resolvedTarget, adapter.configCandidates)
 
-  const repoBin = yield* resolveBinaryUpwards(resolvedTarget, adapter.binaryName)
-  const bundledBin =
-    repoBin === null ? yield* resolveBinaryUpwards(PACKAGE_ROOT_DIR, adapter.binaryName) : null
-  const binaryPath = repoBin ?? bundledBin ?? adapter.binaryName
-  const binarySource = repoBin !== null ? "repo" : bundledBin !== null ? "bundled" : "PATH"
-
-  const versionResult = yield* runCommandOutput(binaryPath, ["--version"], {
+  const resolvedBin = yield* resolveRepoBinaryWithSource(resolvedTarget, adapter.binaryName)
+  const versionResult = yield* runCommandOutput(resolvedBin.path, ["--version"], {
     cwd: resolvedTarget,
-  }).pipe(Effect.result)
+  }).pipe(Effect.timeoutOption(VERSION_PROBE_TIMEOUT), Effect.result)
 
-  const installCmd = target.name === "oxlint" ? "pnpm add -D oxlint" : "pnpm add -D @biomejs/biome"
+  const pkgName = target.name === "oxlint" ? "oxlint" : "@biomejs/biome"
 
   if (Result.isFailure(versionResult)) {
     checks.push(
@@ -252,25 +103,36 @@ const checkLinterBinary = Effect.fnUntraced(function* (
         id: `linter:${target.name}`,
         label: `Linter (${target.name})`,
         status: "error",
-        summary: `${adapter.displayName} binary could not be executed (${binaryPath}).`,
+        summary: `${adapter.displayName} binary could not be executed (${resolvedBin.path}).`,
         detail: versionResult.failure.message,
-        hint: `Install ${adapter.displayName} in this repository: \`${installCmd}\`.`,
+        hint: `Install \`${pkgName}\` as a devDependency in this repository.`,
       }),
     )
-  } else if (versionResult.success.exitCode !== 0) {
+  } else if (versionResult.success._tag === "None") {
     checks.push(
       new DoctorCheck({
         id: `linter:${target.name}`,
         label: `Linter (${target.name})`,
         status: "error",
-        summary: `${adapter.displayName} binary exited with code ${versionResult.success.exitCode} (${binaryPath}).`,
-        detail: versionResult.success.stderr.trim() || null,
-        hint: `Verify your ${adapter.displayName} installation or reinstall with \`${installCmd}\`.`,
+        summary: `${adapter.displayName} binary timed out after ${VERSION_PROBE_TIMEOUT} (${resolvedBin.path}).`,
+        detail: null,
+        hint: `Verify \`${resolvedBin.path} --version\` runs cleanly in your shell.`,
+      }),
+    )
+  } else if (versionResult.success.value.exitCode !== 0) {
+    checks.push(
+      new DoctorCheck({
+        id: `linter:${target.name}`,
+        label: `Linter (${target.name})`,
+        status: "error",
+        summary: `${adapter.displayName} binary exited with code ${versionResult.success.value.exitCode} (${resolvedBin.path}).`,
+        detail: versionResult.success.value.stderr.trim() || null,
+        hint: `Verify your ${adapter.displayName} installation or reinstall \`${pkgName}\`.`,
       }),
     )
   } else {
     const versionLine =
-      versionResult.success.stdout
+      versionResult.success.value.stdout
         .split(/\r?\n/)
         .map((line) => line.trim())
         .find((line) => line.length > 0) ?? adapter.displayName
@@ -279,7 +141,7 @@ const checkLinterBinary = Effect.fnUntraced(function* (
         id: `linter:${target.name}`,
         label: `Linter (${target.name})`,
         status: effectiveConfigPath !== null ? "ok" : "warn",
-        summary: `${versionLine} (${binarySource}: ${binaryPath})`,
+        summary: `${versionLine} (${resolvedBin.source}: ${resolvedBin.path})`,
         detail:
           effectiveConfigPath !== null
             ? `Config: ${effectiveConfigPath}`
@@ -315,7 +177,7 @@ const checkLinterBinary = Effect.fnUntraced(function* (
           status: "error",
           summary: "Oxlint type-aware mode is enabled, but `oxlint-tsgolint` was not found.",
           detail: null,
-          hint: "Install it with: `pnpm add -D oxlint-tsgolint`.",
+          hint: "Install `oxlint-tsgolint` as a devDependency in this repository.",
         }),
       )
     }
@@ -325,16 +187,20 @@ const checkLinterBinary = Effect.fnUntraced(function* (
 })
 
 /**
- * Inspects a repository's Splint setup (config discovery/validation, linter configs & binaries,
- * CodeGraph runtime/index health, and static handler `evidence.*` references) without mutating files.
+ * Inspects a repository's Splint setup (config discovery/validation, handler ID collisions,
+ * linter configs & binaries, and read-only CodeGraph runtime/index health) without mutating files.
  */
-export const runDoctor = Effect.fn("splint.doctor")(function* (
+export const runDoctor = Effect.fn("splint.doctor.run")(function* (
   targetDir: string,
   options?: DoctorOptions,
 ): Effect.fn.Return<
   DoctorReport,
   never,
-  CodeGraphService | ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
+  | LinterService
+  | CodeGraphService
+  | ChildProcessSpawner.ChildProcessSpawner
+  | FileSystem.FileSystem
+  | Path.Path
 > {
   const path = yield* Path.Path
   const codeGraph = yield* CodeGraphService
@@ -404,60 +270,57 @@ export const runDoctor = Effect.fn("splint.doctor")(function* (
             id: "config",
             label: "Config",
             status: "ok",
-            summary: "Using default config (presets.typescriptBoundary())",
+            summary: `Using default config (${DEFAULT_CONFIG_LABEL})`,
             detail: `${presetSummary}; 0 custom handler(s)`,
             hint: "Create a `splint.config.ts` to customize presets or add repo-specific rule handlers.",
-          }),
-        )
-      }
-
-      const seenUserIds = new Set<string>()
-      const duplicateUserIds = new Set<string>()
-      for (const handler of loadedConfig.handlers ?? []) {
-        if (seenUserIds.has(handler.id)) {
-          duplicateUserIds.add(handler.id)
-        } else {
-          seenUserIds.add(handler.id)
-        }
-      }
-      if (duplicateUserIds.size > 0) {
-        checks.push(
-          new DoctorCheck({
-            id: "config-duplicates",
-            label: "Config handlers",
-            status: "warn",
-            summary: `Duplicate custom handler ID(s): ${Array.from(duplicateUserIds).join(", ")}`,
-            detail:
-              "Handlers are evaluated in order (first match wins), so later duplicates may be shadowed.",
-            hint: "Give each custom handler in `splint.config.ts` a distinct `id`.",
           }),
         )
       }
     }
   }
 
-  const configBaseDir = configSource !== null ? path.dirname(configSource) : resolvedTarget
-  const configTargets =
-    loadedConfig?.linters !== undefined
-      ? normalizeLinterEntries(loadedConfig.linters).map((entry) =>
-          entry.configPath !== undefined && !path.isAbsolute(entry.configPath)
-            ? { ...entry, configPath: path.resolve(configBaseDir, entry.configPath) }
-            : entry,
-        )
-      : undefined
+  if (loadedConfig !== null) {
+    const seenIds = new Set<string>()
+    const duplicateIds = new Set<string>()
+    for (const handler of loadedConfig.handlers ?? []) {
+      if (seenIds.has(handler.id)) {
+        duplicateIds.add(handler.id)
+      } else {
+        seenIds.add(handler.id)
+      }
+    }
+    for (const preset of loadedConfig.presets ?? []) {
+      for (const handler of preset.handlers) {
+        if (seenIds.has(handler.id)) {
+          duplicateIds.add(handler.id)
+        } else {
+          seenIds.add(handler.id)
+        }
+      }
+    }
+    if (duplicateIds.size > 0) {
+      checks.push(
+        new DoctorCheck({
+          id: "config-duplicates",
+          label: "Config handlers",
+          status: "warn",
+          summary: `Duplicate handler ID(s): ${Array.from(duplicateIds).join(", ")}`,
+          detail:
+            "Handlers with the same `id` share Rule Guide entries and `--rule` filter labels (matching order still depends on each handler's `match` clause).",
+          hint: "Give each custom handler a distinct `id` (e.g. prefix with `repo/`).",
+        }),
+      )
+    }
+  }
 
-  const hasExplicitTargets =
-    (options?.linters !== undefined && options.linters.length > 0) ||
-    (configTargets !== undefined && configTargets.length > 0)
-  const detectedLinters = hasExplicitTargets ? [] : yield* detectConfiguredLinters(resolvedTarget)
+  const { targets, usedDefaultFallback } = yield* resolveRunLinterTargets(
+    resolvedTarget,
+    { configPath: configSource, config: loadedConfig },
+    options,
+  )
+  const activeLinters = targets.map((entry) => entry.name)
 
-  if (
-    !hasExplicitTargets &&
-    detectedLinters.length === 0 &&
-    options?.biomeConfigPath === undefined &&
-    options?.oxlintConfigPath === undefined &&
-    options?.oxlintTypeAware !== true
-  ) {
+  if (usedDefaultFallback) {
     checks.push(
       new DoctorCheck({
         id: "linter-detection",
@@ -470,39 +333,15 @@ export const runDoctor = Effect.fn("splint.doctor")(function* (
     )
   }
 
-  const targets = resolveLinterTargets({
-    explicitTargets: options?.linters,
-    configTargets,
-    detectedLinters,
-    biomeConfigPath: options?.biomeConfigPath,
-    oxlintConfigPath: options?.oxlintConfigPath,
-    oxlintTypeAware: options?.oxlintTypeAware,
-  })
-  const activeLinters = targets.map((entry) => entry.name)
-
   for (const target of targets) {
     const linterChecks = yield* checkLinterBinary(resolvedTarget, target)
     checks.push(...linterChecks)
   }
 
-  const staticRefs =
-    loadedConfig !== null
-      ? yield* collectStaticEvidenceRefs(loadedConfig, resolvedTarget, activeLinters)
-      : {
-          symbolRefs: [],
-          moduleExportRefs: [],
-          handlerIdsByRefKey: new Map<string, ReadonlyArray<string>>(),
-        }
-  const totalStaticRefs = staticRefs.symbolRefs.length + staticRefs.moduleExportRefs.length
-
+  const workspaceRoot = resolveWorkspaceRoot(resolvedTarget, configSource, path)
   const inspectResult = yield* codeGraph
-    .inspectIndex(resolvedTarget, {
-      symbolRefs: staticRefs.symbolRefs,
-      moduleExportRefs: staticRefs.moduleExportRefs,
-    })
-    .pipe(Effect.result)
-
-  let unresolvedRefs: ReadonlyArray<UnresolvedEvidenceRef> = []
+    .inspectIndex(workspaceRoot)
+    .pipe(Effect.timeoutOption(CODEGRAPH_INSPECT_TIMEOUT), Effect.result)
 
   if (Result.isFailure(inspectResult)) {
     checks.push(
@@ -515,15 +354,19 @@ export const runDoctor = Effect.fn("splint.doctor")(function* (
         hint: "Reinstall `@zacharytamas/splint` so `@colbymchenry/codegraph` matches your platform.",
       }),
     )
-    if (totalStaticRefs > 0) {
-      unresolvedRefs = yield* validateRefsOnDisk(
-        resolvedTarget,
-        staticRefs.symbolRefs,
-        staticRefs.moduleExportRefs,
-      )
-    }
+  } else if (inspectResult.success._tag === "None") {
+    checks.push(
+      new DoctorCheck({
+        id: "codegraph",
+        label: "CodeGraph",
+        status: "error",
+        summary: `CodeGraph index inspection timed out after ${CODEGRAPH_INSPECT_TIMEOUT}.`,
+        detail: `Workspace root: ${workspaceRoot}`,
+        hint: "Check for locked `.codegraph/` SQLite files or rebuild the index.",
+      }),
+    )
   } else {
-    const inspect = inspectResult.success
+    const inspect = inspectResult.success.value
     if (!inspect.initialized) {
       checks.push(
         new DoctorCheck({
@@ -536,13 +379,6 @@ export const runDoctor = Effect.fn("splint.doctor")(function* (
           hint: null,
         }),
       )
-      if (totalStaticRefs > 0) {
-        unresolvedRefs = yield* validateRefsOnDisk(
-          resolvedTarget,
-          staticRefs.symbolRefs,
-          staticRefs.moduleExportRefs,
-        )
-      }
     } else {
       const isComplete = inspect.indexState === "complete"
       checks.push(
@@ -560,45 +396,13 @@ export const runDoctor = Effect.fn("splint.doctor")(function* (
             : null,
         }),
       )
-      unresolvedRefs = inspect.unresolvedReferences
-    }
-  }
-
-  if (totalStaticRefs > 0) {
-    if (unresolvedRefs.length === 0) {
-      checks.push(
-        new DoctorCheck({
-          id: "evidence-refs",
-          label: "Evidence refs",
-          status: "ok",
-          summary: `All ${totalStaticRefs} static handler evidence reference(s) resolved.`,
-          detail: null,
-          hint: null,
-        }),
-      )
-    } else {
-      for (const ref of unresolvedRefs) {
-        const owners = staticRefs.handlerIdsByRefKey.get(ref.refKey) ?? []
-        const ownerLabel =
-          owners.length > 0 ? `Handler ${owners.map((id) => `"${id}"`).join(", ")}` : "Config"
-        checks.push(
-          new DoctorCheck({
-            id: `evidence-ref:${ref.refKey}`,
-            label: "Evidence ref",
-            status: "warn",
-            summary: `${ownerLabel} references unresolved \`${ref.refKey}\`.`,
-            detail: ref.reason,
-            hint: "Update the path/symbol name in `splint.config.ts` or remove the stale evidence request.",
-          }),
-        )
-      }
     }
   }
 
   const ok = checks.every((check) => check.status !== "error")
 
   return new DoctorReport({
-    targetDir,
+    targetDir: resolvedTarget,
     configSource,
     activeLinters,
     ok,
@@ -626,18 +430,7 @@ export const formatDoctorReport = (report: DoctorReport): string => {
   }
   lines.push("")
 
-  let okCount = 0
-  let warnCount = 0
-  let errorCount = 0
-
   for (const check of report.checks) {
-    if (check.status === "ok") {
-      okCount += 1
-    } else if (check.status === "warn") {
-      warnCount += 1
-    } else {
-      errorCount += 1
-    }
     lines.push(`${formatStatusBadge(check.status)} ${check.label}: ${check.summary}`)
     if (check.detail !== null) {
       lines.push(`       ${check.detail}`)
@@ -646,6 +439,10 @@ export const formatDoctorReport = (report: DoctorReport): string => {
       lines.push(`       Hint: ${check.hint}`)
     }
   }
+
+  const okCount = report.checks.filter((check) => check.status === "ok").length
+  const warnCount = report.checks.filter((check) => check.status === "warn").length
+  const errorCount = report.checks.filter((check) => check.status === "error").length
 
   lines.push("")
   lines.push(`Summary: ${okCount} ok, ${warnCount} warning(s), ${errorCount} error(s)`)

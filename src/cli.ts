@@ -6,6 +6,7 @@ import { Console, Effect, Layer, Option, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { parseExcludePatterns } from "./configLoader.js"
 import { formatDoctorReport, formatDoctorReportJson, runDoctor } from "./doctor.js"
+import type { SplintReport } from "./domain.js"
 import { analyzeRepository, hydrateFromLinterJson } from "./pipeline.js"
 import { countBlockingDiagnostics, filterSplintReport } from "./scoring.js"
 import { BiomeService } from "./services/BiomeService.js"
@@ -233,16 +234,58 @@ const hookFlag = Flag.Literals("hook", ["claude"]).pipe(
 
 const unmatchedFlag = Flag.Boolean("unmatched").pipe(
   Flag.withDescription(
-    "Only show diagnostics that matched no handler and print starter splint.config.ts handler snippets",
+    "Only show diagnostics that matched no handler and append starter splint.config.ts handler snippets (text/agent-md formats only)",
   ),
   Flag.withDefault(false),
 )
 
-const warnUnresolvedEvidence = Effect.fnUntraced(function* (
-  warnings: ReadonlyArray<string>,
-): Effect.fn.Return<void> {
-  for (const warning of warnings) {
-    yield* Console.error(warning)
+const emitReport = Effect.fnUntraced(function* (
+  report: SplintReport,
+  options: {
+    readonly format: "leaderboard" | "agent-md" | "json"
+    readonly limit: number | undefined
+    readonly unmatched: boolean
+  },
+): Effect.fn.Return<void, never, ReportFormatter> {
+  const formatter = yield* ReportFormatter
+  yield* Effect.forEach(formatter.formatUnresolvedWarnings(report), Console.error, {
+    discard: true,
+  })
+  let output: string
+  if (options.format === "json") {
+    output = formatter.formatJson(report, options.limit)
+  } else if (options.format === "leaderboard") {
+    output = formatter.formatLeaderboard(report, options.limit)
+  } else {
+    output = formatter.formatAgentMarkdown(report, options.limit)
+  }
+  if (options.format !== "json" && options.unmatched) {
+    const scaffolding = formatter.formatUnmatchedScaffolding(report)
+    if (scaffolding.length > 0) {
+      output = `${output}\n\n${scaffolding}`
+    }
+  }
+  yield* Console.log(output)
+})
+
+const emitClaudeHookReport = Effect.fnUntraced(function* (
+  report: SplintReport,
+  options: {
+    readonly limit: number | undefined
+    readonly scopedToChanges?: boolean | undefined
+    readonly failOnWarnings: boolean
+  },
+): Effect.fn.Return<void, never, ReportFormatter> {
+  const formatter = yield* ReportFormatter
+  yield* Effect.forEach(formatter.formatUnresolvedWarnings(report), Console.error, {
+    discard: true,
+  })
+  const hookJson = formatter.formatClaudeHook(report, options.limit, {
+    scopedToChanges: options.scopedToChanges,
+    failOnWarnings: options.failOnWarnings,
+  })
+  if (hookJson.length > 0) {
+    yield* Console.log(hookJson)
   }
 })
 
@@ -301,7 +344,6 @@ const rankCommand = Command.make(
     failOnViolations,
     failOnWarnings,
   }) {
-    const formatter = yield* ReportFormatter
     const excludePatterns = parseExcludePatterns(exclude)
     const explicitFiles = Option.map(files, (raw) => parseExcludePatterns([raw]))
 
@@ -337,20 +379,11 @@ const rankCommand = Command.make(
       unmatchedOnly: unmatched,
     })
 
-    yield* warnUnresolvedEvidence(formatter.formatUnresolvedWarnings(report))
-
-    const maxSymbols = Option.getOrUndefined(limit)
-    let output = json
-      ? formatter.formatJson(report, maxSymbols)
-      : formatter.formatLeaderboard(report, maxSymbols)
-    if (!json && unmatched) {
-      const scaffolding = formatter.formatUnmatchedScaffolding(report)
-      if (scaffolding.length > 0) {
-        output = `${output}\n\n${scaffolding}`
-      }
-    }
-
-    yield* Console.log(output)
+    yield* emitReport(report, {
+      format: json ? "json" : "leaderboard",
+      limit: Option.getOrUndefined(limit),
+      unmatched,
+    })
 
     if (failOnViolations && countBlockingDiagnostics(report, failOnWarnings) > 0) {
       yield* Effect.sync(() => {
@@ -463,6 +496,13 @@ const checkCommand = Command.make(
     )
 
     if (hookMode === "claude") {
+      if (unmatched) {
+        const summary =
+          "Splint Stop hook skipped: `--unmatched` is a handler-discovery flag and cannot be combined with `--hook claude`."
+        yield* Console.error(summary)
+        yield* Console.log(formatter.formatClaudeHookNotice(summary))
+        return
+      }
       const maybeReport = yield* runAnalysis.pipe(
         Effect.catch((err) =>
           Effect.gen(function* () {
@@ -481,16 +521,12 @@ const checkCommand = Command.make(
         minCallers: Option.getOrUndefined(minCallers),
         file: Option.getOrUndefined(file),
         includeTestCallers,
-        unmatchedOnly: unmatched,
       })
-      yield* warnUnresolvedEvidence(formatter.formatUnresolvedWarnings(report))
-      const hookJson = formatter.formatClaudeHook(report, Option.getOrUndefined(limit), {
+      yield* emitClaudeHookReport(report, {
+        limit: Option.getOrUndefined(limit),
         scopedToChanges: changed || diff,
         failOnWarnings,
       })
-      if (hookJson.length > 0) {
-        yield* Console.log(hookJson)
-      }
       return
     }
 
@@ -508,21 +544,11 @@ const checkCommand = Command.make(
       unmatchedOnly: unmatched,
     })
 
-    yield* warnUnresolvedEvidence(formatter.formatUnresolvedWarnings(report))
-
-    const maxSymbols = Option.getOrUndefined(limit)
-    let output =
-      format === "json"
-        ? formatter.formatJson(report, maxSymbols)
-        : formatter.formatAgentMarkdown(report, maxSymbols)
-    if (format !== "json" && unmatched) {
-      const scaffolding = formatter.formatUnmatchedScaffolding(report)
-      if (scaffolding.length > 0) {
-        output = `${output}\n\n${scaffolding}`
-      }
-    }
-
-    yield* Console.log(output)
+    yield* emitReport(report, {
+      format,
+      limit: Option.getOrUndefined(limit),
+      unmatched,
+    })
 
     if (!exitZero && countBlockingDiagnostics(report, failOnWarnings) > 0) {
       yield* Effect.sync(() => {
@@ -616,6 +642,13 @@ const hydrateCommand = Command.make(
     })
 
     if (hookMode === "claude") {
+      if (unmatched) {
+        const summary =
+          "Splint hydrate hook skipped: `--unmatched` is a handler-discovery flag and cannot be combined with `--hook claude`."
+        yield* Console.error(summary)
+        yield* Console.log(formatter.formatClaudeHookNotice(summary))
+        return
+      }
       const maybeReport = yield* runHydrate.pipe(
         Effect.catch((err) =>
           Effect.gen(function* () {
@@ -634,15 +667,11 @@ const hydrateCommand = Command.make(
         minCallers: Option.getOrUndefined(minCallers),
         file: Option.getOrUndefined(file),
         includeTestCallers,
-        unmatchedOnly: unmatched,
       })
-      yield* warnUnresolvedEvidence(formatter.formatUnresolvedWarnings(report))
-      const hookJson = formatter.formatClaudeHook(report, Option.getOrUndefined(limit), {
+      yield* emitClaudeHookReport(report, {
+        limit: Option.getOrUndefined(limit),
         failOnWarnings,
       })
-      if (hookJson.length > 0) {
-        yield* Console.log(hookJson)
-      }
       return
     }
 
@@ -660,21 +689,11 @@ const hydrateCommand = Command.make(
       unmatchedOnly: unmatched,
     })
 
-    yield* warnUnresolvedEvidence(formatter.formatUnresolvedWarnings(report))
-
-    const maxSymbols = Option.getOrUndefined(limit)
-    let output =
-      format === "json"
-        ? formatter.formatJson(report, maxSymbols)
-        : formatter.formatAgentMarkdown(report, maxSymbols)
-    if (format !== "json" && unmatched) {
-      const scaffolding = formatter.formatUnmatchedScaffolding(report)
-      if (scaffolding.length > 0) {
-        output = `${output}\n\n${scaffolding}`
-      }
-    }
-
-    yield* Console.log(output)
+    yield* emitReport(report, {
+      format,
+      limit: Option.getOrUndefined(limit),
+      unmatched,
+    })
 
     if (!exitZero && countBlockingDiagnostics(report, failOnWarnings) > 0) {
       yield* Effect.sync(() => {
@@ -712,7 +731,7 @@ const doctorCommand = Command.make(
       Flag.withDefault(false),
     ),
   },
-  Effect.fn("splint.doctor")(function* ({
+  Effect.fn("splint.cli.doctor")(function* ({
     dir,
     config,
     linter,
@@ -747,7 +766,7 @@ const doctorCommand = Command.make(
   }),
 ).pipe(
   Command.withDescription(
-    "Inspect Splint config, detected linters/binaries, CodeGraph index health, and handler evidence references",
+    "Inspect Splint config, handler ID collisions, detected linters/binaries, and CodeGraph index health",
   ),
   Command.withExamples([
     {
