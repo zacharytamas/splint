@@ -5,6 +5,7 @@ import {
   CallerEdge,
   LintDiagnostic,
   locationKey,
+  RationaleNote,
   ResolvedSymbolEvidence,
   SharedEvidence,
   SymbolContext,
@@ -369,6 +370,15 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
           }),
         ],
         totalUnlinkedCallSites: 2,
+        rationaleNotes: [
+          new RationaleNote({
+            kind: "rationale",
+            tag: "WHY",
+            text: "lenient parsing",
+            line: 1,
+            scope: "symbol",
+          }),
+        ],
       })
 
       const run = (evidenceList: ReadonlyArray<EvidenceRequest>) =>
@@ -408,6 +418,10 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
         ["p.parse"],
       )
       assert.strictEqual(packet.unlinkedCallSiteCount, 2)
+      assert.deepStrictEqual(
+        packet.rationaleNotes?.map((n) => n.tag),
+        ["WHY"],
+      )
       assert.strictEqual(packet.blastRadiusScore, 2)
 
       const lean = yield* run([evidence.callers({ includeTransitive: false })])

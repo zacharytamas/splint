@@ -6,6 +6,7 @@ import {
   CallerEdge,
   DEFAULT_NEARBY_TYPE_SCOPES,
   type EdgeConfidence,
+  RationaleNote,
   SchemaCandidate,
   type SchemaProximity,
   SymbolContext,
@@ -1044,6 +1045,705 @@ export const mapUnlinkedCallSites = (params: {
   }
 }
 
+const MAX_SYMBOL_HEADER_COMMENT_LINES = 15
+const MAX_FILE_HEADER_LINES = 25
+const MAX_RATIONALE_TEXT_LENGTH = 200
+const MAX_RATIONALE_NOTES = 6
+const RATIONALE_TAG_PATTERN = /\b(WHY|NOTE|IMPORTANT|RATIONALE|HACK|INVARIANT)\s*:\s*(.*)$/i
+const DOC_REF_PATTERN = /\b(ADR|RFC)[- ]?(\d{1,5})\b/g
+
+interface ScannedCommentLine {
+  readonly kind: "shebang" | "blank" | "comment" | "code"
+  readonly commentText: string
+}
+
+const REGEX_PRECEDING_KEYWORDS: ReadonlySet<string> = new Set([
+  "return",
+  "case",
+  "default",
+  "throw",
+  "in",
+  "of",
+  "typeof",
+  "void",
+  "delete",
+  "yield",
+  "await",
+  "else",
+  "do",
+  "new",
+  "instanceof",
+])
+const CONTROL_FLOW_PAREN_KEYWORDS: ReadonlySet<string> = new Set(["if", "while", "for", "with"])
+
+const isIdentStartCode = (code: number): boolean =>
+  (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 36
+const isDigitCode = (code: number): boolean => code >= 48 && code <= 57
+const isIdentPartCode = (code: number): boolean => isIdentStartCode(code) || isDigitCode(code)
+const isJsxTagPartCode = (code: number): boolean =>
+  isIdentPartCode(code) || code === 46 || code === 45 || code === 58
+const isNumberPartCode = (code: number): boolean => isIdentPartCode(code) || code === 46
+const isWhitespace = (ch: string): boolean => ch === " " || ch === "\t" || ch === "\r"
+
+const JSX_FILE_PATTERN = /\.[cm]?[jt]sx$/i
+const TSX_NON_TAG_KEYWORDS: ReadonlySet<string> = new Set(["const", "in", "out"])
+
+type LexFrame =
+  | { readonly kind: "code" }
+  | { readonly kind: "block-comment"; readonly jsxComment: boolean }
+  | { readonly kind: "string"; readonly quote: "'" | '"'; readonly isJsxAttr: boolean }
+  | { readonly kind: "template" }
+  | { readonly kind: "template-expr"; braceDepth: number }
+  | { readonly kind: "jsx-tag"; angleDepth: number }
+  | { readonly kind: "jsx-text" }
+  | { readonly kind: "jsx-expr"; braceDepth: number }
+
+const scannedCommentCacheCode = new WeakMap<
+  ReadonlyArray<string>,
+  ReadonlyArray<ScannedCommentLine>
+>()
+const scannedCommentCacheJsx = new WeakMap<
+  ReadonlyArray<string>,
+  ReadonlyArray<ScannedCommentLine>
+>()
+
+const tryAdvanceJsxOpen = (
+  line: string,
+  ltIndex: number,
+  stack: Array<LexFrame>,
+): number | null => {
+  const len = line.length
+  const next = line.charAt(ltIndex + 1)
+  if (next === ">") {
+    stack.push({ kind: "jsx-text" })
+    return ltIndex + 2
+  }
+  if (!isIdentStartCode(line.charCodeAt(ltIndex + 1))) {
+    return null
+  }
+  let j = ltIndex + 2
+  while (j < len && isJsxTagPartCode(line.charCodeAt(j))) {
+    j += 1
+  }
+  const tagName = line.slice(ltIndex + 1, j)
+  if (TSX_NON_TAG_KEYWORDS.has(tagName)) {
+    return null
+  }
+  const after = line.charAt(j)
+  if (after === ",") {
+    return null
+  }
+  if (after === ">") {
+    stack.push({ kind: "jsx-text" })
+    return j + 1
+  }
+  if (after === "/" && line.charAt(j + 1) === ">") {
+    return j + 2
+  }
+  if (j < len && !isWhitespace(after) && after !== "<") {
+    return null
+  }
+  let k = j
+  while (k < len && isWhitespace(line.charAt(k))) {
+    k += 1
+  }
+  const nextTokenChar = line.charAt(k)
+  if (nextTokenChar === "=" || nextTokenChar === ",") {
+    return null
+  }
+  if (line.startsWith("extends", k)) {
+    const afterExtends = k + 7
+    if (afterExtends === len || isWhitespace(line.charAt(afterExtends))) {
+      return null
+    }
+  }
+  stack.push({ kind: "jsx-tag", angleDepth: 0 })
+  return j
+}
+
+export const scanCommentLines = (
+  fileLines: ReadonlyArray<string>,
+  options?: { readonly jsx?: boolean | undefined },
+): ReadonlyArray<ScannedCommentLine> => {
+  const allowJsx = options?.jsx === true
+  const cache = allowJsx ? scannedCommentCacheJsx : scannedCommentCacheCode
+  const cached = cache.get(fileLines)
+  if (cached !== undefined) {
+    return cached
+  }
+
+  const stack: Array<LexFrame> = [{ kind: "code" }]
+  const parenControlFlowStack: Array<boolean> = []
+  let canStartRegex = true
+  let lastWord = ""
+  let afterDot = false
+  const result: Array<ScannedCommentLine> = []
+
+  const topFrame = (): LexFrame => stack[stack.length - 1] ?? { kind: "code" }
+
+  for (let lineIdx = 0; lineIdx < fileLines.length; lineIdx += 1) {
+    const line = fileLines[lineIdx] ?? ""
+    if (lineIdx === 0 && line.startsWith("#!")) {
+      result.push({ kind: "shebang", commentText: "" })
+      continue
+    }
+
+    let i = 0
+    const len = line.length
+    let hasCode = false
+    let hasComment = false
+    let lineEndedWithBackslash = false
+    const commentChunks: Array<string> = []
+
+    const initialKind = topFrame().kind
+    if (initialKind === "template" || initialKind === "string") {
+      hasCode = true
+    } else if (initialKind === "block-comment") {
+      hasComment = true
+    }
+
+    while (i < len) {
+      const frame = topFrame()
+
+      if (frame.kind === "string") {
+        const ch = line.charAt(i)
+        if (!frame.isJsxAttr && ch === "\\") {
+          if (i + 1 >= len) {
+            lineEndedWithBackslash = true
+            i = len
+            break
+          }
+          i += 2
+          continue
+        }
+        if (ch === frame.quote) {
+          stack.pop()
+          canStartRegex = false
+          i += 1
+          continue
+        }
+        i += 1
+        continue
+      }
+
+      if (frame.kind === "block-comment") {
+        const closeIdx = line.indexOf("*/", i)
+        if (closeIdx === -1) {
+          const piece = line
+            .slice(i)
+            .trim()
+            .replace(/^\*+\s*/, "")
+            .trim()
+          if (piece.length > 0) {
+            commentChunks.push(piece)
+          }
+          i = len
+          break
+        }
+        const piece = line
+          .slice(i, closeIdx)
+          .trim()
+          .replace(/^\*+\s*/, "")
+          .trim()
+        if (piece.length > 0) {
+          commentChunks.push(piece)
+        }
+        i = closeIdx + 2
+        stack.pop()
+        if (frame.jsxComment) {
+          let j = i
+          while (j < len && isWhitespace(line.charAt(j))) {
+            j += 1
+          }
+          if (j < len && line.charAt(j) === "}") {
+            i = j + 1
+          }
+        }
+        continue
+      }
+
+      if (frame.kind === "template") {
+        const ch = line.charAt(i)
+        if (ch === "\\") {
+          i += 2
+          continue
+        }
+        if (ch === "`") {
+          stack.pop()
+          canStartRegex = false
+          i += 1
+          continue
+        }
+        if (ch === "$" && line.charAt(i + 1) === "{") {
+          stack.push({ kind: "template-expr", braceDepth: 1 })
+          canStartRegex = true
+          i += 2
+          continue
+        }
+        i += 1
+        continue
+      }
+
+      if (frame.kind === "jsx-text") {
+        const ch = line.charAt(i)
+        if (isWhitespace(ch)) {
+          i += 1
+          continue
+        }
+        if (ch === "{") {
+          if (!hasCode) {
+            let j = i + 1
+            while (j < len && isWhitespace(line.charAt(j))) {
+              j += 1
+            }
+            if (line.charAt(j) === "/" && line.charAt(j + 1) === "*") {
+              hasComment = true
+              stack.push({ kind: "block-comment", jsxComment: true })
+              i = j + 2
+              continue
+            }
+          }
+          hasCode = true
+          stack.push({ kind: "jsx-expr", braceDepth: 1 })
+          canStartRegex = true
+          i += 1
+          continue
+        }
+        if (ch === "<") {
+          hasCode = true
+          if (line.charAt(i + 1) === "/") {
+            const closeIdx = line.indexOf(">", i + 2)
+            i = closeIdx === -1 ? len : closeIdx + 1
+            stack.pop()
+            canStartRegex = false
+            continue
+          }
+          const nextIndex = tryAdvanceJsxOpen(line, i, stack)
+          if (nextIndex !== null) {
+            i = nextIndex
+            canStartRegex = false
+            continue
+          }
+          i += 1
+          continue
+        }
+        hasCode = true
+        i += 1
+        continue
+      }
+
+      if (frame.kind === "jsx-tag") {
+        const ch = line.charAt(i)
+        if (isWhitespace(ch)) {
+          i += 1
+          continue
+        }
+        if (ch === "/" && line.charAt(i + 1) === "/") {
+          hasComment = true
+          const piece = line
+            .slice(i + 2)
+            .replace(/^\/+\s*/, "")
+            .trim()
+          if (piece.length > 0) {
+            commentChunks.push(piece)
+          }
+          i = len
+          break
+        }
+        if (ch === "/" && line.charAt(i + 1) === "*") {
+          hasComment = true
+          stack.push({ kind: "block-comment", jsxComment: false })
+          i += 2
+          continue
+        }
+        hasCode = true
+        if (ch === "'" || ch === '"') {
+          stack.push({ kind: "string", quote: ch, isJsxAttr: true })
+          i += 1
+          continue
+        }
+        if (frame.angleDepth === 0 && ch === ",") {
+          // Bare comma at top level of `<...>` indicates a TSX generic parameter list, not a JSX tag.
+          stack.pop()
+          canStartRegex = true
+          lastWord = ""
+          i += 1
+          continue
+        }
+        if (ch === "{") {
+          stack.push({ kind: "jsx-expr", braceDepth: 1 })
+          canStartRegex = true
+          lastWord = ""
+          i += 1
+          continue
+        }
+        if (ch === "<") {
+          frame.angleDepth += 1
+          i += 1
+          continue
+        }
+        if (frame.angleDepth === 0 && ch === "/" && line.charAt(i + 1) === ">") {
+          stack.pop()
+          canStartRegex = false
+          i += 2
+          continue
+        }
+        if (ch === ">") {
+          if (frame.angleDepth > 0) {
+            frame.angleDepth -= 1
+          } else {
+            stack.pop()
+            stack.push({ kind: "jsx-text" })
+          }
+          i += 1
+          continue
+        }
+        i += 1
+        continue
+      }
+
+      const ch = line.charAt(i)
+      if (isWhitespace(ch)) {
+        i += 1
+        continue
+      }
+
+      if (ch === "/" && line.charAt(i + 1) === "/") {
+        hasComment = true
+        const piece = line
+          .slice(i + 2)
+          .replace(/^\/+\s*/, "")
+          .trim()
+        if (piece.length > 0) {
+          commentChunks.push(piece)
+        }
+        i = len
+        break
+      }
+
+      if (ch === "/" && line.charAt(i + 1) === "*") {
+        hasComment = true
+        stack.push({ kind: "block-comment", jsxComment: false })
+        i += 2
+        continue
+      }
+
+      if (ch === "{" && !hasCode) {
+        let j = i + 1
+        while (j < len && isWhitespace(line.charAt(j))) {
+          j += 1
+        }
+        if (line.charAt(j) === "/" && line.charAt(j + 1) === "*") {
+          hasComment = true
+          stack.push({ kind: "block-comment", jsxComment: true })
+          i = j + 2
+          continue
+        }
+      }
+
+      hasCode = true
+
+      if (ch === "'" || ch === '"') {
+        lastWord = ""
+        afterDot = false
+        stack.push({ kind: "string", quote: ch, isJsxAttr: false })
+        i += 1
+        continue
+      }
+
+      if (ch === "`") {
+        lastWord = ""
+        afterDot = false
+        stack.push({ kind: "template" })
+        i += 1
+        continue
+      }
+
+      if (allowJsx && ch === "<" && canStartRegex) {
+        const nextIndex = tryAdvanceJsxOpen(line, i, stack)
+        if (nextIndex !== null) {
+          lastWord = ""
+          afterDot = false
+          i = nextIndex
+          canStartRegex = false
+          continue
+        }
+      }
+
+      if (ch === "/" && canStartRegex) {
+        let j = i + 1
+        let inCharClass = false
+        let closed = false
+        while (j < len) {
+          const inner = line.charAt(j)
+          if (inner === "\\") {
+            j += 2
+            continue
+          }
+          if (inner === "[") {
+            inCharClass = true
+            j += 1
+            continue
+          }
+          if (inner === "]") {
+            inCharClass = false
+            j += 1
+            continue
+          }
+          if (inner === "/" && !inCharClass) {
+            j += 1
+            closed = true
+            break
+          }
+          j += 1
+        }
+        lastWord = ""
+        afterDot = false
+        if (closed) {
+          i = j
+          canStartRegex = false
+          continue
+        }
+        i += 1
+        canStartRegex = true
+        continue
+      }
+
+      if (
+        (ch === "+" && line.charAt(i + 1) === "+") ||
+        (ch === "-" && line.charAt(i + 1) === "-")
+      ) {
+        lastWord = ""
+        afterDot = false
+        // Postfix ++/-- preserves !canStartRegex; prefix ++/-- preserves canStartRegex.
+        i += 2
+        continue
+      }
+
+      if (ch === "!" && line.charAt(i + 1) !== "=") {
+        lastWord = ""
+        afterDot = false
+        // Postfix TS non-null assertion `x!` preserves !canStartRegex; prefix `!x` preserves canStartRegex.
+        i += 1
+        continue
+      }
+
+      if (ch === "#" && isIdentStartCode(line.charCodeAt(i + 1))) {
+        lastWord = ""
+        afterDot = false
+        i += 2
+        while (i < len && isIdentPartCode(line.charCodeAt(i))) {
+          i += 1
+        }
+        canStartRegex = false
+        continue
+      }
+
+      if (ch === "(") {
+        parenControlFlowStack.push(CONTROL_FLOW_PAREN_KEYWORDS.has(lastWord))
+        lastWord = ""
+        afterDot = false
+        canStartRegex = true
+        i += 1
+        continue
+      }
+
+      if (ch === ")") {
+        lastWord = ""
+        afterDot = false
+        canStartRegex = parenControlFlowStack.pop() === true
+        i += 1
+        continue
+      }
+
+      if (ch === "{") {
+        lastWord = ""
+        afterDot = false
+        if (frame.kind === "template-expr" || frame.kind === "jsx-expr") {
+          frame.braceDepth += 1
+        }
+        canStartRegex = true
+        i += 1
+        continue
+      }
+
+      if (ch === "}") {
+        lastWord = ""
+        afterDot = false
+        if (frame.kind === "template-expr" || frame.kind === "jsx-expr") {
+          if (frame.braceDepth > 1) {
+            frame.braceDepth -= 1
+            canStartRegex = true
+          } else {
+            stack.pop()
+            canStartRegex = false
+          }
+        } else {
+          canStartRegex = true
+        }
+        i += 1
+        continue
+      }
+
+      const code = line.charCodeAt(i)
+      if (isIdentStartCode(code)) {
+        const start = i
+        i += 1
+        while (i < len && isIdentPartCode(line.charCodeAt(i))) {
+          i += 1
+        }
+        const word = line.slice(start, i)
+        if (afterDot) {
+          lastWord = ""
+          canStartRegex = false
+          afterDot = false
+        } else {
+          lastWord = word
+          canStartRegex = REGEX_PRECEDING_KEYWORDS.has(word)
+        }
+        continue
+      }
+
+      if (isDigitCode(code)) {
+        lastWord = ""
+        afterDot = false
+        i += 1
+        while (i < len && isNumberPartCode(line.charCodeAt(i))) {
+          i += 1
+        }
+        canStartRegex = false
+        continue
+      }
+
+      if (ch === "." && line.charAt(i + 1) === "." && line.charAt(i + 2) === ".") {
+        lastWord = ""
+        afterDot = false
+        canStartRegex = true
+        i += 3
+        continue
+      }
+
+      lastWord = ""
+      afterDot = ch === "."
+      canStartRegex = ch !== "]"
+      i += 1
+    }
+
+    const endingFrame = topFrame()
+    if (endingFrame.kind === "string" && !endingFrame.isJsxAttr && !lineEndedWithBackslash) {
+      stack.pop()
+    }
+
+    if (hasCode) {
+      result.push({ kind: "code", commentText: "" })
+    } else if (hasComment) {
+      result.push({ kind: "comment", commentText: commentChunks.join(" ").trim() })
+    } else {
+      result.push({ kind: "blank", commentText: "" })
+    }
+  }
+
+  cache.set(fileLines, result)
+  return result
+}
+
+const clipText = (text: string): string =>
+  text.length > MAX_RATIONALE_TEXT_LENGTH
+    ? `${text.slice(0, MAX_RATIONALE_TEXT_LENGTH - 1)}…`
+    : text
+
+const normalizeDocRef = (prefix: string, digits: string): string =>
+  prefix.toUpperCase() === "ADR" ? `ADR-${digits.padStart(4, "0")}` : `RFC-${digits}`
+
+export const extractRationaleNotes = (
+  fileLines: ReadonlyArray<string> | null,
+  enclosingSymbol: SymbolRef | null,
+  filePath?: string | undefined,
+): ReadonlyArray<RationaleNote> => {
+  if (fileLines === null) {
+    return []
+  }
+  const resolvedPath = filePath ?? enclosingSymbol?.filePath
+  const scanned = scanCommentLines(fileLines, {
+    jsx: resolvedPath !== undefined && JSX_FILE_PATTERN.test(resolvedPath),
+  })
+  const scannedAt = (lineNo: number): ScannedCommentLine | undefined => scanned[lineNo - 1]
+  const scoped: Array<{
+    readonly line: number
+    readonly scope: "symbol" | "file"
+    readonly text: string
+  }> = []
+  const seenLines = new Set<number>()
+  const addLine = (line: number, scope: "symbol" | "file"): void => {
+    const entry = scannedAt(line)
+    if (!seenLines.has(line) && entry !== undefined && entry.kind === "comment") {
+      seenLines.add(line)
+      if (entry.commentText.length > 0) {
+        scoped.push({ line, scope, text: entry.commentText })
+      }
+    }
+  }
+
+  if (enclosingSymbol !== null) {
+    const headerStart = Math.max(1, enclosingSymbol.startLine - MAX_SYMBOL_HEADER_COMMENT_LINES)
+    let first = enclosingSymbol.startLine
+    while (first - 1 >= headerStart && scannedAt(first - 1)?.kind === "comment") {
+      first -= 1
+    }
+    const last = Math.min(fileLines.length, enclosingSymbol.endLine)
+    for (let line = first; line <= last; line += 1) {
+      addLine(line, "symbol")
+    }
+  }
+  for (let line = 1; line <= Math.min(fileLines.length, MAX_FILE_HEADER_LINES); line += 1) {
+    const entry = scannedAt(line)
+    if (entry === undefined || entry.kind === "code") {
+      break
+    }
+    if (entry.kind === "comment") {
+      addLine(line, "file")
+    }
+  }
+
+  const notes: Array<RationaleNote> = []
+  const seenNotes = new Set<string>()
+  const pushNote = (note: RationaleNote, dedupeKey: string): void => {
+    if (!seenNotes.has(dedupeKey)) {
+      seenNotes.add(dedupeKey)
+      notes.push(note)
+    }
+  }
+  for (const { line, scope, text } of scoped) {
+    const tagMatch = RATIONALE_TAG_PATTERN.exec(text)
+    const tag = tagMatch?.[1]
+    if (tag !== undefined) {
+      const body = clipText((tagMatch?.[2] ?? "").trim() || text)
+      const upperTag = tag.toUpperCase()
+      pushNote(
+        new RationaleNote({ kind: "rationale", tag: upperTag, text: body, line, scope }),
+        `rationale:${upperTag}:${body}`,
+      )
+      continue
+    }
+    for (const match of text.matchAll(DOC_REF_PATTERN)) {
+      const prefix = match[1]
+      const digits = match[2]
+      if (prefix === undefined || digits === undefined) {
+        continue
+      }
+      const ref = normalizeDocRef(prefix, digits)
+      pushNote(
+        new RationaleNote({ kind: "doc-ref", tag: ref, text: clipText(text), line, scope }),
+        `doc-ref:${ref}`,
+      )
+    }
+  }
+
+  return notes
+    .sort((a, b) => (a.scope === b.scope ? a.line - b.line : a.scope === "symbol" ? -1 : 1))
+    .slice(0, MAX_RATIONALE_NOTES)
+}
+
 const nonEmpty = <A>(items: ReadonlyArray<A> | undefined): Array<A> | undefined =>
   items !== undefined && items.length > 0 ? [...items] : undefined
 
@@ -1175,6 +1875,8 @@ export const hydrateLocationContext = (params: {
         })
       : undefined
 
+  const rationaleNotes = extractRationaleNotes(fileLines, enclosingSymbol, params.filePath)
+
   return new SymbolContext({
     enclosingSymbol,
     callers: [...callers],
@@ -1188,5 +1890,6 @@ export const hydrateLocationContext = (params: {
     totalTransitiveProdCallers: transitive?.totalTransitiveProdCallers,
     unlinkedCallSites: nonEmpty(unlinked?.unlinkedCallSites),
     totalUnlinkedCallSites: unlinked?.totalUnlinkedCallSites,
+    rationaleNotes: nonEmpty(rationaleNotes),
   })
 }

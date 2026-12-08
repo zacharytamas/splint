@@ -104,6 +104,16 @@ export class UnlinkedReference extends Schema.Class<
   line: Schema.Int,
 }) {}
 
+export class RationaleNote extends Schema.Class<RationaleNote, { readonly brand: unique symbol }>(
+  "splint/domain/RationaleNote",
+)({
+  kind: Schema.Literals(["rationale", "doc-ref"]),
+  tag: Schema.String,
+  text: Schema.String,
+  line: Schema.Int,
+  scope: Schema.Literals(["symbol", "file"]),
+}) {}
+
 export class CalleeEdge extends Schema.Class<CalleeEdge, { readonly brand: unique symbol }>(
   "splint/domain/CalleeEdge",
 )({
@@ -249,6 +259,7 @@ export class SymbolContext extends Schema.Class<SymbolContext, { readonly brand:
   totalTransitiveProdCallers: Schema.optional(Schema.Int),
   unlinkedCallSites: Schema.optional(Schema.Array(UnlinkedReference)),
   totalUnlinkedCallSites: Schema.optional(Schema.Int),
+  rationaleNotes: Schema.optional(Schema.Array(RationaleNote)),
 }) {}
 
 export class RuleGuideEntry extends Schema.Class<RuleGuideEntry, { readonly brand: unique symbol }>(
@@ -309,6 +320,7 @@ export class RankedSymbolPacket extends Schema.Class<
   transitiveCallerCount: Schema.optional(Schema.Int),
   unlinkedCallSites: Schema.optional(Schema.Array(UnlinkedReference)),
   unlinkedCallSiteCount: Schema.optional(Schema.Int),
+  rationaleNotes: Schema.optional(Schema.Array(RationaleNote)),
 }) {}
 
 export class IndexSummary extends Schema.Class<IndexSummary, { readonly brand: unique symbol }>(

@@ -419,6 +419,15 @@ const renderPacketMarkdown = (
   }
   lines.push("")
 
+  const rationaleNotes = packet.rationaleNotes ?? []
+  if (rationaleNotes.length > 0) {
+    lines.push("### Design Rationale & References")
+    for (const note of rationaleNotes) {
+      lines.push(`- [${note.tag}] ${note.text} (L${note.line}, ${note.scope})`)
+    }
+    lines.push("")
+  }
+
   if (packet.sourceSnippet !== null) {
     lines.push("### Offending Source")
     lines.push(...renderFencedCode(packet.sourceSnippet, "ts"))

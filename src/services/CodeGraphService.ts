@@ -443,6 +443,7 @@ export const MockCodeGraphLayer = (fixture: MockCodeGraphFixture): Layer.Layer<C
                         totalUnlinkedCallSites: matched.totalUnlinkedCallSites,
                       }
                     : {}),
+                  rationaleNotes: matched.rationaleNotes,
                 }),
               )
             } else {

@@ -1,10 +1,12 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem, Path } from "effect"
+import { SymbolRef } from "../src/domain.js"
 import {
   callerUsesMember,
   classifyEdgeConfidence,
   createPackageImportsReader,
+  extractRationaleNotes,
   findEnclosingSymbol,
   hydrateLocationContext,
   isSchemaOrTypeNode,
@@ -17,6 +19,7 @@ import {
   type RawImpactGraph,
   resolveImportedPaths,
   resolveUnlinkedLookupName,
+  scanCommentLines,
 } from "../src/hydrationLogic.js"
 
 const node = (
@@ -902,5 +905,286 @@ describe("2-hop transitive callers", () => {
       assert.strictEqual(resolveUnlinkedLookupName(fnSym), "persistInvoice")
       assert.strictEqual(resolveUnlinkedLookupName(null), null)
     }),
+  )
+
+  it.effect("extracts rationale tags and doc references only from comments", () =>
+    Effect.sync(() => {
+      const lines = [
+        "// Billing parser module. See RFC 9110 for header semantics.",
+        "// NOTE: shared by every route handler",
+        "",
+        'import { x } from "./x.js"',
+        "// HACK: not a header comment once code has started",
+        "",
+        "/**",
+        " * Parse an invoice payload.",
+        " * WHY: upstream sends amounts as strings; ADR-14 records the decision.",
+        " */",
+        "export function parse(raw: string): unknown {",
+        '  const why = "WHY: string literal, not a comment"',
+        "  // INVARIANT: amountCents is never negative",
+        "  // see ADR 0014 and ADR-0014 again",
+        "  return why // RATIONALE: trailing code comment is ignored",
+        "}",
+      ]
+      const symbol = new SymbolRef({
+        id: "fn:parse",
+        name: "parse",
+        qualifiedName: "parse",
+        kind: "function",
+        filePath: "src/parse.ts",
+        startLine: 11,
+        endLine: 16,
+        signature: null,
+      })
+      const notes = extractRationaleNotes(lines, symbol)
+      assert.deepStrictEqual(
+        notes.map((n) => [n.kind, n.tag, n.line, n.scope]),
+        [
+          ["rationale", "WHY", 9, "symbol"],
+          ["rationale", "INVARIANT", 13, "symbol"],
+          ["doc-ref", "ADR-0014", 14, "symbol"],
+          ["doc-ref", "RFC-9110", 1, "file"],
+          ["rationale", "NOTE", 2, "file"],
+        ],
+      )
+      assert.strictEqual(
+        notes[0]?.text,
+        "upstream sends amounts as strings; ADR-14 records the decision.",
+      )
+
+      const fileOnly = extractRationaleNotes(lines, null)
+      assert.deepStrictEqual(
+        fileOnly.map((n) => n.tag),
+        ["RFC-9110", "NOTE"],
+      )
+      assert.deepStrictEqual(extractRationaleNotes(null, symbol), [])
+
+      const long = extractRationaleNotes([`// WHY: ${"x".repeat(300)}`], null)
+      assert.strictEqual(long[0]?.text.length, 200)
+
+      const crowded = extractRationaleNotes(
+        Array.from({ length: 10 }, (_, i) => `// NOTE: reason ${i}`),
+        null,
+      )
+      assert.strictEqual(crowded.length, 6)
+    }),
+  )
+
+  it.effect(
+    "handles shebangs, unstarred block comments, JSX comments, regexes, and ignores template literal bodies",
+    () =>
+      Effect.sync(() => {
+        const lines = [
+          "#!/usr/bin/env node",
+          "/*",
+          "  Module header without leading stars.",
+          "",
+          "  WHY: CLI entrypoint runs before config bootstrap.",
+          "  See ADR-42 for exit code semantics.",
+          "*/",
+          'import { render } from "./ui.js"',
+          "",
+          "/*",
+          "  Unstarred symbol header block.",
+          "  IMPORTANT: preserve key order for snapshot stability.",
+          "*/",
+          "export function Panel(props: { readonly title: string }) {",
+          "  const pattern = /\\/\\*|`/g",
+          "  const markdown = `",
+          "// WHY: fake line comment inside template literal",
+          "* NOTE: fake markdown bullet inside template literal",
+          "/* HACK: fake block comment inside template literal */",
+          `${"$"}{JSON.stringify({ title: props.title })}`,
+          "// INVARIANT: still inside template after interpolation",
+          "`",
+          "  const mult = 1",
+          "    * 2",
+          "  // RATIONALE: real comment after template and regex",
+          "  {/* WHY: single-line JSX comment */}",
+          "  {/*",
+          "    NOTE: multi-line unstarred JSX comment",
+          "  */}",
+          "  return render(pattern, markdown, mult)",
+          "}",
+        ]
+        const symbol = new SymbolRef({
+          id: "fn:Panel",
+          name: "Panel",
+          qualifiedName: "Panel",
+          kind: "function",
+          filePath: "src/panel.tsx",
+          startLine: 14,
+          endLine: 31,
+          signature: null,
+        })
+        const notes = extractRationaleNotes(lines, symbol)
+        assert.deepStrictEqual(
+          notes.map((n) => [n.kind, n.tag, n.line, n.scope, n.text]),
+          [
+            ["rationale", "IMPORTANT", 12, "symbol", "preserve key order for snapshot stability."],
+            ["rationale", "RATIONALE", 25, "symbol", "real comment after template and regex"],
+            ["rationale", "WHY", 26, "symbol", "single-line JSX comment"],
+            ["rationale", "NOTE", 28, "symbol", "multi-line unstarred JSX comment"],
+            ["rationale", "WHY", 5, "file", "CLI entrypoint runs before config bootstrap."],
+            ["doc-ref", "ADR-0042", 6, "file", "See ADR-42 for exit code semantics."],
+          ],
+        )
+        assert.strictEqual(scanCommentLines(lines), scanCommentLines(lines))
+      }),
+  )
+
+  it.effect(
+    "ignores JSX text looking like comments while extracting real JSX comments and expression comments",
+    () =>
+      Effect.sync(() => {
+        const lines = [
+          "export const CodePreview = <T extends string>({ items }: { readonly items: ReadonlyArray<T> }) => {",
+          "  return (",
+          '    <div className="preview">',
+          "      <pre>",
+          "        // WHY: rendered code example inside pre, not a JS comment",
+          "        /* NOTE: rendered block text, not a JS comment */",
+          "      </pre>",
+          "      {/* WHY: real single-line JSX comment inside element */}",
+          "      {items.map((item) => {",
+          "        // IMPORTANT: keep stable key inside JSX expression",
+          "        return <span key={item}>{item}</span>",
+          "      })}",
+          "    </div>",
+          "  )",
+          "}",
+        ]
+        const symbol = new SymbolRef({
+          id: "fn:CodePreview",
+          name: "CodePreview",
+          qualifiedName: "CodePreview",
+          kind: "constant",
+          filePath: "src/CodePreview.tsx",
+          startLine: 1,
+          endLine: 15,
+          signature: null,
+        })
+        const notes = extractRationaleNotes(lines, symbol)
+        assert.deepStrictEqual(
+          notes.map((n) => [n.tag, n.line, n.text]),
+          [
+            ["WHY", 8, "real single-line JSX comment inside element"],
+            ["IMPORTANT", 10, "keep stable key inside JSX expression"],
+          ],
+        )
+        assert.strictEqual(
+          scanCommentLines(lines, { jsx: true }),
+          scanCommentLines(lines, { jsx: true }),
+        )
+      }),
+  )
+
+  it.effect(
+    "preserves multiline quoted strings/JSX attributes and recognizes regexes after control-flow parens",
+    () =>
+      Effect.sync(() => {
+        const lines = [
+          "export function check(flag: boolean, checkFn: (x: string) => boolean) {",
+          '  const continued = "first line \\',
+          "// WHY: inside backslash-continued string, not a comment",
+          '  end"',
+          '  if (checkFn("x") && flag) /[`]/.test("x")',
+          "  // WHY: real comment after control-flow regex",
+          "  return (",
+          '    <div title="line one',
+          "// NOTE: inside multiline JSX attribute, not a comment",
+          '    line two">',
+          "      {/* RATIONALE: real JSX comment after multiline attribute */}",
+          "    </div>",
+          "  )",
+          "}",
+        ]
+        const symbol = new SymbolRef({
+          id: "fn:check",
+          name: "check",
+          qualifiedName: "check",
+          kind: "function",
+          filePath: "src/check.tsx",
+          startLine: 1,
+          endLine: 14,
+          signature: null,
+        })
+        const notes = extractRationaleNotes(lines, symbol)
+        assert.deepStrictEqual(
+          notes.map((n) => [n.tag, n.line, n.text]),
+          [
+            ["WHY", 6, "real comment after control-flow regex"],
+            ["RATIONALE", 11, "real JSX comment after multiline attribute"],
+          ],
+        )
+
+        const postfixLines = [
+          "export function math(n: number, obj: { readonly return: number; readonly if: (v: number) => number }) {",
+          "  const half = n++ / 2; const text = `",
+          "// WHY: inside template after postfix ++ division",
+          "`",
+          "  const other = n-- / 2 / obj.return / obj.if(1)",
+          "  // WHY: real comment after postfix division and template",
+          "  return half + other + text.length",
+          "}",
+        ]
+        const mathSym = new SymbolRef({
+          id: "fn:math",
+          name: "math",
+          qualifiedName: "math",
+          kind: "function",
+          filePath: "src/math.ts",
+          startLine: 1,
+          endLine: 8,
+          signature: null,
+        })
+        assert.deepStrictEqual(
+          extractRationaleNotes(postfixLines, mathSym).map((n) => [n.tag, n.line, n.text]),
+          [["WHY", 6, "real comment after postfix division and template"]],
+        )
+
+        const tsxEdgeLines = [
+          "export const identity = <const T,>(value: T) => (",
+          "  // WHY: keep literal types intact",
+          "  value",
+          ")",
+          "export function WindowsPath() {",
+          "  return (",
+          '    <div title="C:\\">',
+          "      {/* WHY: literal backslash closes JSX attribute before this comment */}",
+          "    </div>",
+          "  )",
+          "}",
+        ]
+        const idSym = new SymbolRef({
+          id: "fn:identity",
+          name: "identity",
+          qualifiedName: "identity",
+          kind: "constant",
+          filePath: "src/edges.tsx",
+          startLine: 1,
+          endLine: 4,
+          signature: null,
+        })
+        assert.deepStrictEqual(
+          extractRationaleNotes(tsxEdgeLines, idSym).map((n) => [n.tag, n.line, n.text]),
+          [["WHY", 2, "keep literal types intact"]],
+        )
+        const winSym = new SymbolRef({
+          id: "fn:WindowsPath",
+          name: "WindowsPath",
+          qualifiedName: "WindowsPath",
+          kind: "function",
+          filePath: "src/edges.tsx",
+          startLine: 5,
+          endLine: 11,
+          signature: null,
+        })
+        assert.deepStrictEqual(
+          extractRationaleNotes(tsxEdgeLines, winSym).map((n) => [n.tag, n.line, n.text]),
+          [["WHY", 8, "literal backslash closes JSX attribute before this comment"]],
+        )
+      }),
   )
 })
