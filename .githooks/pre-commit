@@ -41,14 +41,12 @@ if (( ${#partially_staged[@]} > 0 )); then
   if [[ ! -e "$tmp_dir/biome.json" && -e "$repo_root/biome.json" ]]; then
     ln -s "$repo_root/biome.json" "$tmp_dir/biome.json"
   fi
-  if [[ ! -e "$tmp_dir/tools/biome/anti-slop" && -d "$repo_root/tools/biome/anti-slop" ]]; then
-    mkdir -p "$tmp_dir/tools/biome"
-    ln -s "$repo_root/tools/biome/anti-slop" "$tmp_dir/tools/biome/anti-slop"
-  fi
-  if [[ ! -e "$tmp_dir/tools/biome/repo-guards" && -d "$repo_root/tools/biome/repo-guards" ]]; then
-    mkdir -p "$tmp_dir/tools/biome"
-    ln -s "$repo_root/tools/biome/repo-guards" "$tmp_dir/tools/biome/repo-guards"
-  fi
+  for plugin_dir in anti-slop repo-guards; do
+    if [[ ! -e "$tmp_dir/tools/biome/$plugin_dir" && -d "$repo_root/tools/biome/$plugin_dir" ]]; then
+      mkdir -p "$tmp_dir/tools/biome"
+      ln -s "$repo_root/tools/biome/$plugin_dir" "$tmp_dir/tools/biome/$plugin_dir"
+    fi
+  done
   if [[ ! -e "$tmp_dir/node_modules" && -d "$repo_root/node_modules" ]]; then
     ln -s "$repo_root/node_modules" "$tmp_dir/node_modules"
   fi

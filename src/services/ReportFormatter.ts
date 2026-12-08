@@ -1,4 +1,5 @@
 import { Context, Layer, Schema } from "effect"
+import { DEFAULT_CONFIG_LABEL } from "../configLoader.js"
 import {
   type LinterKind,
   type RankedSymbolPacket,
@@ -125,7 +126,7 @@ const renderLeaderboard = (report: SplintReport, limit?: number): string => {
   if (report.configSource !== null) {
     lines.push(`Config: ${report.configSource}`)
   } else {
-    lines.push("Config: (default: presets.typescriptBoundary())")
+    lines.push(`Config: (default: ${DEFAULT_CONFIG_LABEL})`)
   }
   lines.push(
     `Graph:  ${report.indexSummary.fileCount} files, ${report.indexSummary.nodeCount} symbols, ${report.indexSummary.edgeCount} edges (${report.indexSummary.action})`,
@@ -463,7 +464,7 @@ const renderAgentMarkdown = (report: SplintReport, limit?: number): string => {
   if (report.configSource !== null) {
     lines.push(`- **Config:** \`${report.configSource}\``)
   } else {
-    lines.push("- **Config:** default (`presets.typescriptBoundary()`)")
+    lines.push(`- **Config:** default (\`${DEFAULT_CONFIG_LABEL}\`)`)
   }
   lines.push(
     `- **Graph Index:** ${report.indexSummary.fileCount} files, ${report.indexSummary.nodeCount} symbols, ${report.indexSummary.edgeCount} edges (${report.indexSummary.action})`,

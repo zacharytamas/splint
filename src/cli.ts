@@ -37,6 +37,13 @@ class StdinReadError extends Schema.TaggedError<
   message: Schema.String,
 }) {}
 
+class StdinIsInteractiveError extends Schema.TaggedError<
+  StdinIsInteractiveError,
+  { readonly brand: unique symbol }
+>()("StdinIsInteractiveError", {
+  message: Schema.String,
+}) {}
+
 const ClaudeHookStdinSchema = Schema.Struct({
   stop_hook_active: Schema.optional(Schema.Boolean),
 })
@@ -45,9 +52,14 @@ const decodeClaudeHookStdin = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ClaudeHookStdinSchema),
 )
 
-const readStdinText = (): Effect.Effect<string, StdinReadError> => {
-  if (process.stdin.isTTY) {
-    return Effect.succeed("")
+const readStdinText = (): Effect.Effect<string, StdinReadError | StdinIsInteractiveError> => {
+  if (process.stdin.isTTY === true) {
+    return Effect.fail(
+      new StdinIsInteractiveError({
+        message:
+          "No piped input detected on stdin (stdin is an interactive terminal). `splint hydrate` reads Biome or Oxlint JSON from stdin. Example: `biome lint --reporter=json --max-diagnostics=none . | splint hydrate .` or `oxlint --format=json . | splint hydrate .`",
+      }),
+    )
   }
   return Effect.callback<string, StdinReadError>((resume) => {
     const chunks: Array<Buffer> = []
@@ -545,16 +557,6 @@ const hydrateCommand = Command.make(
       }
       yield* reportToolError(err)
     })
-
-    if (process.stdin.isTTY === true) {
-      yield* reportHydrateError(
-        new StdinReadError({
-          message:
-            "No piped input detected on stdin (stdin is an interactive terminal). `splint hydrate` reads Biome or Oxlint JSON from stdin. Example: `biome lint --reporter=json --max-diagnostics=none . | splint hydrate .` or `oxlint --format=json . | splint hydrate .`",
-        }),
-      )
-      return
-    }
 
     const rawJson = yield* readStdinText().pipe(
       Effect.catch((err) => reportHydrateError(err).pipe(Effect.as(null))),

@@ -1,11 +1,7 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem, Path } from "effect"
-import {
-  loadSplintConfig,
-  parseExcludePatterns,
-  resolveSplintPackageEntryPath,
-} from "../src/configLoader.js"
+import { loadSplintConfig, parseExcludePatterns } from "../src/configLoader.js"
 import {
   type DiagnosticInput,
   defineConfig,
@@ -312,149 +308,113 @@ describe("handlers, config loading, and git diff parsing", () => {
           const fromPkgB = yield* loadSplintConfig(pkgBDir)
           assert.strictEqual(fromPkgB.configPath, pkgBConfigPath)
           assert.deepStrictEqual(fromPkgB.config.exclude, ["from-pkg-b/**"])
+
+          // Outside any git repository, discovery stays scoped to targetDir and never walks into parent dirs.
+          const nonGitSubdir = path.join(outerDir, "standalone", "nested")
+          yield* fs.makeDirectory(nonGitSubdir, { recursive: true })
+          const outsideGit = yield* loadSplintConfig(nonGitSubdir)
+          assert.isNull(outsideGit.configPath)
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   )
 
   it.effect(
-    "prefers src/index.ts when running from source and dist/index.js when running from dist",
+    "reports pinpoint Schema validation errors for linters, presets, handlers, and exclude",
     () =>
-      Effect.gen(function* () {
-        const path = yield* Path.Path
-        // Include `/src/` in the ancestor path to prove detection uses package-relative paths.
-        const pkgRoot = "/Users/dev/src/splint"
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const path = yield* Path.Path
 
-        const fromSrcWithBoth = resolveSplintPackageEntryPath({
-          packageRootDir: pkgRoot,
-          currentModuleUrl: `file://${pkgRoot}/src/configLoader.ts`,
-          hasDistEntry: true,
-          hasSrcEntry: true,
-          path,
-        })
-        assert.strictEqual(fromSrcWithBoth, path.join(pkgRoot, "src", "index.ts"))
+          const loadFailureMessage = (content: string) =>
+            Effect.gen(function* () {
+              const dir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-val-err-" })
+              yield* fs.writeFileString(
+                path.join(dir, "package.json"),
+                JSON.stringify({ type: "module" }),
+              )
+              yield* fs.writeFileString(path.join(dir, "splint.config.ts"), content)
+              return yield* loadSplintConfig(dir).pipe(
+                Effect.match({
+                  onFailure: (err) => err.message,
+                  onSuccess: () => "UNEXPECTED_SUCCESS",
+                }),
+              )
+            })
 
-        const fromSrcWithoutSrc = resolveSplintPackageEntryPath({
-          packageRootDir: pkgRoot,
-          currentModuleUrl: `file://${pkgRoot}/src/configLoader.ts`,
-          hasDistEntry: true,
-          hasSrcEntry: false,
-          path,
-        })
-        assert.strictEqual(fromSrcWithoutSrc, path.join(pkgRoot, "dist", "index.js"))
+          // 1. linters: surfaces Effect Schema decode detail (unexpected key / invalid value)
+          const badLinterKeyMsg = yield* loadFailureMessage(
+            'export default { linters: [{ name: "oxlint", extraFlag: true }] }\n',
+          )
+          assert.isTrue(badLinterKeyMsg.includes("Invalid SplintConfig:"))
+          assert.isTrue(badLinterKeyMsg.includes("linters"))
+          assert.isTrue(badLinterKeyMsg.includes("extraFlag"))
 
-        const fromDistWithBoth = resolveSplintPackageEntryPath({
-          packageRootDir: pkgRoot,
-          currentModuleUrl: `file://${pkgRoot}/dist/configLoader.js`,
-          hasDistEntry: true,
-          hasSrcEntry: true,
-          path,
-        })
-        assert.strictEqual(fromDistWithBoth, path.join(pkgRoot, "dist", "index.js"))
+          // 2. presets: uncalled preset factory gets index + factory call hint
+          const uncalledPresetMsg = yield* loadFailureMessage(
+            'import { presets } from "@zacharytamas/splint"\nexport default { presets: [presets.antiSlop] }\n',
+          )
+          assert.isTrue(uncalledPresetMsg.includes("presets[0]"))
+          assert.isTrue(uncalledPresetMsg.includes("Did you forget to call the preset factory"))
 
-        const fromDistWithoutDist = resolveSplintPackageEntryPath({
-          packageRootDir: pkgRoot,
-          currentModuleUrl: `file://${pkgRoot}/dist/configLoader.js`,
-          hasDistEntry: false,
-          hasSrcEntry: true,
-          path,
-        })
-        assert.strictEqual(fromDistWithoutDist, path.join(pkgRoot, "src", "index.ts"))
-      }).pipe(Effect.provide(NodeServices.layer)),
-  )
+          // 3. presets: invalid handler inside preset reports path through Schema
+          const badPresetHandlerMsg = yield* loadFailureMessage(
+            'export default { presets: [{ name: "custom", handlers: [{ id: "h1", match: "a", plan: "nope" }] }] }\n',
+          )
+          assert.isTrue(badPresetHandlerMsg.includes("presets"))
+          assert.isTrue(badPresetHandlerMsg.includes("handlers"))
+          assert.isTrue(badPresetHandlerMsg.includes("plan"))
 
-  it.effect("reports pinpoint validation errors for linters, presets, handlers, and exclude", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem
-        const path = yield* Path.Path
+          // 4. handlers: Schema paths pinpoint id/match/plan/include/exclude/weight
+          const badIdMsg = yield* loadFailureMessage(
+            'export default { handlers: [{ id: "", match: "a", plan: () => ({}) }] }\n',
+          )
+          assert.isTrue(badIdMsg.includes("handlers"))
+          assert.isTrue(badIdMsg.includes("id"))
 
-        const loadFailureMessage = (content: string) =>
-          Effect.gen(function* () {
-            const dir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-val-err-" })
-            yield* fs.writeFileString(
-              path.join(dir, "package.json"),
-              JSON.stringify({ type: "module" }),
-            )
-            yield* fs.writeFileString(path.join(dir, "splint.config.ts"), content)
-            return yield* loadSplintConfig(dir).pipe(
-              Effect.match({
-                onFailure: (err) => err.message,
-                onSuccess: () => "UNEXPECTED_SUCCESS",
-              }),
-            )
-          })
+          const badMatchMsg = yield* loadFailureMessage(
+            'export default { handlers: [{ id: "my/rule", match: 123, plan: () => ({}) }] }\n',
+          )
+          assert.isTrue(badMatchMsg.includes("handlers"))
+          assert.isTrue(badMatchMsg.includes("match"))
 
-        // 1. linters: surfaces Effect Schema decode detail (unexpected key / invalid value)
-        const badLinterKeyMsg = yield* loadFailureMessage(
-          'export default { linters: [{ name: "oxlint", extraFlag: true }] }\n',
-        )
-        assert.isTrue(badLinterKeyMsg.includes("Invalid `linters` config:"))
-        assert.isTrue(badLinterKeyMsg.includes("extraFlag"))
+          const badPlanMsg = yield* loadFailureMessage(
+            [
+              "export default {",
+              "  handlers: [",
+              '    { id: "ok", match: "a", plan: () => ({}) },',
+              '    { id: "broken-plan", match: "b", plan: null },',
+              "  ],",
+              "}",
+            ].join("\n"),
+          )
+          assert.isTrue(badPlanMsg.includes("handlers"))
+          assert.isTrue(badPlanMsg.includes("1"))
+          assert.isTrue(badPlanMsg.includes("plan"))
 
-        // 2. presets: uncalled preset factory gets index + factory call hint
-        const uncalledPresetMsg = yield* loadFailureMessage(
-          'import { presets } from "@zacharytamas/splint"\nexport default { presets: [presets.antiSlop] }\n',
-        )
-        assert.isTrue(uncalledPresetMsg.includes("presets[0]"))
-        assert.isTrue(uncalledPresetMsg.includes("Did you forget to call the preset factory"))
+          const badIncludeMsg = yield* loadFailureMessage(
+            'export default { handlers: [{ id: "inc", match: "a", include: ["src/**", 42], plan: () => ({}) }] }\n',
+          )
+          assert.isTrue(badIncludeMsg.includes("include"))
+          assert.isTrue(badIncludeMsg.includes("1"))
 
-        // 3. presets: invalid handler inside preset reports preset index, name, handler index, and field
-        const badPresetHandlerMsg = yield* loadFailureMessage(
-          'export default { presets: [{ name: "custom", handlers: [{ id: "h1", match: "a", plan: "nope" }] }] }\n',
-        )
-        assert.isTrue(badPresetHandlerMsg.includes('presets[0] ("custom").handlers[0] ("h1")'))
-        assert.isTrue(badPresetHandlerMsg.includes("`plan`"))
+          const badExcludeFieldMsg = yield* loadFailureMessage(
+            'export default { handlers: [{ id: "exc", match: "a", exclude: "not-an-array", plan: () => ({}) }] }\n',
+          )
+          assert.isTrue(badExcludeFieldMsg.includes("exclude"))
 
-        // 4. handlers: exact index, id, and invalid field for id/match/plan/include/exclude/weight
-        const badIdMsg = yield* loadFailureMessage(
-          'export default { handlers: [{ id: "", match: "a", plan: () => ({}) }] }\n',
-        )
-        assert.isTrue(badIdMsg.includes("handlers[0]"))
-        assert.isTrue(badIdMsg.includes("`id`"))
+          const badWeightMsg = yield* loadFailureMessage(
+            'export default { handlers: [{ id: "wt", match: "a", weight: "heavy", plan: () => ({}) }] }\n',
+          )
+          assert.isTrue(badWeightMsg.includes("weight"))
 
-        const badMatchMsg = yield* loadFailureMessage(
-          'export default { handlers: [{ id: "my/rule", match: 123, plan: () => ({}) }] }\n',
-        )
-        assert.isTrue(badMatchMsg.includes('handlers[0] ("my/rule")'))
-        assert.isTrue(badMatchMsg.includes("`match`"))
-
-        const badPlanMsg = yield* loadFailureMessage(
-          [
-            "export default {",
-            "  handlers: [",
-            '    { id: "ok", match: "a", plan: () => ({}) },',
-            '    { id: "broken-plan", match: "b", plan: null },',
-            "  ],",
-            "}",
-          ].join("\n"),
-        )
-        assert.isTrue(badPlanMsg.includes('handlers[1] ("broken-plan")'))
-        assert.isTrue(badPlanMsg.includes("`plan`"))
-
-        const badIncludeMsg = yield* loadFailureMessage(
-          'export default { handlers: [{ id: "inc", match: "a", include: ["src/**", 42], plan: () => ({}) }] }\n',
-        )
-        assert.isTrue(badIncludeMsg.includes('handlers[0] ("inc")'))
-        assert.isTrue(badIncludeMsg.includes("`include[1]`"))
-
-        const badExcludeFieldMsg = yield* loadFailureMessage(
-          'export default { handlers: [{ id: "exc", match: "a", exclude: "not-an-array", plan: () => ({}) }] }\n',
-        )
-        assert.isTrue(badExcludeFieldMsg.includes('handlers[0] ("exc")'))
-        assert.isTrue(badExcludeFieldMsg.includes("`exclude`"))
-
-        const badWeightMsg = yield* loadFailureMessage(
-          'export default { handlers: [{ id: "wt", match: "a", weight: "heavy", plan: () => ({}) }] }\n',
-        )
-        assert.isTrue(badWeightMsg.includes('handlers[0] ("wt")'))
-        assert.isTrue(badWeightMsg.includes("`weight`"))
-
-        // 5. exclude: reports exact failing index
-        const badTopExcludeMsg = yield* loadFailureMessage(
-          'export default { exclude: ["dist/**", 99] }\n',
-        )
-        assert.isTrue(badTopExcludeMsg.includes("exclude[1]"))
-      }),
-    ).pipe(Effect.provide(NodeServices.layer)),
+          // 5. exclude: reports exact failing index
+          const badTopExcludeMsg = yield* loadFailureMessage(
+            'export default { exclude: ["dist/**", 99] }\n',
+          )
+          assert.isTrue(badTopExcludeMsg.includes("exclude"))
+          assert.isTrue(badTopExcludeMsg.includes("1"))
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
   )
 })

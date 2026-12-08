@@ -575,7 +575,7 @@ describe("end-to-end splint analysis", () => {
         const ttyResult = yield* runWithSimulatedTty(["hydrate", "fixtures/sample-app"])
         assert.strictEqual(ttyResult.exitCode, 2)
         assert.strictEqual(ttyResult.stdout.trim(), "")
-        assert.isTrue(ttyResult.stderr.includes("Error [StdinReadError]:"))
+        assert.isTrue(ttyResult.stderr.includes("Error [StdinIsInteractiveError]:"))
         assert.isTrue(ttyResult.stderr.includes("splint hydrate"))
         assert.isTrue(ttyResult.stderr.includes("biome lint"))
 
@@ -709,5 +709,108 @@ describe("end-to-end splint analysis", () => {
           ["src/amountExtractor.ts"],
         )
       }).pipe(Effect.provide(LiveLayer)),
+  )
+
+  it.live(
+    "resolves root splint.config.ts exclude, handler include, and cross-package evidence refs when targeting a monorepo package",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const path = yield* Path.Path
+          const repoDir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-monorepo-" })
+          const pkgADir = path.join(repoDir, "packages", "a")
+          const pkgBDir = path.join(repoDir, "packages", "b")
+          const sharedDir = path.join(repoDir, "packages", "shared")
+
+          yield* fs.makeDirectory(path.join(repoDir, ".git"), { recursive: true })
+          yield* fs.makeDirectory(path.join(pkgADir, "src"), { recursive: true })
+          yield* fs.makeDirectory(path.join(pkgBDir, "src"), { recursive: true })
+          yield* fs.makeDirectory(path.join(sharedDir, "src"), { recursive: true })
+
+          yield* fs.writeFileString(
+            path.join(repoDir, "package.json"),
+            JSON.stringify({ name: "monorepo-fixture", type: "module" }, null, 2),
+          )
+          yield* fs.writeFileString(
+            path.join(repoDir, "biome.json"),
+            JSON.stringify(
+              {
+                root: true,
+                linter: {
+                  enabled: true,
+                  rules: {
+                    preset: "none",
+                    suspicious: {
+                      noExplicitAny: "error",
+                    },
+                  },
+                },
+              },
+              null,
+              2,
+            ),
+          )
+          yield* fs.writeFileString(
+            path.join(repoDir, "splint.config.ts"),
+            [
+              'import { defineConfig, evidence } from "@zacharytamas/splint"',
+              "export default defineConfig({",
+              '  exclude: ["packages/a/src/generated/**"],',
+              "  handlers: [",
+              "    {",
+              '      id: "monorepo/pkg-a-no-any",',
+              '      match: "lint/suspicious/noExplicitAny",',
+              '      include: ["packages/a/src/**"],',
+              "      weight: 3,",
+              "      plan: () => ({",
+              '        title: "Use shared decoder in pkg-a",',
+              '        intent: "Keep package A strongly typed.",',
+              "        evidence: [",
+              "          evidence.enclosingSymbol(),",
+              '          evidence.symbol("packages/shared/src/helpers.ts", "decodePayload"),',
+              "        ],",
+              "      }),",
+              "    },",
+              "  ],",
+              "})",
+            ].join("\n"),
+          )
+
+          yield* fs.makeDirectory(path.join(pkgADir, "src", "generated"), { recursive: true })
+          yield* fs.writeFileString(
+            path.join(pkgADir, "src", "generated", "gen.ts"),
+            "export const genValue: any = 1\n",
+          )
+          yield* fs.writeFileString(
+            path.join(pkgADir, "src", "handler.ts"),
+            "export function handleInput(raw: any): string {\n  return String(raw)\n}\n",
+          )
+          yield* fs.writeFileString(
+            path.join(pkgBDir, "src", "other.ts"),
+            "export const otherLeak: any = 2\n",
+          )
+          yield* fs.writeFileString(
+            path.join(sharedDir, "src", "helpers.ts"),
+            "export const decodePayload = (input: string): string => input.trim()\n",
+          )
+
+          const report = yield* analyzeRepository(pkgADir)
+
+          assert.strictEqual(report.configSource, path.join(repoDir, "splint.config.ts"))
+          // packages/a/src/generated/gen.ts excluded by root config; packages/b/src/other.ts not linted
+          assert.strictEqual(report.excludedDiagnostics, 1)
+          assert.strictEqual(report.totalDiagnostics, 1)
+          assert.strictEqual(report.packets[0]?.filePath, "packages/a/src/handler.ts")
+          assert.deepStrictEqual(report.packets[0]?.rules, ["monorepo/pkg-a-no-any"])
+          // Cross-package shared symbol evidence resolved against the root config directory!
+          assert.isTrue(
+            report.sharedEvidence.symbols.some(
+              (s) =>
+                s.filePath === "packages/shared/src/helpers.ts" && s.symbolName === "decodePayload",
+            ),
+          )
+        }),
+      ).pipe(Effect.provide(LiveLayer)),
   )
 })
