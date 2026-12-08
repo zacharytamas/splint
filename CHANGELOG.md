@@ -3,6 +3,39 @@
 All notable changes to `@zacharytamas/splint` are documented in this file.
 Releases and changelog entries are managed automatically with [Changesets](https://github.com/changesets/changesets).
 
+## 0.3.0
+
+### Minor Changes
+
+- [#9](https://github.com/zacharytamas/splint/pull/9) [`896d86f`](https://github.com/zacharytamas/splint/commit/896d86ff015eee855bf149636d2805a0845a79e0) Thanks [@zacharytamas](https://github.com/zacharytamas)! - Remove the unused public `hydrateFromBiomeJson` API. Use `hydrateFromLinterJson` with `format: "biome"` (or `"auto"`) instead.
+
+- [#17](https://github.com/zacharytamas/splint/pull/17) [`9e20162`](https://github.com/zacharytamas/splint/commit/9e20162f521d660d7e12b2e1c1e0ef54798cd711) Thanks [@zacharytamas](https://github.com/zacharytamas)! - Add onboarding, context-budget, terminal polish, and documentation DX upgrades:
+  - Add `splint init [dir]` (`--preset`, `--claude-hook`, `--dry-run`, `--force`, `--json`) to scaffold `splint.config.ts` (or `.mts` for CommonJS packages), respect ancestor configs in monorepos, print tailored Biome/Oxlint setup steps for the repo's package manager, and safely merge the Claude Code `Stop` hook into the repo root `.claude/settings.json` without clobbering existing settings or non-command hooks (e.g. `type: "prompt"`).
+  - Add `--max-chars <n>` on `splint check` and `splint hydrate` (Markdown / `--hook claude` modes) to binary-search and pack complete top-ranked symbol packets within a character budget (preserving Markdown code fences whenever at least one packet fits, falling back cleanly for ultra-small budgets).
+  - Add `NO_COLOR`-aware subtle ANSI styling for interactive `splint rank` leaderboards and a TTY-only stderr status line (with `-q, --quiet` opt-out).
+  - Add [docs/rules.md](docs/rules.md) (complete Biome/Oxlint rule & preset matrix), [docs/custom-handlers.md](docs/custom-handlers.md) (authoring, exemptions, scoring, monorepos), and `AGENTS.md` / GitHub Actions PR-ratchet recipes in `README.md`.
+
+- [#16](https://github.com/zacharytamas/splint/pull/16) [`2746cbc`](https://github.com/zacharytamas/splint/commit/2746cbc21282944cd788d9335433b6943f76c669) Thanks [@zacharytamas](https://github.com/zacharytamas)! - Add handler authoring, diagnostics, and IDE documentation improvements:
+  - Add `splint doctor [dir]` (with `--json`) to inspect `splint.config.*` resolution/validation, duplicate handler IDs (across custom handlers and presets), detected linters/binaries (including `oxlint-tsgolint` availability for `--oxlint-type-aware`), and read-only CodeGraph index health.
+  - Add `--unmatched` across `rank`, `check`, and `hydrate` to filter to diagnostics that matched no handler and append pasteable `handlers: [ ... ]` starter `defineHandler({ ... })` snippets.
+  - Surface unresolved `evidence.symbol()` and `evidence.moduleExports()` references explicitly (with available symbol hints, Markdown warnings, and stderr notices) instead of silently omitting them while leaving dangling `References:` keys on repair packets.
+  - Add full TSDoc/JSDoc documentation (with `@example` blocks) across `defineConfig`, `defineHandler`, `evidence.*`, `presets.*`, and `oxlintConfigs.*`.
+
+### Patch Changes
+
+- [#15](https://github.com/zacharytamas/splint/pull/15) [`ef5672f`](https://github.com/zacharytamas/splint/commit/ef5672fba03c6fab553fe6e4a0a641f7575fc037) Thanks [@zacharytamas](https://github.com/zacharytamas)! - Improve config and CLI developer experience:
+  - Walk upwards within a git repository (stopping at `.git`) when auto-discovering `splint.config.{ts,mts,mjs,js}` in monorepos, and resolve config `exclude`, handler `include`/`exclude`, `linters[].configPath`, and `evidence.symbol()` / `evidence.moduleExports()` consistently relative to the discovered config directory. Outside git repositories, discovery stays scoped to the target directory.
+  - Always display the active config source in `splint rank` and `splint check` output, including when falling back to `presets.typescriptBoundary()`.
+  - Validate `splint.config.*` through a single Effect `Schema` with pinpoint path diagnostics and a hint when a preset factory is passed without calling it.
+  - Make `--exclude` genuinely repeatable across `rank`, `check`, and `hydrate` (`--exclude a --exclude b` in addition to `--exclude a,b`).
+  - Guard `splint hydrate` against interactive TTY stdin (exiting with code `2` and pipe usage examples, or failing open under `--hook claude`).
+
+- [#7](https://github.com/zacharytamas/splint/pull/7) [`e23de4d`](https://github.com/zacharytamas/splint/commit/e23de4d492f6e71c1231c361128fc3e11f5ac9e4) Thanks [@zacharytamas](https://github.com/zacharytamas)! - Exempt `try/catch` inside `Effect.try` / `Effect.tryPromise` thunks from Biome `no-try-catch-in-effect-gen`, matching the Oxlint anti-slop plugin.
+
+- [#8](https://github.com/zacharytamas/splint/pull/8) [`3ae8e6a`](https://github.com/zacharytamas/splint/commit/3ae8e6a1210770195cbc5ec48081fa453845c271) Thanks [@zacharytamas](https://github.com/zacharytamas)! - Flag raw `try/catch` inside unnamed `Effect.fn(function* () { ... })` in Biome `no-try-catch-in-effect-gen`, matching the Oxlint anti-slop plugin.
+
+- [#6](https://github.com/zacharytamas/splint/pull/6) [`2060fd5`](https://github.com/zacharytamas/splint/commit/2060fd5ac58de69934df0fe5452403850ff5327e) Thanks [@zacharytamas](https://github.com/zacharytamas)! - Make Biome `no-unknown-returns` skip private/protected/# class field initializers, matching the Oxlint anti-slop plugin.
+
 ## 0.2.0
 
 ### Minor Changes
