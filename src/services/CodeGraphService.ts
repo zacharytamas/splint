@@ -21,6 +21,7 @@ import {
   RawImpactGraphSchema,
   RawUnlinkedGroupSchema,
   resolveImportedPaths,
+  resolveUnlinkedLookupName,
   stripScriptExtension,
 } from "../hydrationLogic.js"
 import {
@@ -334,6 +335,7 @@ export class CodeGraphService extends Context.Service<
               readFileLines(plan.filePath),
             )
             const symId = enclosing?.id ?? null
+            const unlinkedLookupName = resolveUnlinkedLookupName(enclosing)
             const context = hydrateLocationContext({
               filePath: plan.filePath,
               line: plan.line,
@@ -350,7 +352,8 @@ export class CodeGraphService extends Context.Service<
               wantImportCycles: plan.wantImportCycles,
               importCycleLimit: plan.importCycleLimit,
               impactGraph: symId !== null ? impactBySym.get(symId) : undefined,
-              unlinkedGroup: enclosing !== null ? unlinkedByName.get(enclosing.name) : undefined,
+              unlinkedGroup:
+                unlinkedLookupName !== null ? unlinkedByName.get(unlinkedLookupName) : undefined,
               allImportCycles: decoded.circularDependencies,
               fileNodes,
               callerRows: symId !== null ? (callersBySym.get(symId) ?? []) : [],

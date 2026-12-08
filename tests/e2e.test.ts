@@ -1229,4 +1229,96 @@ describe("end-to-end splint analysis", () => {
         }),
       ).pipe(Effect.provide(LiveLayer)),
   )
+
+  it.live(
+    "fetches the full 25-ref unlinked window and scopes passive-type unlinked lookups to memberName",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const path = yield* Path.Path
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-unlinked-" })
+          yield* fs.makeDirectory(path.join(dir, ".git"), { recursive: true })
+          yield* fs.makeDirectory(path.join(dir, "src"), { recursive: true })
+          yield* fs.makeDirectory(path.join(dir, "tests"), { recursive: true })
+          yield* fs.writeFileString(
+            path.join(dir, "package.json"),
+            JSON.stringify({ name: "unlinked-fixture", type: "module" }, null, 2),
+          )
+          yield* fs.writeFileString(
+            path.join(dir, "biome.json"),
+            JSON.stringify(
+              {
+                root: true,
+                linter: {
+                  enabled: true,
+                  rules: {
+                    recommended: false,
+                    suspicious: { noExplicitAny: "error" },
+                  },
+                },
+              },
+              null,
+              2,
+            ),
+          )
+          yield* fs.writeFileString(
+            path.join(dir, "src", "payments.ts"),
+            "export function dispatchPayment(raw: any) {\n  return raw\n}\n",
+          )
+          yield* fs.writeFileString(
+            path.join(dir, "src", "ledger.ts"),
+            "export interface LedgerContract {\n  settleEntry: any\n}\n",
+          )
+          // 9 test-file unlinked calls (exceeding the old fetch limit of 8) plus 1 prod call.
+          yield* fs.writeFileString(
+            path.join(dir, "tests", "a_payments.test.ts"),
+            [
+              "export function exerciseMocks(mock: unknown) {",
+              "  const client = mock as Record<string, (...args: ReadonlyArray<unknown>) => void>",
+              "  client.dispatchPayment(1)",
+              "  client.dispatchPayment(2)",
+              "  client.dispatchPayment(3)",
+              "  client.dispatchPayment(4)",
+              "  client.dispatchPayment(5)",
+              "  client.dispatchPayment(6)",
+              "  client.dispatchPayment(7)",
+              "  client.dispatchPayment(8)",
+              "  client.dispatchPayment(9)",
+              "}",
+            ].join("\n"),
+          )
+          yield* fs.writeFileString(
+            path.join(dir, "src", "z_runtime.ts"),
+            [
+              "export function runDynamic(bus: unknown) {",
+              "  const target = bus as Record<string, (...args: ReadonlyArray<unknown>) => void>",
+              "  target.dispatchPayment('ok')",
+              "  target.LedgerContract()",
+              "}",
+            ].join("\n"),
+          )
+
+          const res = yield* runCliWithStdin(["check", dir, "--format", "json", "--exit-zero"])
+          assert.strictEqual(res.exitCode, 0)
+          const report = yield* decodeReportJson(res.stdout)
+
+          const dispatchPacket = report.packets.find((p) => p.symbolName === "dispatchPayment")
+          assert.isDefined(dispatchPacket)
+          assert.isTrue(
+            (dispatchPacket.unlinkedCallSites ?? []).some(
+              (ref) =>
+                ref.filePath === "src/z_runtime.ts" &&
+                ref.referenceName.includes("dispatchPayment"),
+            ),
+          )
+
+          const ledgerPacket = report.packets.find(
+            (p) => p.symbolName === "LedgerContract.settleEntry",
+          )
+          assert.isDefined(ledgerPacket)
+          assert.strictEqual(ledgerPacket.unlinkedCallSites?.length ?? 0, 0)
+        }),
+      ).pipe(Effect.provide(LiveLayer)),
+  )
 })

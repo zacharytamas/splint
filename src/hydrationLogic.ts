@@ -873,6 +873,8 @@ export const mapTransitiveCallers = (params: {
   readonly callerRows: ReadonlyArray<RawCallSiteRow>
   readonly selfId: string
   readonly targetFilePath: string
+  readonly memberName?: string | null | undefined
+  readonly readFileLines?: FileLineReader | undefined
 }): {
   readonly transitiveCallers: ReadonlyArray<TransitiveCallerEdge>
   readonly totalTransitiveProdCallers: number
@@ -880,11 +882,25 @@ export const mapTransitiveCallers = (params: {
   if (params.impact === undefined) {
     return { transitiveCallers: [], totalTransitiveProdCallers: 0 }
   }
-  const oneHop = new Map(
-    params.callerRows
-      .filter((row) => row.node.id !== params.selfId && row.node.kind !== "file")
-      .map((row) => [row.node.id, row.node] as const),
-  )
+  const memberName = params.memberName ?? null
+  const oneHop = new Map<string, RawGraphNode>()
+  for (const row of params.callerRows) {
+    if (
+      row.node.id === params.selfId ||
+      NON_CALLER_NODE_KINDS.has(row.node.kind) ||
+      isTestFilePath(row.node.filePath)
+    ) {
+      continue
+    }
+    if (
+      memberName !== null &&
+      params.readFileLines !== undefined &&
+      !callerUsesMember(row.node, memberName, params.readFileLines)
+    ) {
+      continue
+    }
+    oneHop.set(row.node.id, row.node)
+  }
   const nodesById = new Map(params.impact.nodes.map((n) => [n.id, n] as const))
   const found = new Map<
     string,
@@ -977,6 +993,16 @@ const RUNTIME_NAMESPACE_PREFIXES: ReadonlyArray<string> = [
   "path.",
 ]
 
+export const resolveUnlinkedLookupName = (enclosing: SymbolRef | null): string | null => {
+  if (enclosing === null) {
+    return null
+  }
+  if (PASSIVE_TYPE_KINDS.has(enclosing.kind)) {
+    return enclosing.memberName ?? null
+  }
+  return enclosing.name
+}
+
 export const mapUnlinkedCallSites = (params: {
   readonly group: RawUnlinkedGroup | undefined
   readonly selfId: string
@@ -1006,9 +1032,6 @@ export const mapUnlinkedCallSites = (params: {
   const sorted = Array.from(byKey.values()).sort(
     (a, b) => a.filePath.localeCompare(b.filePath) || a.line - b.line,
   )
-  // Refs beyond the worker's fetch window cannot be filtered, so they count toward the total as-is.
-  const unfetched = Math.max(0, group.total - group.refs.length)
-  const total = sorted.length > 0 ? sorted.length + unfetched : 0
   return {
     unlinkedCallSites: sorted.slice(0, MAX_UNLINKED_CALL_SITES).map(
       (ref) =>
@@ -1019,7 +1042,7 @@ export const mapUnlinkedCallSites = (params: {
           line: ref.line,
         }),
     ),
-    totalUnlinkedCallSites: total,
+    totalUnlinkedCallSites: sorted.length,
   }
 }
 
@@ -1030,17 +1053,276 @@ const MAX_RATIONALE_NOTES = 6
 const RATIONALE_TAG_PATTERN = /\b(WHY|NOTE|IMPORTANT|RATIONALE|HACK|INVARIANT)\s*:\s*(.*)$/i
 const DOC_REF_PATTERN = /\b(ADR|RFC)[- ]?(\d{1,5})\b/g
 
-const isCommentLine = (lineText: string): boolean => {
-  const trimmed = lineText.trim()
-  return trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*")
+interface ScannedCommentLine {
+  readonly kind: "shebang" | "blank" | "comment" | "code"
+  readonly commentText: string
 }
 
-const stripCommentMarkers = (lineText: string): string =>
-  lineText
-    .trim()
-    .replace(/^(?:\/\/+|\/\*+|\*+)\s*/, "")
-    .replace(/\s*\*+\/\s*$/, "")
-    .trim()
+const REGEX_PRECEDING_KEYWORDS: ReadonlySet<string> = new Set([
+  "return",
+  "case",
+  "throw",
+  "in",
+  "of",
+  "typeof",
+  "void",
+  "delete",
+  "yield",
+  "await",
+  "else",
+  "do",
+  "new",
+  "instanceof",
+])
+
+const isIdentStart = (ch: string): boolean => /[A-Za-z_$]/.test(ch)
+const isIdentPart = (ch: string): boolean => /[A-Za-z0-9_$]/.test(ch)
+const isWhitespace = (ch: string): boolean => ch === " " || ch === "\t" || ch === "\r"
+
+const scanCommentLines = (fileLines: ReadonlyArray<string>): ReadonlyArray<ScannedCommentLine> => {
+  let mode: "code" | "block-comment" | "template" = "code"
+  let inJsxComment = false
+  let canStartRegex = true
+  const templateBraceDepths: Array<number> = []
+  const result: Array<ScannedCommentLine> = []
+
+  for (let lineIdx = 0; lineIdx < fileLines.length; lineIdx += 1) {
+    const line = fileLines[lineIdx] ?? ""
+    if (lineIdx === 0 && line.startsWith("#!")) {
+      result.push({ kind: "shebang", commentText: "" })
+      continue
+    }
+
+    let i = 0
+    const len = line.length
+    let hasCode = false
+    let hasComment = false
+    const commentChunks: Array<string> = []
+
+    if (mode === "template") {
+      hasCode = true
+    } else if (mode === "block-comment") {
+      hasComment = true
+    }
+
+    while (i < len) {
+      if (mode === "block-comment") {
+        const closeIdx = line.indexOf("*/", i)
+        if (closeIdx === -1) {
+          const piece = line
+            .slice(i)
+            .trim()
+            .replace(/^\*+\s*/, "")
+            .trim()
+          if (piece.length > 0) {
+            commentChunks.push(piece)
+          }
+          i = len
+          break
+        }
+        const piece = line
+          .slice(i, closeIdx)
+          .trim()
+          .replace(/^\*+\s*/, "")
+          .trim()
+        if (piece.length > 0) {
+          commentChunks.push(piece)
+        }
+        i = closeIdx + 2
+        mode = "code"
+        if (inJsxComment) {
+          let j = i
+          while (j < len && isWhitespace(line.charAt(j))) {
+            j += 1
+          }
+          if (j < len && line.charAt(j) === "}") {
+            i = j + 1
+          }
+          inJsxComment = false
+        }
+        continue
+      }
+
+      if (mode === "template") {
+        const ch = line.charAt(i)
+        if (ch === "\\") {
+          i += 2
+          continue
+        }
+        if (ch === "`") {
+          mode = "code"
+          canStartRegex = false
+          i += 1
+          continue
+        }
+        if (ch === "$" && line.charAt(i + 1) === "{") {
+          templateBraceDepths.push(1)
+          mode = "code"
+          canStartRegex = true
+          i += 2
+          continue
+        }
+        i += 1
+        continue
+      }
+
+      const ch = line.charAt(i)
+      if (isWhitespace(ch)) {
+        i += 1
+        continue
+      }
+
+      if (ch === "/" && line.charAt(i + 1) === "/") {
+        hasComment = true
+        const piece = line
+          .slice(i + 2)
+          .replace(/^\/+\s*/, "")
+          .trim()
+        if (piece.length > 0) {
+          commentChunks.push(piece)
+        }
+        i = len
+        break
+      }
+
+      if (ch === "/" && line.charAt(i + 1) === "*") {
+        hasComment = true
+        mode = "block-comment"
+        i += 2
+        continue
+      }
+
+      if (ch === "{" && !hasCode) {
+        let j = i + 1
+        while (j < len && isWhitespace(line.charAt(j))) {
+          j += 1
+        }
+        if (line.charAt(j) === "/" && line.charAt(j + 1) === "*") {
+          hasComment = true
+          inJsxComment = true
+          mode = "block-comment"
+          i = j + 2
+          continue
+        }
+      }
+
+      hasCode = true
+
+      if (ch === "'" || ch === '"') {
+        const quote = ch
+        i += 1
+        while (i < len) {
+          const inner = line.charAt(i)
+          if (inner === "\\") {
+            i += 2
+            continue
+          }
+          if (inner === quote) {
+            i += 1
+            break
+          }
+          i += 1
+        }
+        canStartRegex = false
+        continue
+      }
+
+      if (ch === "`") {
+        mode = "template"
+        i += 1
+        continue
+      }
+
+      if (ch === "/" && canStartRegex) {
+        i += 1
+        let inCharClass = false
+        while (i < len) {
+          const inner = line.charAt(i)
+          if (inner === "\\") {
+            i += 2
+            continue
+          }
+          if (inner === "[") {
+            inCharClass = true
+            i += 1
+            continue
+          }
+          if (inner === "]") {
+            inCharClass = false
+            i += 1
+            continue
+          }
+          if (inner === "/" && !inCharClass) {
+            i += 1
+            break
+          }
+          i += 1
+        }
+        canStartRegex = false
+        continue
+      }
+
+      if (ch === "{") {
+        const top = templateBraceDepths.pop()
+        if (top !== undefined) {
+          templateBraceDepths.push(top + 1)
+        }
+        canStartRegex = true
+        i += 1
+        continue
+      }
+
+      if (ch === "}") {
+        const top = templateBraceDepths.pop()
+        if (top !== undefined) {
+          if (top > 1) {
+            templateBraceDepths.push(top - 1)
+            canStartRegex = true
+          } else {
+            mode = "template"
+          }
+        } else {
+          canStartRegex = true
+        }
+        i += 1
+        continue
+      }
+
+      if (isIdentStart(ch)) {
+        const start = i
+        i += 1
+        while (i < len && isIdentPart(line.charAt(i))) {
+          i += 1
+        }
+        const word = line.slice(start, i)
+        canStartRegex = REGEX_PRECEDING_KEYWORDS.has(word)
+        continue
+      }
+
+      if (/[0-9]/.test(ch)) {
+        i += 1
+        while (i < len && /[0-9A-Za-z_.]/.test(line.charAt(i))) {
+          i += 1
+        }
+        canStartRegex = false
+        continue
+      }
+
+      canStartRegex = ch !== ")" && ch !== "]"
+      i += 1
+    }
+
+    if (hasCode) {
+      result.push({ kind: "code", commentText: "" })
+    } else if (hasComment) {
+      result.push({ kind: "comment", commentText: commentChunks.join(" ").trim() })
+    } else {
+      result.push({ kind: "blank", commentText: "" })
+    }
+  }
+
+  return result
+}
 
 const clipText = (text: string): string =>
   text.length > MAX_RATIONALE_TEXT_LENGTH
@@ -1057,20 +1339,28 @@ export const extractRationaleNotes = (
   if (fileLines === null) {
     return []
   }
-  const lineAt = (lineNo: number): string => fileLines[lineNo - 1] ?? ""
-  const scoped: Array<{ readonly line: number; readonly scope: "symbol" | "file" }> = []
+  const scanned = scanCommentLines(fileLines)
+  const scannedAt = (lineNo: number): ScannedCommentLine | undefined => scanned[lineNo - 1]
+  const scoped: Array<{
+    readonly line: number
+    readonly scope: "symbol" | "file"
+    readonly text: string
+  }> = []
   const seenLines = new Set<number>()
   const addLine = (line: number, scope: "symbol" | "file"): void => {
-    if (!seenLines.has(line) && isCommentLine(lineAt(line))) {
+    const entry = scannedAt(line)
+    if (!seenLines.has(line) && entry !== undefined && entry.kind === "comment") {
       seenLines.add(line)
-      scoped.push({ line, scope })
+      if (entry.commentText.length > 0) {
+        scoped.push({ line, scope, text: entry.commentText })
+      }
     }
   }
 
   if (enclosingSymbol !== null) {
     const headerStart = Math.max(1, enclosingSymbol.startLine - MAX_SYMBOL_HEADER_COMMENT_LINES)
     let first = enclosingSymbol.startLine
-    while (first - 1 >= headerStart && isCommentLine(lineAt(first - 1))) {
+    while (first - 1 >= headerStart && scannedAt(first - 1)?.kind === "comment") {
       first -= 1
     }
     const last = Math.min(fileLines.length, enclosingSymbol.endLine)
@@ -1079,11 +1369,13 @@ export const extractRationaleNotes = (
     }
   }
   for (let line = 1; line <= Math.min(fileLines.length, MAX_FILE_HEADER_LINES); line += 1) {
-    const text = lineAt(line)
-    if (text.trim().length > 0 && !isCommentLine(text)) {
+    const entry = scannedAt(line)
+    if (entry === undefined || entry.kind === "code") {
       break
     }
-    addLine(line, "file")
+    if (entry.kind === "comment") {
+      addLine(line, "file")
+    }
   }
 
   const notes: Array<RationaleNote> = []
@@ -1094,8 +1386,7 @@ export const extractRationaleNotes = (
       notes.push(note)
     }
   }
-  for (const { line, scope } of scoped) {
-    const text = stripCommentMarkers(lineAt(line))
+  for (const { line, scope, text } of scoped) {
     const tagMatch = RATIONALE_TAG_PATTERN.exec(text)
     const tag = tagMatch?.[1]
     if (tag !== undefined) {
@@ -1267,6 +1558,8 @@ export const hydrateLocationContext = (params: {
           callerRows: params.callerRows,
           selfId: enclosingSymbol.id,
           targetFilePath: params.filePath,
+          memberName: enclosingSymbol.memberName ?? null,
+          readFileLines: params.readFileLines,
         })
       : undefined
   const unlinked =
