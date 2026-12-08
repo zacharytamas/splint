@@ -221,6 +221,22 @@ describe("splint init", () => {
               "pnpm exec splint check packages/api --changed --diff --hook claude",
             ),
           )
+
+          // 6. Shell-escapes package paths containing shell metacharacters or quotes
+          yield* fs.remove(monoSettingsPath)
+          const specialPkgDir = path.join(monoNoRootDir, "packages", "app(web)'s $dir")
+          yield* fs.makeDirectory(specialPkgDir, { recursive: true })
+          yield* fs.writeFileString(
+            path.join(specialPkgDir, "package.json"),
+            JSON.stringify({ name: "special-pkg", type: "module" }, null, 2),
+          )
+          yield* runInit(specialPkgDir, { claudeHook: true }).pipe(Effect.provide(esmLayer))
+          const specialSettingsRaw = yield* fs.readFileString(monoSettingsPath)
+          assert.isTrue(
+            specialSettingsRaw.includes(
+              "pnpm exec splint check 'packages/app(web)'\\\\''s $dir' --changed --diff --hook claude",
+            ),
+          )
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   )

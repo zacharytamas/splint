@@ -239,6 +239,9 @@ const buildNextSteps = (
   return steps
 }
 
+const formatShellArg = (value: string): string =>
+  /^[A-Za-z0-9_./@][A-Za-z0-9_./@-]*$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`
+
 const configureClaudeHook = Effect.fnUntraced(function* (
   claudeRootDir: string,
   hookTarget: string,
@@ -249,8 +252,7 @@ const configureClaudeHook = Effect.fnUntraced(function* (
   const path = yield* Path.Path
   const claudeDir = path.join(claudeRootDir, ".claude")
   const settingsPath = path.join(claudeDir, "settings.json")
-  const formattedTarget = /\s/.test(hookTarget) ? JSON.stringify(hookTarget) : hookTarget
-  const hookCommand = `${execPrefixFor(pm)} splint check ${formattedTarget} --changed --diff --hook claude --limit 5`
+  const hookCommand = `${execPrefixFor(pm)} splint check ${formatShellArg(hookTarget)} --changed --diff --hook claude --limit 5`
 
   const exists = yield* fs.exists(settingsPath).pipe(Effect.orElseSucceed(() => false))
   let current: (typeof ClaudeSettingsSchema)["Type"] = {}
