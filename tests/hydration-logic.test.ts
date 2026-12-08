@@ -1143,6 +1143,48 @@ describe("2-hop transitive callers", () => {
           extractRationaleNotes(postfixLines, mathSym).map((n) => [n.tag, n.line, n.text]),
           [["WHY", 6, "real comment after postfix division and template"]],
         )
+
+        const tsxEdgeLines = [
+          "export const identity = <const T,>(value: T) => (",
+          "  // WHY: keep literal types intact",
+          "  value",
+          ")",
+          "export function WindowsPath() {",
+          "  return (",
+          '    <div title="C:\\">',
+          "      {/* WHY: literal backslash closes JSX attribute before this comment */}",
+          "    </div>",
+          "  )",
+          "}",
+        ]
+        const idSym = new SymbolRef({
+          id: "fn:identity",
+          name: "identity",
+          qualifiedName: "identity",
+          kind: "constant",
+          filePath: "src/edges.tsx",
+          startLine: 1,
+          endLine: 4,
+          signature: null,
+        })
+        assert.deepStrictEqual(
+          extractRationaleNotes(tsxEdgeLines, idSym).map((n) => [n.tag, n.line, n.text]),
+          [["WHY", 2, "keep literal types intact"]],
+        )
+        const winSym = new SymbolRef({
+          id: "fn:WindowsPath",
+          name: "WindowsPath",
+          qualifiedName: "WindowsPath",
+          kind: "function",
+          filePath: "src/edges.tsx",
+          startLine: 5,
+          endLine: 11,
+          signature: null,
+        })
+        assert.deepStrictEqual(
+          extractRationaleNotes(tsxEdgeLines, winSym).map((n) => [n.tag, n.line, n.text]),
+          [["WHY", 8, "literal backslash closes JSX attribute before this comment"]],
+        )
       }),
   )
 })

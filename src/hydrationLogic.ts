@@ -1086,11 +1086,12 @@ const isNumberPartCode = (code: number): boolean => isIdentPartCode(code) || cod
 const isWhitespace = (ch: string): boolean => ch === " " || ch === "\t" || ch === "\r"
 
 const JSX_FILE_PATTERN = /\.[cm]?[jt]sx$/i
+const TSX_NON_TAG_KEYWORDS: ReadonlySet<string> = new Set(["const", "in", "out"])
 
 type LexFrame =
   | { readonly kind: "code" }
   | { readonly kind: "block-comment"; readonly jsxComment: boolean }
-  | { readonly kind: "string"; readonly quote: "'" | '"'; readonly allowUnescapedNewline: boolean }
+  | { readonly kind: "string"; readonly quote: "'" | '"'; readonly isJsxAttr: boolean }
   | { readonly kind: "template" }
   | { readonly kind: "template-expr"; braceDepth: number }
   | { readonly kind: "jsx-tag"; angleDepth: number }
@@ -1124,6 +1125,10 @@ const tryAdvanceJsxOpen = (
   while (j < len && isJsxTagPartCode(line.charCodeAt(j))) {
     j += 1
   }
+  const tagName = line.slice(ltIndex + 1, j)
+  if (TSX_NON_TAG_KEYWORDS.has(tagName)) {
+    return null
+  }
   const after = line.charAt(j)
   if (after === ",") {
     return null
@@ -1142,7 +1147,8 @@ const tryAdvanceJsxOpen = (
   while (k < len && isWhitespace(line.charAt(k))) {
     k += 1
   }
-  if (line.charAt(k) === "=") {
+  const nextTokenChar = line.charAt(k)
+  if (nextTokenChar === "=" || nextTokenChar === ",") {
     return null
   }
   if (line.startsWith("extends", k)) {
@@ -1201,7 +1207,7 @@ export const scanCommentLines = (
 
       if (frame.kind === "string") {
         const ch = line.charAt(i)
-        if (ch === "\\") {
+        if (!frame.isJsxAttr && ch === "\\") {
           if (i + 1 >= len) {
             lineEndedWithBackslash = true
             i = len
@@ -1352,7 +1358,15 @@ export const scanCommentLines = (
         }
         hasCode = true
         if (ch === "'" || ch === '"') {
-          stack.push({ kind: "string", quote: ch, allowUnescapedNewline: true })
+          stack.push({ kind: "string", quote: ch, isJsxAttr: true })
+          i += 1
+          continue
+        }
+        if (frame.angleDepth === 0 && ch === ",") {
+          // Bare comma at top level of `<...>` indicates a TSX generic parameter list, not a JSX tag.
+          stack.pop()
+          canStartRegex = true
+          lastWord = ""
           i += 1
           continue
         }
@@ -1432,7 +1446,7 @@ export const scanCommentLines = (
       if (ch === "'" || ch === '"') {
         lastWord = ""
         afterDot = false
-        stack.push({ kind: "string", quote: ch, allowUnescapedNewline: false })
+        stack.push({ kind: "string", quote: ch, isJsxAttr: false })
         i += 1
         continue
       }
@@ -1601,18 +1615,22 @@ export const scanCommentLines = (
         continue
       }
 
+      if (ch === "." && line.charAt(i + 1) === "." && line.charAt(i + 2) === ".") {
+        lastWord = ""
+        afterDot = false
+        canStartRegex = true
+        i += 3
+        continue
+      }
+
       lastWord = ""
-      afterDot = ch === "." && line.charAt(i + 1) !== "."
+      afterDot = ch === "."
       canStartRegex = ch !== "]"
       i += 1
     }
 
     const endingFrame = topFrame()
-    if (
-      endingFrame.kind === "string" &&
-      !endingFrame.allowUnescapedNewline &&
-      !lineEndedWithBackslash
-    ) {
+    if (endingFrame.kind === "string" && !endingFrame.isJsxAttr && !lineEndedWithBackslash) {
       stack.pop()
     }
 
