@@ -70,6 +70,8 @@ export interface HydrateJsonOptions {
   readonly inputBaseDir?: string | undefined
 }
 
+export const INLINE_CONFIG_SOURCE = "<inline>"
+
 const resolveSplintConfig = (
   resolvedTarget: string,
   options?: {
@@ -78,7 +80,7 @@ const resolveSplintConfig = (
   },
 ) =>
   options?.splintConfigOverride !== undefined
-    ? Effect.succeed({ config: options.splintConfigOverride, configPath: null })
+    ? Effect.succeed({ config: options.splintConfigOverride, configPath: INLINE_CONFIG_SOURCE })
     : loadSplintConfig(resolvedTarget, options?.splintConfigPath)
 
 const emptyContext = new SymbolContext({
@@ -285,7 +287,7 @@ const resolveWorkspaceRoot = (
   configPath: string | null,
   path: Path.Path,
 ): string => {
-  if (configPath === null) {
+  if (configPath === null || configPath === INLINE_CONFIG_SOURCE) {
     return resolvedTarget
   }
   const configBaseDir = path.dirname(configPath)
@@ -592,7 +594,9 @@ export const analyzeRepository = Effect.fn("splint.analyzeRepository")(function*
   const resolvedTarget = path.resolve(targetDir)
   const loaded = yield* resolveSplintConfig(resolvedTarget, options)
   const configBaseDir =
-    loaded.configPath !== null ? path.dirname(loaded.configPath) : resolvedTarget
+    loaded.configPath !== null && loaded.configPath !== INLINE_CONFIG_SOURCE
+      ? path.dirname(loaded.configPath)
+      : resolvedTarget
   const configTargets =
     loaded.config.linters !== undefined
       ? normalizeLinterEntries(loaded.config.linters).map((entry) =>
