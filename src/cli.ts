@@ -6,7 +6,8 @@ import { Console, Effect, Layer, Option, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { parseExcludePatterns } from "./configLoader.js"
 import { formatDoctorReport, formatDoctorReportJson, runDoctor } from "./doctor.js"
-import type { SplintReport } from "./domain.js"
+import { ConfigError, type SplintReport } from "./domain.js"
+import { formatInitReport, formatInitReportJson, runInit } from "./init.js"
 import { analyzeRepository, hydrateFromLinterJson } from "./pipeline.js"
 import { countBlockingDiagnostics, filterSplintReport } from "./scoring.js"
 import { BiomeService } from "./services/BiomeService.js"
@@ -239,11 +240,62 @@ const unmatchedFlag = Flag.Boolean("unmatched").pipe(
   Flag.withDefault(false),
 )
 
+const maxCharsFlag = Flag.Int("max-chars").pipe(
+  Flag.withDescription(
+    "Cap Markdown output to at most N characters by packing complete top-ranked symbol packets",
+  ),
+  Flag.optional,
+)
+
+const quietFlag = Flag.Boolean("quiet").pipe(
+  Flag.withAlias("q"),
+  Flag.withDescription("Suppress interactive stderr progress messages"),
+  Flag.withDefault(false),
+)
+
+const shouldUseColor = (): boolean =>
+  process.stdout.isTTY === true && process.env.NO_COLOR === undefined && process.env.TERM !== "dumb"
+
+const withTtyStatus = <A, E, R>(
+  message: string,
+  enabled: boolean,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> => {
+  if (!enabled || process.stderr.isTTY !== true) {
+    return effect
+  }
+  return Effect.sync(() => {
+    process.stderr.write(`splint: ${message}...`)
+  }).pipe(
+    Effect.andThen(effect),
+    Effect.ensuring(
+      Effect.sync(() => {
+        process.stderr.write("\r\x1b[2K")
+      }),
+    ),
+  )
+}
+
+const validateMaxChars = (
+  value: number | undefined,
+): Effect.Effect<number | undefined, ConfigError> => {
+  if (value !== undefined && value <= 0) {
+    return Effect.fail(
+      new ConfigError({
+        message: "Invalid `--max-chars` value: expected a positive integer.",
+        configPath: "<cli>",
+      }),
+    )
+  }
+  return Effect.succeed(value)
+}
+
 const emitReport = Effect.fnUntraced(function* (
   report: SplintReport,
   options: {
     readonly format: "leaderboard" | "agent-md" | "json"
     readonly limit: number | undefined
+    readonly maxChars?: number | undefined
     readonly unmatched: boolean
   },
 ): Effect.fn.Return<void, never, ReportFormatter> {
@@ -255,9 +307,9 @@ const emitReport = Effect.fnUntraced(function* (
   if (options.format === "json") {
     output = formatter.formatJson(report, options.limit)
   } else if (options.format === "leaderboard") {
-    output = formatter.formatLeaderboard(report, options.limit)
+    output = formatter.formatLeaderboard(report, options.limit, { color: shouldUseColor() })
   } else {
-    output = formatter.formatAgentMarkdown(report, options.limit)
+    output = formatter.formatAgentMarkdown(report, options.limit, { maxChars: options.maxChars })
   }
   if (options.format !== "json" && options.unmatched) {
     const scaffolding = formatter.formatUnmatchedScaffolding(report)
@@ -272,6 +324,7 @@ const emitClaudeHookReport = Effect.fnUntraced(function* (
   report: SplintReport,
   options: {
     readonly limit: number | undefined
+    readonly maxChars?: number | undefined
     readonly scopedToChanges?: boolean | undefined
     readonly failOnWarnings: boolean
   },
@@ -283,6 +336,7 @@ const emitClaudeHookReport = Effect.fnUntraced(function* (
   const hookJson = formatter.formatClaudeHook(report, options.limit, {
     scopedToChanges: options.scopedToChanges,
     failOnWarnings: options.failOnWarnings,
+    maxChars: options.maxChars,
   })
   if (hookJson.length > 0) {
     yield* Console.log(hookJson)
@@ -315,6 +369,7 @@ const rankCommand = Command.make(
     base: baseFlag,
     includeTestCallers: includeTestCallersFlag,
     unmatched: unmatchedFlag,
+    quiet: quietFlag,
     json: Flag.Boolean("json").pipe(
       Flag.withDescription("Emit machine-readable JSON instead of the terminal table"),
       Flag.withDefault(false),
@@ -340,6 +395,7 @@ const rankCommand = Command.make(
     base,
     includeTestCallers,
     unmatched,
+    quiet,
     json,
     failOnViolations,
     failOnWarnings,
@@ -354,19 +410,23 @@ const rankCommand = Command.make(
       return
     }
 
-    const rawReport = yield* analyzeRepository(dir, {
-      splintConfigPath: Option.getOrUndefined(config),
-      linters: parsedLinters === "auto" ? undefined : parsedLinters.map((name) => ({ name })),
-      biomeConfigPath: Option.getOrUndefined(biomeConfig),
-      oxlintConfigPath: Option.getOrUndefined(oxlintConfig),
-      oxlintTypeAware,
-      files: Option.getOrUndefined(explicitFiles),
-      changed,
-      diff,
-      baseRef: Option.getOrUndefined(base),
-      exclude: excludePatterns,
-      includeTestCallers,
-    }).pipe(Effect.catch((err) => reportToolError(err).pipe(Effect.as(null))))
+    const rawReport = yield* withTtyStatus(
+      "analyzing & indexing",
+      !quiet && !json,
+      analyzeRepository(dir, {
+        splintConfigPath: Option.getOrUndefined(config),
+        linters: parsedLinters === "auto" ? undefined : parsedLinters.map((name) => ({ name })),
+        biomeConfigPath: Option.getOrUndefined(biomeConfig),
+        oxlintConfigPath: Option.getOrUndefined(oxlintConfig),
+        oxlintTypeAware,
+        files: Option.getOrUndefined(explicitFiles),
+        changed,
+        diff,
+        baseRef: Option.getOrUndefined(base),
+        exclude: excludePatterns,
+        includeTestCallers,
+      }),
+    ).pipe(Effect.catch((err) => reportToolError(err).pipe(Effect.as(null))))
     if (rawReport === null) {
       return
     }
@@ -427,6 +487,8 @@ const checkCommand = Command.make(
     base: baseFlag,
     includeTestCallers: includeTestCallersFlag,
     unmatched: unmatchedFlag,
+    maxChars: maxCharsFlag,
+    quiet: quietFlag,
     format: Flag.Literals("format", ["agent-md", "json"]).pipe(
       Flag.withAlias("f"),
       Flag.withDescription("Output format for hydrated repair packets"),
@@ -454,6 +516,8 @@ const checkCommand = Command.make(
     base,
     includeTestCallers,
     unmatched,
+    maxChars,
+    quiet,
     format,
     hook,
     exitZero,
@@ -477,7 +541,8 @@ const checkCommand = Command.make(
     const excludePatterns = parseExcludePatterns(exclude)
     const explicitFiles = Option.map(files, (raw) => parseExcludePatterns([raw]))
 
-    const runAnalysis = parseLinterOption(linter).pipe(
+    const runAnalysis = validateMaxChars(Option.getOrUndefined(maxChars)).pipe(
+      Effect.andThen(parseLinterOption(linter)),
       Effect.flatMap((parsedLinters) =>
         analyzeRepository(dir, {
           splintConfigPath: Option.getOrUndefined(config),
@@ -524,15 +589,18 @@ const checkCommand = Command.make(
       })
       yield* emitClaudeHookReport(report, {
         limit: Option.getOrUndefined(limit),
+        maxChars: Option.getOrUndefined(maxChars),
         scopedToChanges: changed || diff,
         failOnWarnings,
       })
       return
     }
 
-    const rawReport = yield* runAnalysis.pipe(
-      Effect.catch((err) => reportToolError(err).pipe(Effect.as(null))),
-    )
+    const rawReport = yield* withTtyStatus(
+      "analyzing & hydrating",
+      !quiet && format !== "json",
+      runAnalysis,
+    ).pipe(Effect.catch((err) => reportToolError(err).pipe(Effect.as(null))))
     if (rawReport === null) {
       return
     }
@@ -547,6 +615,7 @@ const checkCommand = Command.make(
     yield* emitReport(report, {
       format,
       limit: Option.getOrUndefined(limit),
+      maxChars: Option.getOrUndefined(maxChars),
       unmatched,
     })
 
@@ -585,6 +654,8 @@ const hydrateCommand = Command.make(
     exclude: excludeFlag,
     includeTestCallers: includeTestCallersFlag,
     unmatched: unmatchedFlag,
+    maxChars: maxCharsFlag,
+    quiet: quietFlag,
     format: Flag.Literals("format", ["agent-md", "json"]).pipe(
       Flag.withAlias("f"),
       Flag.withDescription("Output format for hydrated repair packets"),
@@ -605,6 +676,8 @@ const hydrateCommand = Command.make(
     exclude,
     includeTestCallers,
     unmatched,
+    maxChars,
+    quiet,
     format,
     hook,
     exitZero,
@@ -634,12 +707,16 @@ const hydrateCommand = Command.make(
     }
     const excludePatterns = parseExcludePatterns(exclude)
 
-    const runHydrate = hydrateFromLinterJson(dir, rawJson, {
-      splintConfigPath: Option.getOrUndefined(config),
-      format: from,
-      exclude: excludePatterns,
-      includeTestCallers,
-    })
+    const runHydrate = validateMaxChars(Option.getOrUndefined(maxChars)).pipe(
+      Effect.andThen(
+        hydrateFromLinterJson(dir, rawJson, {
+          splintConfigPath: Option.getOrUndefined(config),
+          format: from,
+          exclude: excludePatterns,
+          includeTestCallers,
+        }),
+      ),
+    )
 
     if (hookMode === "claude") {
       if (unmatched) {
@@ -670,14 +747,17 @@ const hydrateCommand = Command.make(
       })
       yield* emitClaudeHookReport(report, {
         limit: Option.getOrUndefined(limit),
+        maxChars: Option.getOrUndefined(maxChars),
         failOnWarnings,
       })
       return
     }
 
-    const rawReport = yield* runHydrate.pipe(
-      Effect.catch((err) => reportToolError(err).pipe(Effect.as(null))),
-    )
+    const rawReport = yield* withTtyStatus(
+      "hydrating diagnostics",
+      !quiet && format !== "json",
+      runHydrate,
+    ).pipe(Effect.catch((err) => reportToolError(err).pipe(Effect.as(null))))
     if (rawReport === null) {
       return
     }
@@ -692,6 +772,7 @@ const hydrateCommand = Command.make(
     yield* emitReport(report, {
       format,
       limit: Option.getOrUndefined(limit),
+      maxChars: Option.getOrUndefined(maxChars),
       unmatched,
     })
 
@@ -780,6 +861,60 @@ const doctorCommand = Command.make(
   ]),
 )
 
+const initCommand = Command.make(
+  "init",
+  {
+    dir: dirArg,
+    preset: Flag.Literals("preset", ["typescript-boundary", "anti-slop", "anti-slop-strict"]).pipe(
+      Flag.withDescription("Built-in handler preset to include in splint.config.ts"),
+      Flag.withDefault("anti-slop"),
+    ),
+    dryRun: Flag.Boolean("dry-run").pipe(
+      Flag.withDescription("Preview files and next steps without writing to disk"),
+      Flag.withDefault(false),
+    ),
+    force: Flag.Boolean("force").pipe(
+      Flag.withDescription("Overwrite an existing splint.config.* file"),
+      Flag.withDefault(false),
+    ),
+    claudeHook: Flag.Boolean("claude-hook").pipe(
+      Flag.withDescription("Also wire a ratchet-mode Stop hook into .claude/settings.json"),
+      Flag.withDefault(false),
+    ),
+    json: Flag.Boolean("json").pipe(
+      Flag.withDescription("Emit machine-readable JSON instead of the setup summary"),
+      Flag.withDefault(false),
+    ),
+  },
+  Effect.fn("splint.cli.init")(function* ({ dir, preset, dryRun, force, claudeHook, json }) {
+    const report = yield* runInit(dir, {
+      preset,
+      dryRun,
+      force,
+      claudeHook,
+    }).pipe(Effect.catch((err) => reportToolError(err).pipe(Effect.as(null))))
+    if (report === null) {
+      return
+    }
+    const output = json ? formatInitReportJson(report) : formatInitReport(report)
+    yield* Console.log(output)
+  }),
+).pipe(
+  Command.withDescription(
+    "Scaffold splint.config.ts (or .mts) and optionally configure a Claude Code Stop hook",
+  ),
+  Command.withExamples([
+    {
+      command: "splint init .",
+      description: "Create splint.config.ts and print tailored Biome/Oxlint setup steps",
+    },
+    {
+      command: "splint init . --preset anti-slop --claude-hook",
+      description: "Create splint.config.ts and merge the Stop hook into .claude/settings.json",
+    },
+  ]),
+)
+
 const AdapterLayer = Layer.mergeAll(BiomeService.layer, OxlintService.layer).pipe(
   Layer.provideMerge(NodeServices.layer),
 )
@@ -792,7 +927,7 @@ const AppLayer = Layer.mergeAll(
 ).pipe(Layer.provideMerge(AdapterLayer))
 
 const cli = rootCommand.pipe(
-  Command.withSubcommands([rankCommand, checkCommand, hydrateCommand, doctorCommand]),
+  Command.withSubcommands([rankCommand, checkCommand, hydrateCommand, doctorCommand, initCommand]),
   Command.run({
     version: readPackageVersion(),
   }),

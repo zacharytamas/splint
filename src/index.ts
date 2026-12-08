@@ -13,6 +13,18 @@ export {
 export * from "./domain.js"
 export * from "./handlers.js"
 export {
+  formatInitReport,
+  formatInitReportJson,
+  InitFileAction,
+  InitFileResult,
+  type InitOptions,
+  InitPresetName,
+  InitReport,
+  PackageManagerKind,
+  renderSplintConfigTemplate,
+  runInit,
+} from "./init.js"
+export {
   OXLINT_ANTI_SLOP_PLUGIN_SPECIFIER,
   type OxlintBuiltinPlugin,
   type OxlintConfigPreset,

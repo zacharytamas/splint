@@ -15,13 +15,19 @@ Requires Node.js >= 22.12 plus Biome (>= 2.6) and/or Oxlint (also install `oxlin
 ```bash
 pnpm add -D @zacharytamas/splint
 
-# 1. Rank hotspots by weighted blast radius
+# 1. Scaffold splint.config.ts (or .mts for CJS) + optional Claude Stop hook
+pnpm exec splint init .
+
+# 2. Verify config, detected linters/binaries, and CodeGraph health
+pnpm exec splint doctor .
+
+# 3. Rank hotspots by weighted blast radius
 pnpm exec splint rank .
 
-# 2. Emit hydrated Markdown repair packets (exits 1 on error-level findings, 2 on tool/config errors)
+# 4. Emit hydrated Markdown repair packets (exits 1 on error-level findings, 2 on tool/config errors)
 pnpm exec splint check . --format agent-md --limit 5
 
-# 3. Pipe Biome or Oxlint JSON directly into splint (format is auto-detected)
+# 5. Pipe Biome or Oxlint JSON directly into splint (format is auto-detected)
 pnpm exec biome lint --reporter=json --max-diagnostics=none . \
   | pnpm exec splint hydrate .
 
@@ -163,13 +169,13 @@ export default defineConfig({
 | `evidence.moduleExports(filePath)`                              | Exported API surface of an approved module (deduplicated)                                    |
 | `evidence.exampleImporters(specifier, { limit? })`              | Live non-test in-repo examples already importing `specifier` (deduplicated)                  |
 
-If no `splint.config.ts` exists in a repo, `splint` defaults to `presets.typescriptBoundary()`. Any linter diagnostic that matches no handler falls back cleanly to just its enclosing symbol + source snippet (no speculative guesses).
+If no `splint.config.ts` exists in a repo, `splint` defaults to `presets.typescriptBoundary()`. Any linter diagnostic that matches no handler falls back cleanly to just its enclosing symbol + source snippet (no speculative guesses). Run `splint rank . --unmatched` to generate starter handlers for uncovered rules — see [Writing & Debugging Custom Handlers](./docs/custom-handlers.md).
 
 ---
 
 ## Bundled Presets & Plugins
 
-`@zacharytamas/splint` ships first-class shareable presets and custom `anti-slop` rule implementations for both **Biome** and **Oxlint**. Both share the same 5 core `anti-slop` rules (`no-chained-type-assertions`, `no-json-parse-assertion`, `no-module-mocking`, `no-try-catch-in-effect-gen`, and exported-only `no-unknown-returns`) and pair with `presets.typescriptBoundary()` or `presets.antiSlop()` in `splint.config.ts` so every emitted rule gets weighted blast-radius scoring, CodeGraph hydration, and a `Rule Guide` entry.
+`@zacharytamas/splint` ships first-class shareable presets and custom `anti-slop` rule implementations for both **Biome** and **Oxlint**. Both share the same 5 core `anti-slop` rules (`no-chained-type-assertions`, `no-json-parse-assertion`, `no-module-mocking`, `no-try-catch-in-effect-gen`, and exported-only `no-unknown-returns`) and pair with `presets.typescriptBoundary()` or `presets.antiSlop()` in `splint.config.ts` so every emitted rule gets weighted blast-radius scoring, CodeGraph hydration, and a `Rule Guide` entry. See the complete [Rule & Preset Reference](./docs/rules.md) for every rule's Biome/Oxlint ID, weight, and fetched evidence.
 
 ### Biome (2.6+)
 
@@ -293,6 +299,23 @@ To keep an agent's turn completely free of new violations without interrupting m
 - **Loop & error safety:** reads Claude Code's hook stdin payload and skips re-blocking when `stop_hook_active` is `true`; fails open with a visible `systemMessage` + `stderr` note if an internal git/linter/CodeGraph error occurs.
 - **Local graph index:** on the first run with diagnostics, CodeGraph creates a local gitignored `.codegraph/` SQLite index in the target directory (subsequent runs reuse/sync it incrementally).
 - For other harnesses (Codex, Cursor, CI, pre-commit): use `splint check . --changed --diff --format agent-md` (exits `1` automatically on error-level findings, `2` on tool/config errors; pass `--exit-zero` to always exit `0`).
+- **Quick setup:** run `pnpm exec splint init . --claude-hook` to merge the `Stop` hook safely into `.claude/settings.json` without overwriting existing hooks.
+
+### `AGENTS.md` / `CLAUDE.md` Snippet
+
+```markdown
+## Lint & Boundary Hygiene
+
+Before finishing a turn, run `pnpm exec splint check . --changed --diff --format agent-md --limit 5`.
+Fix the underlying type boundary rather than evading rules with casts (`as T`), widened types (`Record<string, unknown>`), or inline ignore comments.
+```
+
+### GitHub Actions PR Ratchet
+
+```yaml
+- name: Splint PR diff ratchet
+  run: pnpm exec splint check . --diff --base "origin/${{ github.base_ref }}" --format agent-md --limit 10
+```
 
 ---
 
@@ -314,31 +337,37 @@ Reads Biome (`biome lint --reporter=json`) or Oxlint (`oxlint --format=json`) ou
 
 Inspects `splint.config.*` discovery and validation, duplicate handler IDs (across custom handlers and presets), detected Biome/Oxlint configs and binaries (including `oxlint-tsgolint` availability for `--oxlint-type-aware`), and read-only CodeGraph index health (supports `--json`). Exits `0` when healthy (including warnings) and `1` when any error-level check fails.
 
+### `splint init [dir]`
+
+Scaffolds `splint.config.ts` (or `splint.config.mts` in CommonJS packages) with your chosen `--preset` (`typescript-boundary`, `anti-slop`, or `anti-slop-strict`) and prints tailored Biome/Oxlint setup commands. Pass `--claude-hook` to safely merge a ratchet-mode `Stop` hook into `.claude/settings.json`, `--dry-run` to preview without writing, or `--force` to overwrite an existing config.
+
 ### Shared Flags
 
-| Flag                     | Description                                                                                  | Default                         |
-| ------------------------ | -------------------------------------------------------------------------------------------- | ------------------------------- |
-| `--config <path>`        | Explicit path to `splint.config.ts/.mjs/.js`                                                 | auto-discovered up to repo root |
-| `--linter <spec>`        | Linter(s) to run: `auto`, `biome`, `oxlint`, or `biome,oxlint` (`rank` / `check` / `doctor`) | `auto` (runs detected configs)  |
-| `--biome-config <path>`  | Override the target repo's `biome.json` (also enables `biome` in `auto` mode)                | repo's own `biome.json`         |
-| `--oxlint-config <path>` | Override `.oxlintrc.json` / `oxlint.config.ts` (also enables `oxlint` in `auto` mode)        | repo's own Oxlint config        |
-| `--oxlint-type-aware`    | Pass `--type-aware` to Oxlint (also enables `oxlint` in `auto` mode)                         | `false`                         |
-| `--from <format>`        | Stdin JSON format for `hydrate` (`auto`, `biome`, `oxlint`)                                  | `auto`                          |
-| `--changed`              | Only scan git-modified and untracked files                                                   | `false`                         |
-| `--diff`                 | Ratchet mode: only report enclosing symbols touched by `git diff` (implies `--changed`)      | `false`                         |
-| `--base <ref>`           | Git base ref for `--changed` / `--diff`                                                      | working tree vs `HEAD`          |
-| `--files <csv>`          | Explicit comma-separated file list to lint                                                   | all files                       |
-| `-l, --limit <n>`        | Cap output to top `n` ranked symbols                                                         | all                             |
-| `--rule <id>`            | Filter by handler ID or linter rule category                                                 | all                             |
-| `--min-callers <n>`      | Require at least `n` effective callers                                                       | `0`                             |
-| `--file <substring>`     | Only include files matching `<substring>`                                                    | all                             |
-| `--exclude <patterns>`   | Comma-separated or repeatable path globs/prefixes to exclude                                 | none                            |
-| `--unmatched`            | Only include diagnostics matching no handler and emit starter `defineHandler` snippets       | `false`                         |
-| `--include-test-callers` | Include test-file callers in blast-radius scoring                                            | `false`                         |
-| `--hook claude`          | Emit Claude Code `Stop` hook block JSON (`check` / `hydrate`)                                | off                             |
-| `--fail-on-warnings`     | Treat warning-level diagnostics as blocking (exit `1` / block Stop hook)                     | `false`                         |
-| `--exit-zero`            | Exit with code `0` even when actionable diagnostics remain (`check` / `hydrate`)             | `false` (exits `1` on errors)   |
-| `--fail-on-violations`   | Exit with code `1` when blocking diagnostics remain (`rank`)                                 | `false`                         |
+| Flag                     | Description                                                                                  | Default                        |
+| ------------------------ | -------------------------------------------------------------------------------------------- | ------------------------------ |
+| `--config <path>`        | Explicit path to `splint.config.ts/.mjs/.js`                                                 | auto-discovered up to `.git`   |
+| `--linter <spec>`        | Linter(s) to run: `auto`, `biome`, `oxlint`, or `biome,oxlint` (`rank` / `check` / `doctor`) | `auto` (runs detected configs) |
+| `--biome-config <path>`  | Override the target repo's `biome.json` (also enables `biome` in `auto` mode)                | repo's own `biome.json`        |
+| `--oxlint-config <path>` | Override `.oxlintrc.json` / `oxlint.config.ts` (also enables `oxlint` in `auto` mode)        | repo's own Oxlint config       |
+| `--oxlint-type-aware`    | Pass `--type-aware` to Oxlint (also enables `oxlint` in `auto` mode)                         | `false`                        |
+| `--from <format>`        | Stdin JSON format for `hydrate` (`auto`, `biome`, `oxlint`)                                  | `auto`                         |
+| `--changed`              | Only scan git-modified and untracked files                                                   | `false`                        |
+| `--diff`                 | Ratchet mode: only report enclosing symbols touched by `git diff` (implies `--changed`)      | `false`                        |
+| `--base <ref>`           | Git base ref for `--changed` / `--diff`                                                      | working tree vs `HEAD`         |
+| `--files <csv>`          | Explicit comma-separated file list to lint                                                   | all files                      |
+| `-l, --limit <n>`        | Cap output to top `n` ranked symbols                                                         | all                            |
+| `--max-chars <n>`        | Cap Markdown output to at most `n` chars by packing complete top-ranked symbol packets       | unlimited                      |
+| `--rule <id>`            | Filter by handler ID or linter rule category                                                 | all                            |
+| `--min-callers <n>`      | Require at least `n` effective callers                                                       | `0`                            |
+| `--file <substring>`     | Only include files matching `<substring>`                                                    | all                            |
+| `--exclude <patterns>`   | Comma-separated or repeatable path globs/prefixes to exclude                                 | none                           |
+| `--unmatched`            | Only include diagnostics matching no handler and emit starter `defineHandler` snippets       | `false`                        |
+| `--include-test-callers` | Include test-file callers in blast-radius scoring                                            | `false`                        |
+| `-q, --quiet`            | Suppress interactive stderr progress messages                                                | `false`                        |
+| `--hook claude`          | Emit Claude Code `Stop` hook block JSON (`check` / `hydrate`)                                | off                            |
+| `--fail-on-warnings`     | Treat warning-level diagnostics as blocking (exit `1` / block Stop hook)                     | `false`                        |
+| `--exit-zero`            | Exit with code `0` even when actionable diagnostics remain (`check` / `hydrate`)             | `false` (exits `1` on errors)  |
+| `--fail-on-violations`   | Exit with code `1` when blocking diagnostics remain (`rank`)                                 | `false`                        |
 
 ---
 

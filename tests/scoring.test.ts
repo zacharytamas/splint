@@ -559,6 +559,21 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
         assert.isFalse(generatedRegex.test(collidingPluginDiag.diagnostic.message))
         assert.isTrue(scaffolding.includes('id: "repo/avoid-calling-foo"'))
         assert.isTrue(scaffolding.includes('id: "repo/avoid-calling-foo-2"'))
+
+        // --max-chars budget packs complete packets without breaking fences and respects budget
+        const fullMd = formatter.formatAgentMarkdown(report)
+        const tightBudget = Math.max(400, Math.floor(fullMd.length * 0.7))
+        const budgetedMd = formatter.formatAgentMarkdown(report, undefined, {
+          maxChars: tightBudget,
+        })
+        assert.isTrue(budgetedMd.length <= tightBudget)
+        assert.isTrue(budgetedMd.includes("--max-chars"))
+
+        // Plain leaderboard has zero ANSI escapes; color: true adds ANSI styling
+        const plainBoard = formatter.formatLeaderboard(report)
+        const coloredBoard = formatter.formatLeaderboard(report, undefined, { color: true })
+        assert.isFalse(plainBoard.includes("\x1b["))
+        assert.isTrue(coloredBoard.includes("\x1b["))
       }).pipe(Effect.provide(ReportFormatter.layer)),
   )
 })

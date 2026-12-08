@@ -942,6 +942,56 @@ describe("end-to-end splint analysis", () => {
           const doctorErr = yield* runCliWithStdin(["doctor", extDir])
           assert.strictEqual(doctorErr.exitCode, 1)
           assert.isTrue(doctorErr.stdout.includes("[ERR]  Config:"))
+
+          // `splint check --max-chars` respects character budget and rejects non-positive values
+          const fullCheck = yield* runCliWithStdin([
+            "check",
+            "fixtures/sample-app",
+            "--format",
+            "agent-md",
+            "--exit-zero",
+          ])
+          assert.strictEqual(fullCheck.exitCode, 0)
+          const budget = Math.floor(fullCheck.stdout.length / 2)
+          const budgetedCheck = yield* runCliWithStdin([
+            "check",
+            "fixtures/sample-app",
+            "--format",
+            "agent-md",
+            "--max-chars",
+            String(budget),
+            "--exit-zero",
+          ])
+          assert.strictEqual(budgetedCheck.exitCode, 0)
+          assert.isTrue(budgetedCheck.stdout.trimEnd().length <= budget)
+          assert.isTrue(budgetedCheck.stdout.includes("--max-chars"))
+
+          const badMaxChars = yield* runCliWithStdin([
+            "check",
+            "fixtures/sample-app",
+            "--max-chars",
+            "0",
+          ])
+          assert.strictEqual(badMaxChars.exitCode, 2)
+          assert.isTrue(badMaxChars.stderr.includes("Error [ConfigError]:"))
+
+          // `splint init` scaffolds a fresh repo that immediately passes `splint doctor`
+          const initDir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-cli-init-" })
+          yield* fs.makeDirectory(path.join(initDir, ".git"), { recursive: true })
+          yield* fs.writeFileString(
+            path.join(initDir, "package.json"),
+            JSON.stringify({ name: "cli-init-app", type: "module" }, null, 2),
+          )
+          yield* fs.writeFileString(
+            path.join(initDir, "biome.json"),
+            JSON.stringify({ root: true, linter: { enabled: true } }, null, 2),
+          )
+          const initRes = yield* runCliWithStdin(["init", initDir, "--claude-hook", "--json"])
+          assert.strictEqual(initRes.exitCode, 0)
+          assert.isTrue(initRes.stdout.includes('"action": "created"'))
+          const postInitDoctor = yield* runCliWithStdin(["doctor", initDir, "--json"])
+          assert.strictEqual(postInitDoctor.exitCode, 0)
+          assert.isTrue(postInitDoctor.stdout.includes('"ok": true'))
         }),
       ).pipe(Effect.provide(LiveLayer)),
   )
