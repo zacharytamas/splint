@@ -1119,6 +1119,31 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
             ["RATIONALE", 11, "real JSX comment after multiline attribute"],
           ],
         )
+
+        const postfixLines = [
+          "export function math(n: number, obj: { readonly return: number; readonly if: (v: number) => number }) {",
+          "  const half = n++ / 2; const text = `",
+          "// WHY: inside template after postfix ++ division",
+          "`",
+          "  const other = n-- / 2 / obj.return / obj.if(1)",
+          "  // WHY: real comment after postfix division and template",
+          "  return half + other + text.length",
+          "}",
+        ]
+        const mathSym = new SymbolRef({
+          id: "fn:math",
+          name: "math",
+          qualifiedName: "math",
+          kind: "function",
+          filePath: "src/math.ts",
+          startLine: 1,
+          endLine: 8,
+          signature: null,
+        })
+        assert.deepStrictEqual(
+          extractRationaleNotes(postfixLines, mathSym).map((n) => [n.tag, n.line, n.text]),
+          [["WHY", 6, "real comment after postfix division and template"]],
+        )
       }),
   )
 
