@@ -63,7 +63,7 @@ describe("splint init", () => {
           const contentAfterForce = yield* fs.readFileString(path.join(esmDir, "splint.config.ts"))
           assert.isTrue(contentAfterForce.includes("presets.antiSlopStrict()"))
 
-          // --claude-hook preserves existing keys and hooks in .claude/settings.json and is idempotent
+          // --claude-hook preserves existing keys, PreToolUse hooks, AND prompt-type Stop hooks (no `command` field)
           yield* fs.makeDirectory(path.join(esmDir, ".claude"), { recursive: true })
           const settingsPath = path.join(esmDir, ".claude", "settings.json")
           yield* fs.writeFileString(
@@ -73,6 +73,9 @@ describe("splint init", () => {
                 permissions: { allow: ["Read"] },
                 hooks: {
                   PreToolUse: [{ hooks: [{ type: "command", command: "echo pre" }] }],
+                  Stop: [
+                    { hooks: [{ type: "prompt", prompt: "Check git diff before finishing." }] },
+                  ],
                 },
               },
               null,
@@ -88,6 +91,8 @@ describe("splint init", () => {
           const mergedRaw = yield* fs.readFileString(settingsPath)
           assert.isTrue(mergedRaw.includes('"permissions"'))
           assert.isTrue(mergedRaw.includes('"PreToolUse"'))
+          assert.isTrue(mergedRaw.includes('"type": "prompt"'))
+          assert.isTrue(mergedRaw.includes("Check git diff before finishing."))
           assert.isTrue(
             mergedRaw.includes("pnpm exec splint check . --changed --diff --hook claude"),
           )
@@ -101,6 +106,26 @@ describe("splint init", () => {
             "already-configured",
           )
 
+          // Distinguishes JSON syntax errors from settings structure mismatches
+          const badJsonDir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-init-badjson-" })
+          yield* fs.makeDirectory(path.join(badJsonDir, ".claude"), { recursive: true })
+          yield* fs.writeFileString(path.join(badJsonDir, ".claude", "settings.json"), "{not json")
+          const syntaxErr = yield* runInit(badJsonDir, { claudeHook: true }).pipe(
+            Effect.provide(esmLayer),
+            Effect.match({ onFailure: (err) => err.message, onSuccess: () => "" }),
+          )
+          assert.isTrue(syntaxErr.includes("Invalid JSON syntax"))
+
+          yield* fs.writeFileString(
+            path.join(badJsonDir, ".claude", "settings.json"),
+            JSON.stringify({ hooks: { Stop: "not-an-array" } }),
+          )
+          const schemaErr = yield* runInit(badJsonDir, { claudeHook: true }).pipe(
+            Effect.provide(esmLayer),
+            Effect.match({ onFailure: (err) => err.message, onSuccess: () => "" }),
+          )
+          assert.isTrue(schemaErr.includes("Unexpected settings structure"))
+
           // Formatter & JSON round-trip
           const text = formatInitReport(withHook)
           assert.isTrue(text.includes("SPLINT INIT"))
@@ -108,20 +133,41 @@ describe("splint init", () => {
           const decoded = yield* decodeInitJson(formatInitReportJson(withHook))
           assert.strictEqual(decoded.packageManager, "pnpm")
 
-          // 2. CommonJS repo without `"type": "module"` creates splint.config.mts
+          // 2. CommonJS repo without `"type": "module"` creates splint.config.mts & uses matching Oxlint helper when no linter detected
           const cjsDir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-init-cjs-" })
           yield* fs.makeDirectory(path.join(cjsDir, ".git"), { recursive: true })
           yield* fs.writeFileString(
             path.join(cjsDir, "package.json"),
             JSON.stringify({ name: "cjs-app" }, null, 2),
           )
+          const noLinterLayer = LinterService.layerMock([], []).pipe(
+            Layer.provideMerge(NodeServices.layer),
+          )
           const cjsReport = yield* runInit(cjsDir, { preset: "typescript-boundary" }).pipe(
-            Effect.provide(esmLayer),
+            Effect.provide(noLinterLayer),
           )
           assert.strictEqual(cjsReport.files[0]?.path, path.join(cjsDir, "splint.config.mts"))
+          assert.isTrue(
+            cjsReport.nextSteps.some((step) => step.includes("oxlintConfigs.typescriptBoundary()")),
+          )
           const loadedCjs = yield* loadSplintConfig(cjsDir)
           assert.strictEqual(loadedCjs.configPath, path.join(cjsDir, "splint.config.mts"))
           assert.strictEqual(loadedCjs.config.presets?.[0]?.name, "typescript-boundary")
+
+          // 3. Monorepo subdir skips when ancestor config exists and writes .claude/settings.json at git root
+          const monoPkgDir = path.join(esmDir, "packages", "api")
+          yield* fs.makeDirectory(monoPkgDir, { recursive: true })
+          const monoReport = yield* runInit(monoPkgDir, { claudeHook: true }).pipe(
+            Effect.provide(esmLayer),
+          )
+          assert.strictEqual(monoReport.files[0]?.action, "skipped-exists")
+          assert.strictEqual(monoReport.files[0]?.path, path.join(esmDir, "splint.config.ts"))
+          assert.isTrue(monoReport.files[0]?.note?.includes("Inherited from ancestor") === true)
+          assert.strictEqual(
+            monoReport.files[1]?.path,
+            path.join(esmDir, ".claude", "settings.json"),
+          )
+          assert.strictEqual(monoReport.files[1]?.action, "already-configured")
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   )

@@ -218,7 +218,7 @@ const findConfigInDirectory = Effect.fnUntraced(function* (
   return null
 })
 
-const findGitRepoRoot = Effect.fnUntraced(function* (
+export const findGitRepoRoot = Effect.fnUntraced(function* (
   startDir: string,
 ): Effect.fn.Return<string | null, never, FileSystem.FileSystem | Path.Path> {
   const fs = yield* FileSystem.FileSystem
@@ -239,7 +239,7 @@ const findGitRepoRoot = Effect.fnUntraced(function* (
   }
 })
 
-const discoverSplintConfigPath = Effect.fnUntraced(function* (
+export const discoverSplintConfigPath = Effect.fnUntraced(function* (
   resolvedDir: string,
 ): Effect.fn.Return<string | null, never, FileSystem.FileSystem | Path.Path> {
   const path = yield* Path.Path

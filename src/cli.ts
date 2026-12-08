@@ -6,7 +6,7 @@ import { Console, Effect, Layer, Option, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { parseExcludePatterns } from "./configLoader.js"
 import { formatDoctorReport, formatDoctorReportJson, runDoctor } from "./doctor.js"
-import { ConfigError, type SplintReport } from "./domain.js"
+import type { SplintReport } from "./domain.js"
 import { formatInitReport, formatInitReportJson, runInit } from "./init.js"
 import { analyzeRepository, hydrateFromLinterJson } from "./pipeline.js"
 import { countBlockingDiagnostics, filterSplintReport } from "./scoring.js"
@@ -241,8 +241,12 @@ const unmatchedFlag = Flag.Boolean("unmatched").pipe(
 )
 
 const maxCharsFlag = Flag.Int("max-chars").pipe(
+  Flag.filter(
+    (value) => value > 0,
+    (value) => `Expected a positive integer for --max-chars, received ${value}`,
+  ),
   Flag.withDescription(
-    "Cap Markdown output to at most N characters by packing complete top-ranked symbol packets",
+    "Cap Markdown output (agent-md / --hook claude) to at most N characters by packing complete top-ranked symbol packets",
   ),
   Flag.optional,
 )
@@ -253,8 +257,14 @@ const quietFlag = Flag.Boolean("quiet").pipe(
   Flag.withDefault(false),
 )
 
-const shouldUseColor = (): boolean =>
-  process.stdout.isTTY === true && process.env.NO_COLOR === undefined && process.env.TERM !== "dumb"
+const shouldUseColor = (): boolean => {
+  const noColor = process.env.NO_COLOR
+  return (
+    process.stdout.isTTY === true &&
+    (noColor === undefined || noColor === "") &&
+    process.env.TERM !== "dumb"
+  )
+}
 
 const withTtyStatus = <A, E, R>(
   message: string,
@@ -276,19 +286,55 @@ const withTtyStatus = <A, E, R>(
   )
 }
 
-const validateMaxChars = (
-  value: number | undefined,
-): Effect.Effect<number | undefined, ConfigError> => {
-  if (value !== undefined && value <= 0) {
-    return Effect.fail(
-      new ConfigError({
-        message: "Invalid `--max-chars` value: expected a positive integer.",
-        configPath: "<cli>",
-      }),
+const runClaudeHookMode = <E extends { readonly _tag: string; readonly message: string }, R>(
+  hookLabel: string,
+  runReport: Effect.Effect<SplintReport, E, R>,
+  options: {
+    readonly rule: string | undefined
+    readonly minCallers: number | undefined
+    readonly file: string | undefined
+    readonly includeTestCallers: boolean
+    readonly unmatched: boolean
+    readonly limit: number | undefined
+    readonly maxChars: number | undefined
+    readonly scopedToChanges?: boolean | undefined
+    readonly failOnWarnings: boolean
+  },
+): Effect.Effect<void, never, R | ReportFormatter> =>
+  Effect.gen(function* () {
+    const formatter = yield* ReportFormatter
+    if (options.unmatched) {
+      const summary = `${hookLabel} skipped: \`--unmatched\` is a handler-discovery flag and cannot be combined with \`--hook claude\`.`
+      yield* Console.error(summary)
+      yield* Console.log(formatter.formatClaudeHookNotice(summary))
+      return
+    }
+    const maybeReport = yield* runReport.pipe(
+      Effect.catch((err) =>
+        Effect.gen(function* () {
+          const summary = `${hookLabel} skipped due to ${err._tag}: ${err.message}`
+          yield* Console.error(summary)
+          yield* Console.log(formatter.formatClaudeHookNotice(summary))
+          return null
+        }),
+      ),
     )
-  }
-  return Effect.succeed(value)
-}
+    if (maybeReport === null) {
+      return
+    }
+    const report = filterSplintReport(maybeReport, {
+      rule: options.rule,
+      minCallers: options.minCallers,
+      file: options.file,
+      includeTestCallers: options.includeTestCallers,
+    })
+    yield* emitClaudeHookReport(report, {
+      limit: options.limit,
+      maxChars: options.maxChars,
+      scopedToChanges: options.scopedToChanges,
+      failOnWarnings: options.failOnWarnings,
+    })
+  })
 
 const emitReport = Effect.fnUntraced(function* (
   report: SplintReport,
@@ -541,8 +587,7 @@ const checkCommand = Command.make(
     const excludePatterns = parseExcludePatterns(exclude)
     const explicitFiles = Option.map(files, (raw) => parseExcludePatterns([raw]))
 
-    const runAnalysis = validateMaxChars(Option.getOrUndefined(maxChars)).pipe(
-      Effect.andThen(parseLinterOption(linter)),
+    const runAnalysis = parseLinterOption(linter).pipe(
       Effect.flatMap((parsedLinters) =>
         analyzeRepository(dir, {
           splintConfigPath: Option.getOrUndefined(config),
@@ -561,33 +606,12 @@ const checkCommand = Command.make(
     )
 
     if (hookMode === "claude") {
-      if (unmatched) {
-        const summary =
-          "Splint Stop hook skipped: `--unmatched` is a handler-discovery flag and cannot be combined with `--hook claude`."
-        yield* Console.error(summary)
-        yield* Console.log(formatter.formatClaudeHookNotice(summary))
-        return
-      }
-      const maybeReport = yield* runAnalysis.pipe(
-        Effect.catch((err) =>
-          Effect.gen(function* () {
-            const summary = `Splint Stop hook skipped due to ${err._tag}: ${err.message}`
-            yield* Console.error(summary)
-            yield* Console.log(formatter.formatClaudeHookNotice(summary))
-            return null
-          }),
-        ),
-      )
-      if (maybeReport === null) {
-        return
-      }
-      const report = filterSplintReport(maybeReport, {
+      yield* runClaudeHookMode("Splint Stop hook", runAnalysis, {
         rule: Option.getOrUndefined(rule),
         minCallers: Option.getOrUndefined(minCallers),
         file: Option.getOrUndefined(file),
         includeTestCallers,
-      })
-      yield* emitClaudeHookReport(report, {
+        unmatched,
         limit: Option.getOrUndefined(limit),
         maxChars: Option.getOrUndefined(maxChars),
         scopedToChanges: changed || diff,
@@ -707,45 +731,20 @@ const hydrateCommand = Command.make(
     }
     const excludePatterns = parseExcludePatterns(exclude)
 
-    const runHydrate = validateMaxChars(Option.getOrUndefined(maxChars)).pipe(
-      Effect.andThen(
-        hydrateFromLinterJson(dir, rawJson, {
-          splintConfigPath: Option.getOrUndefined(config),
-          format: from,
-          exclude: excludePatterns,
-          includeTestCallers,
-        }),
-      ),
-    )
+    const runHydrate = hydrateFromLinterJson(dir, rawJson, {
+      splintConfigPath: Option.getOrUndefined(config),
+      format: from,
+      exclude: excludePatterns,
+      includeTestCallers,
+    })
 
     if (hookMode === "claude") {
-      if (unmatched) {
-        const summary =
-          "Splint hydrate hook skipped: `--unmatched` is a handler-discovery flag and cannot be combined with `--hook claude`."
-        yield* Console.error(summary)
-        yield* Console.log(formatter.formatClaudeHookNotice(summary))
-        return
-      }
-      const maybeReport = yield* runHydrate.pipe(
-        Effect.catch((err) =>
-          Effect.gen(function* () {
-            const summary = `Splint hydrate hook skipped due to ${err._tag}: ${err.message}`
-            yield* Console.error(summary)
-            yield* Console.log(formatter.formatClaudeHookNotice(summary))
-            return null
-          }),
-        ),
-      )
-      if (maybeReport === null) {
-        return
-      }
-      const report = filterSplintReport(maybeReport, {
+      yield* runClaudeHookMode("Splint hydrate hook", runHydrate, {
         rule: Option.getOrUndefined(rule),
         minCallers: Option.getOrUndefined(minCallers),
         file: Option.getOrUndefined(file),
         includeTestCallers,
-      })
-      yield* emitClaudeHookReport(report, {
+        unmatched,
         limit: Option.getOrUndefined(limit),
         maxChars: Option.getOrUndefined(maxChars),
         failOnWarnings,

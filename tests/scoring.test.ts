@@ -560,7 +560,10 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
         assert.isTrue(scaffolding.includes('id: "repo/avoid-calling-foo"'))
         assert.isTrue(scaffolding.includes('id: "repo/avoid-calling-foo-2"'))
 
-        // --max-chars budget packs complete packets without breaking fences and respects budget
+        // --max-chars budget packs complete packets with balanced code fences, header-only fallback, and hard clip
+        const countFenceLines = (mdText: string): number =>
+          mdText.split("\n").filter((line) => line.trim().startsWith("```")).length
+
         const fullMd = formatter.formatAgentMarkdown(report)
         const tightBudget = Math.max(400, Math.floor(fullMd.length * 0.7))
         const budgetedMd = formatter.formatAgentMarkdown(report, undefined, {
@@ -568,6 +571,31 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
         })
         assert.isTrue(budgetedMd.length <= tightBudget)
         assert.isTrue(budgetedMd.includes("--max-chars"))
+        assert.strictEqual(countFenceLines(budgetedMd) % 2, 0)
+
+        // Header-only fallback when budget fits the header but not packet #1
+        const headerOnlyBudget = 950
+        const headerOnlyMd = formatter.formatAgentMarkdown(report, undefined, {
+          maxChars: headerOnlyBudget,
+        })
+        assert.isTrue(headerOnlyMd.length <= headerOnlyBudget)
+        assert.isTrue(headerOnlyMd.includes("--max-chars"))
+        assert.strictEqual(countFenceLines(headerOnlyMd) % 2, 0)
+
+        // Ultra-small budget triggers hard clip and strictly stays within budget
+        const tinyBudget = 120
+        const tinyMd = formatter.formatAgentMarkdown(report, undefined, {
+          maxChars: tinyBudget,
+        })
+        assert.isTrue(tinyMd.length <= tinyBudget)
+
+        // Hook mode honors maxChars budget
+        const hookBudgeted = formatter.formatClaudeHook(report, undefined, {
+          maxChars: tightBudget,
+        })
+        const hookBudgetedPayload = yield* decodeClaudeHook(hookBudgeted)
+        assert.strictEqual(hookBudgetedPayload.decision, "block")
+        assert.isTrue(hookBudgetedPayload.reason.includes("--max-chars"))
 
         // Plain leaderboard has zero ANSI escapes; color: true adds ANSI styling
         const plainBoard = formatter.formatLeaderboard(report)

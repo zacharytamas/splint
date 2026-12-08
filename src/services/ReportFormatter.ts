@@ -119,6 +119,9 @@ const sliceReport = (report: SplintReport, limit?: number): SplintReport => {
   })
 }
 
+const HIGH_SCORE_COLOR_THRESHOLD = 20
+const ELEVATED_SCORE_COLOR_THRESHOLD = 10
+
 const ansi = (text: string, code: string, enabled: boolean): string =>
   enabled ? `\x1b[${code}m${text}\x1b[0m` : text
 
@@ -196,7 +199,12 @@ const renderLeaderboard = (
   lines.push(ansi("-".repeat(Math.min(120, header.length + 18)), "2", color))
 
   for (const row of rows) {
-    const scoreCode = row.scoreNum >= 20 ? "1;31" : row.scoreNum >= 10 ? "1;33" : "1"
+    const scoreCode =
+      row.scoreNum >= HIGH_SCORE_COLOR_THRESHOLD
+        ? "1;31"
+        : row.scoreNum >= ELEVATED_SCORE_COLOR_THRESHOLD
+          ? "1;33"
+          : "1"
     lines.push(
       [
         ansi(padRight(row.rank, colRank), "36", color),
@@ -604,14 +612,26 @@ const renderAgentMarkdown = (
       ? Math.min(Math.max(0, limit), report.packets.length)
       : report.packets.length
 
-  // Greedily pack the largest number of complete symbol packets (preserving valid Markdown fences
-  // and pruned Rule Guide / Shared Reference Evidence) that fits inside `maxChars`.
-  for (let count = initialCount - 1; count >= 1; count -= 1) {
-    const notice = `> **Output truncated to fit \`--max-chars ${maxChars}\`:** showing top ${count} of ${report.packets.length} symbol(s). Re-run with \`--limit ${count}\`, \`--changed --diff\`, or a higher \`--max-chars\`.`
-    const candidate = renderAgentMarkdownCore(report, count, notice)
+  // Binary-search the largest number of complete symbol packets (preserving valid Markdown fences
+  // and pruned Rule Guide / Shared Reference Evidence) that fits inside `maxChars` in O(log n) renders.
+  let lo = 1
+  let hi = initialCount - 1
+  let bestCandidate: string | null = null
+
+  while (lo <= hi) {
+    const mid = Math.floor((lo + hi) / 2)
+    const notice = `> **Output truncated to fit \`--max-chars ${maxChars}\`:** showing top ${mid} of ${report.packets.length} symbol(s). Re-run with \`--limit ${mid}\`, \`--changed --diff\`, or a higher \`--max-chars\`.`
+    const candidate = renderAgentMarkdownCore(report, mid, notice)
     if (candidate.length <= maxChars) {
-      return candidate
+      bestCandidate = candidate
+      lo = mid + 1
+    } else {
+      hi = mid - 1
     }
+  }
+
+  if (bestCandidate !== null) {
+    return bestCandidate
   }
 
   const fallbackNotice = `> **Output truncated to fit \`--max-chars ${maxChars}\`:** top symbol packet exceeded budget (${report.packets.length} symbol(s) omitted). Re-run with \`--limit 1\` or a higher \`--max-chars\`.`

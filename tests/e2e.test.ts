@@ -972,8 +972,22 @@ describe("end-to-end splint analysis", () => {
             "--max-chars",
             "0",
           ])
-          assert.strictEqual(badMaxChars.exitCode, 2)
-          assert.isTrue(badMaxChars.stderr.includes("Error [ConfigError]:"))
+          assert.isTrue(badMaxChars.exitCode !== 0)
+          assert.isTrue(badMaxChars.stderr.includes("Expected a positive integer for --max-chars"))
+
+          // Invalid `--max-chars 0` also fails at parse time in `--hook claude` mode (never silently skipped with exit 0)
+          const badHookMaxChars = yield* runCliWithStdin([
+            "check",
+            "fixtures/sample-app",
+            "--hook",
+            "claude",
+            "--max-chars",
+            "0",
+          ])
+          assert.isTrue(badHookMaxChars.exitCode !== 0)
+          assert.isTrue(
+            badHookMaxChars.stderr.includes("Expected a positive integer for --max-chars"),
+          )
 
           // `splint init` scaffolds a fresh repo that immediately passes `splint doctor`
           const initDir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-cli-init-" })

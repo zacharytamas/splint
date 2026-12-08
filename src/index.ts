@@ -1,6 +1,13 @@
 // Config authoring API
 
-export * from "./configLoader.js"
+export {
+  DEFAULT_CONFIG_LABEL,
+  defaultSplintConfig,
+  type LoadedSplintConfig,
+  loadSplintConfig,
+  normalizeLinterEntries,
+  parseExcludePatterns,
+} from "./configLoader.js"
 export {
   DoctorCheck,
   DoctorCheckStatus,

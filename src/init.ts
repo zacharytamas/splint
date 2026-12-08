@@ -1,4 +1,5 @@
 import { Effect, FileSystem, Path, Schema } from "effect"
+import { discoverSplintConfigPath, findGitRepoRoot } from "./configLoader.js"
 import { ConfigError, LinterKind } from "./domain.js"
 import { LinterService } from "./services/LinterService.js"
 
@@ -61,7 +62,7 @@ const decodePackageJsonType = Schema.decodeUnknownOption(
 const ClaudeHookCommandSchema = Schema.StructWithRest(
   Schema.Struct({
     type: Schema.String,
-    command: Schema.String,
+    command: Schema.optional(Schema.String),
   }),
   [Schema.Record(Schema.String, Schema.Json)],
 )
@@ -87,52 +88,39 @@ const ClaudeSettingsSchema = Schema.StructWithRest(
   [Schema.Record(Schema.String, Schema.Json)],
 )
 
-const decodeClaudeSettings = Schema.decodeUnknownEffect(Schema.fromJsonString(ClaudeSettingsSchema))
+const decodeRawJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))
+const decodeClaudeSettingsValue = Schema.decodeUnknownEffect(ClaudeSettingsSchema)
 const encodeClaudeSettings = Schema.encodeSync(
   Schema.fromJsonString(ClaudeSettingsSchema, { space: 2 }),
 )
 const encodeInitReportJson = Schema.encodeSync(Schema.fromJsonString(InitReport, { space: 2 }))
 
-const CONFIG_CANDIDATES = [
-  "splint.config.ts",
-  "splint.config.mts",
-  "splint.config.mjs",
-  "splint.config.js",
-] as const
+const LOCKFILE_PM_PAIRS: ReadonlyArray<readonly [string, PackageManagerKind]> = [
+  ["pnpm-lock.yaml", "pnpm"],
+  ["bun.lock", "bun"],
+  ["bun.lockb", "bun"],
+  ["yarn.lock", "yarn"],
+  ["package-lock.json", "npm"],
+]
 
 const detectPackageManager = Effect.fnUntraced(function* (
   resolvedTarget: string,
+  stopDir: string,
 ): Effect.fn.Return<PackageManagerKind, never, FileSystem.FileSystem | Path.Path> {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   let current = resolvedTarget
 
   while (true) {
-    if (
-      yield* fs.exists(path.join(current, "pnpm-lock.yaml")).pipe(Effect.orElseSucceed(() => false))
-    ) {
-      return "pnpm"
-    }
-    if (
-      (yield* fs.exists(path.join(current, "bun.lock")).pipe(Effect.orElseSucceed(() => false))) ||
-      (yield* fs.exists(path.join(current, "bun.lockb")).pipe(Effect.orElseSucceed(() => false)))
-    ) {
-      return "bun"
-    }
-    if (yield* fs.exists(path.join(current, "yarn.lock")).pipe(Effect.orElseSucceed(() => false))) {
-      return "yarn"
-    }
-    if (
-      yield* fs
-        .exists(path.join(current, "package-lock.json"))
+    for (const [lockfile, pm] of LOCKFILE_PM_PAIRS) {
+      const exists = yield* fs
+        .exists(path.join(current, lockfile))
         .pipe(Effect.orElseSucceed(() => false))
-    ) {
-      return "npm"
+      if (exists) {
+        return pm
+      }
     }
-    const hasGit = yield* fs
-      .exists(path.join(current, ".git"))
-      .pipe(Effect.orElseSucceed(() => false))
-    if (hasGit) {
+    if (current === stopDir) {
       return "npm"
     }
     const parent = path.dirname(current)
@@ -158,16 +146,28 @@ const execPrefixFor = (pm: PackageManagerKind): "pnpm exec" | "yarn" | "bunx" | 
 
 const isEsmPackage = Effect.fnUntraced(function* (
   resolvedTarget: string,
+  stopDir: string,
 ): Effect.fn.Return<boolean, never, FileSystem.FileSystem | Path.Path> {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
-  const pkgPath = path.join(resolvedTarget, "package.json")
-  const raw = yield* fs.readFileString(pkgPath).pipe(Effect.orElseSucceed(() => null))
-  if (raw === null) {
-    return true
+  let current = resolvedTarget
+
+  while (true) {
+    const pkgPath = path.join(current, "package.json")
+    const raw = yield* fs.readFileString(pkgPath).pipe(Effect.orElseSucceed(() => null))
+    if (raw !== null) {
+      const decoded = decodePackageJsonType(raw)
+      return decoded._tag === "Some" && decoded.value.type === "module"
+    }
+    if (current === stopDir) {
+      return true
+    }
+    const parent = path.dirname(current)
+    if (parent === current) {
+      return true
+    }
+    current = parent
   }
-  const decoded = decodePackageJsonType(raw)
-  return decoded._tag === "Some" && decoded.value.type === "module"
 })
 
 const presetCallExpression = (
@@ -204,11 +204,15 @@ const buildNextSteps = (
   claudeHookConfigured: boolean,
 ): ReadonlyArray<string> => {
   const exec = execPrefixFor(pm)
+  const oxHelper =
+    preset === "typescript-boundary"
+      ? "oxlintConfigs.typescriptBoundary()"
+      : "oxlintConfigs.antiSlop()"
   const steps: Array<string> = []
 
   if (detectedLinters.length === 0) {
     steps.push(
-      `Add a Biome (\`biome.json\`) or Oxlint (\`oxlint.config.ts\`) config extending \`@zacharytamas/splint/configs/${preset}\` (Biome) or \`oxlintConfigs.antiSlop()\` (Oxlint).`,
+      `Add a Biome (\`biome.json\`) or Oxlint (\`oxlint.config.ts\`) config extending \`@zacharytamas/splint/configs/${preset}\` (Biome) or \`${oxHelper}\` (Oxlint).`,
     )
   } else {
     if (detectedLinters.includes("biome")) {
@@ -217,10 +221,6 @@ const buildNextSteps = (
       )
     }
     if (detectedLinters.includes("oxlint")) {
-      const oxHelper =
-        preset === "typescript-boundary"
-          ? "oxlintConfigs.typescriptBoundary()"
-          : "oxlintConfigs.antiSlop()"
       steps.push(
         `In \`oxlint.config.ts\`, extend \`${oxHelper}\` from \`@zacharytamas/splint/oxlint/configs\`.`,
       )
@@ -239,13 +239,13 @@ const buildNextSteps = (
 }
 
 const configureClaudeHook = Effect.fnUntraced(function* (
-  resolvedTarget: string,
+  claudeRootDir: string,
   pm: PackageManagerKind,
   dryRun: boolean,
 ): Effect.fn.Return<InitFileResult, ConfigError, FileSystem.FileSystem | Path.Path> {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
-  const claudeDir = path.join(resolvedTarget, ".claude")
+  const claudeDir = path.join(claudeRootDir, ".claude")
   const settingsPath = path.join(claudeDir, "settings.json")
   const hookCommand = `${execPrefixFor(pm)} splint check . --changed --diff --hook claude --limit 5`
 
@@ -263,11 +263,20 @@ const configureClaudeHook = Effect.fnUntraced(function* (
       ),
     )
     if (raw.trim().length > 0) {
-      current = yield* decodeClaudeSettings(raw).pipe(
+      const parsedJson = yield* decodeRawJson(raw).pipe(
         Effect.mapError(
           (err) =>
             new ConfigError({
-              message: `Invalid JSON in ${settingsPath}: ${err.message}`,
+              message: `Invalid JSON syntax in ${settingsPath}: ${err.message}`,
+              configPath: settingsPath,
+            }),
+        ),
+      )
+      current = yield* decodeClaudeSettingsValue(parsedJson).pipe(
+        Effect.mapError(
+          (err) =>
+            new ConfigError({
+              message: `Unexpected settings structure in ${settingsPath}: ${err.message}`,
               configPath: settingsPath,
             }),
         ),
@@ -277,7 +286,7 @@ const configureClaudeHook = Effect.fnUntraced(function* (
 
   const existingStops = current.hooks?.Stop ?? []
   const alreadyHasSplint = existingStops.some((group) =>
-    group.hooks.some((entry) => entry.command.includes("splint check")),
+    group.hooks.some((entry) => entry.command?.includes("splint check") === true),
   )
   if (alreadyHasSplint) {
     return new InitFileResult({
@@ -341,7 +350,7 @@ const configureClaudeHook = Effect.fnUntraced(function* (
 
 /**
  * Scaffolds `splint.config.ts` (or `.mts` for CommonJS packages) and optionally merges a
- * Claude Code `Stop` hook into `.claude/settings.json`.
+ * Claude Code `Stop` hook into `.claude/settings.json` (placed at the git repository root when inside a monorepo).
  */
 export const runInit = Effect.fn("splint.init.run")(function* (
   targetDir: string,
@@ -357,39 +366,49 @@ export const runInit = Effect.fn("splint.init.run")(function* (
   const force = options?.force === true
   const wantClaudeHook = options?.claudeHook === true
 
-  const [pm, detectedLinters, esmPackage] = yield* Effect.all([
-    detectPackageManager(resolvedTarget),
+  const gitRoot = yield* findGitRepoRoot(resolvedTarget)
+  const searchStopDir = gitRoot ?? resolvedTarget
+
+  const [pm, detectedLinters, esmPackage, discoveredConfigPath] = yield* Effect.all([
+    detectPackageManager(resolvedTarget, searchStopDir),
     linterService.detectLinters(resolvedTarget),
-    isEsmPackage(resolvedTarget),
+    isEsmPackage(resolvedTarget, searchStopDir),
+    discoverSplintConfigPath(resolvedTarget),
   ])
 
-  let existingConfigPath: string | null = null
-  for (const candidate of CONFIG_CANDIDATES) {
-    const candidatePath = path.join(resolvedTarget, candidate)
-    if (yield* fs.exists(candidatePath).pipe(Effect.orElseSucceed(() => false))) {
-      existingConfigPath = candidatePath
-      break
-    }
-  }
+  const existingInTarget =
+    discoveredConfigPath !== null && path.dirname(discoveredConfigPath) === resolvedTarget
+      ? discoveredConfigPath
+      : null
+  const existingInAncestor =
+    discoveredConfigPath !== null && existingInTarget === null ? discoveredConfigPath : null
 
   const targetConfigPath =
-    existingConfigPath ??
+    existingInTarget ??
     path.join(resolvedTarget, esmPackage ? "splint.config.ts" : "splint.config.mts")
   const files: Array<InitFileResult> = []
 
-  if (existingConfigPath !== null && !force) {
+  if (existingInTarget !== null && !force) {
     files.push(
       new InitFileResult({
-        path: existingConfigPath,
+        path: existingInTarget,
         action: "skipped-exists",
         note: "Already exists (pass --force to overwrite).",
+      }),
+    )
+  } else if (existingInAncestor !== null && !force) {
+    files.push(
+      new InitFileResult({
+        path: existingInAncestor,
+        action: "skipped-exists",
+        note: "Inherited from ancestor directory (pass --force to create a local override in targetDir).",
       }),
     )
   } else if (dryRun) {
     files.push(
       new InitFileResult({
         path: targetConfigPath,
-        action: existingConfigPath !== null ? "would-overwrite" : "would-create",
+        action: existingInTarget !== null ? "would-overwrite" : "would-create",
         note: `Preset: ${presetCallExpression(preset)}`,
       }),
     )
@@ -406,14 +425,14 @@ export const runInit = Effect.fn("splint.init.run")(function* (
     files.push(
       new InitFileResult({
         path: targetConfigPath,
-        action: existingConfigPath !== null ? "overwritten" : "created",
+        action: existingInTarget !== null ? "overwritten" : "created",
         note: `Preset: ${presetCallExpression(preset)}`,
       }),
     )
   }
 
   if (wantClaudeHook) {
-    const hookResult = yield* configureClaudeHook(resolvedTarget, pm, dryRun)
+    const hookResult = yield* configureClaudeHook(searchStopDir, pm, dryRun)
     files.push(hookResult)
   }
 
