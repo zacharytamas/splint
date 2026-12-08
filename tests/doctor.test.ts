@@ -174,6 +174,19 @@ describe("splint doctor", () => {
           assert.strictEqual(tsgoCheck.status, "error")
           assert.isNotNull(tsgoCheck.hint)
           assert.isTrue(tsgoCheck.hint.includes("oxlint-tsgolint"))
+
+          // 5. Missing explicit linter configPath fails with an error instead of reporting ok
+          const missingBiomeConfig = path.join(dir, "does-not-exist.biome.json")
+          const missingConfigReport = yield* runDoctor(dir, {
+            biomeConfigPath: missingBiomeConfig,
+          }).pipe(Effect.provide(makeMockDoctorLayer(["biome"])))
+          assert.strictEqual(missingConfigReport.ok, false)
+          const missingBiomeCheck = missingConfigReport.checks.find((c) => c.id === "linter:biome")
+          assert.isDefined(missingBiomeCheck)
+          assert.strictEqual(missingBiomeCheck.status, "error")
+          assert.isNotNull(missingBiomeCheck.detail)
+          assert.isTrue(missingBiomeCheck.detail.includes("Config file not found"))
+          assert.isTrue(missingBiomeCheck.detail.includes(missingBiomeConfig))
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   )

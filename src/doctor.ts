@@ -81,13 +81,20 @@ const checkLinterBinary = Effect.fnUntraced(function* (
   never,
   ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
 > {
+  const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const adapter = LINTER_ADAPTERS[target.name]
   const checks: Array<DoctorCheck> = []
 
+  const explicitConfigPath =
+    target.configPath !== undefined ? path.resolve(target.configPath) : null
+  const explicitConfigExists =
+    explicitConfigPath !== null
+      ? yield* fs.exists(explicitConfigPath).pipe(Effect.orElseSucceed(() => false))
+      : false
   const effectiveConfigPath =
-    target.configPath !== undefined
-      ? path.resolve(target.configPath)
+    explicitConfigPath !== null
+      ? explicitConfigPath
       : yield* findConfigUpwards(resolvedTarget, adapter.configCandidates)
 
   const resolvedBin = yield* resolveRepoBinaryWithSource(resolvedTarget, adapter.binaryName)
@@ -136,22 +143,35 @@ const checkLinterBinary = Effect.fnUntraced(function* (
         .split(/\r?\n/)
         .map((line) => line.trim())
         .find((line) => line.length > 0) ?? adapter.displayName
-    checks.push(
-      new DoctorCheck({
-        id: `linter:${target.name}`,
-        label: `Linter (${target.name})`,
-        status: effectiveConfigPath !== null ? "ok" : "warn",
-        summary: `${versionLine} (${resolvedBin.source}: ${resolvedBin.path})`,
-        detail:
-          effectiveConfigPath !== null
-            ? `Config: ${effectiveConfigPath}`
-            : `No ${adapter.configCandidates.join(" / ")} found; ${adapter.displayName} defaults will be used.`,
-        hint:
-          effectiveConfigPath === null
-            ? `Add a ${adapter.configCandidates[0]} config file so your IDE and Splint enforce the same rules.`
-            : null,
-      }),
-    )
+    if (explicitConfigPath !== null && !explicitConfigExists) {
+      checks.push(
+        new DoctorCheck({
+          id: `linter:${target.name}`,
+          label: `Linter (${target.name})`,
+          status: "error",
+          summary: `${versionLine} (${resolvedBin.source}: ${resolvedBin.path}) — configured config file not found.`,
+          detail: `Config file not found: ${explicitConfigPath}`,
+          hint: `Check the \`configPath\` for \`${target.name}\` in \`splint.config.ts\` or your \`--${target.name}-config\` flag.`,
+        }),
+      )
+    } else {
+      checks.push(
+        new DoctorCheck({
+          id: `linter:${target.name}`,
+          label: `Linter (${target.name})`,
+          status: effectiveConfigPath !== null ? "ok" : "warn",
+          summary: `${versionLine} (${resolvedBin.source}: ${resolvedBin.path})`,
+          detail:
+            effectiveConfigPath !== null
+              ? `Config: ${effectiveConfigPath}`
+              : `No ${adapter.configCandidates.join(" / ")} found; ${adapter.displayName} defaults will be used.`,
+          hint:
+            effectiveConfigPath === null
+              ? `Add a ${adapter.configCandidates[0]} config file so your IDE and Splint enforce the same rules.`
+              : null,
+        }),
+      )
+    }
   }
 
   if (target.name === "oxlint" && target.typeAware === true) {

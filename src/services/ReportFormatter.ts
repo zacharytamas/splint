@@ -581,8 +581,11 @@ const deriveSuggestedHandlerId = (category: string, handlerId: string): string =
   return `repo/${kebab.length > 0 ? kebab : "custom-rule"}`
 }
 
+const extractFirstLine = (message: string): string =>
+  message.split(/\r?\n/)[0]?.trim() ?? message.trim()
+
 const extractMatchPhrase = (message: string): string => {
-  const firstSentence = message.split(/\r?\n/)[0]?.trim() ?? message.trim()
+  const firstSentence = extractFirstLine(message)
   if (firstSentence.length <= 72) {
     return firstSentence
   }
@@ -591,13 +594,31 @@ const extractMatchPhrase = (message: string): string => {
   return lastSpace >= 24 ? clipped.slice(0, lastSpace) : clipped
 }
 
-const longestCommonPrefix = (a: string, b: string): string => {
-  const maxLen = Math.min(a.length, b.length)
-  let i = 0
-  while (i < maxLen && a[i] === b[i]) {
-    i += 1
+const escapeRegexLiteral = (value: string): string => value.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")
+
+const buildPluginMessageRegexLiteral = (firstLine: string): string => {
+  const tokenPattern = /(`[^`]+`|"[^"]+"|'[^']+')/g
+  let pattern = ""
+  let cursor = 0
+  for (const match of firstLine.matchAll(tokenPattern)) {
+    const start = match.index ?? 0
+    if (start > cursor) {
+      pattern += escapeRegexLiteral(firstLine.slice(cursor, start))
+    }
+    const token = match[0]
+    if (token.startsWith("`")) {
+      pattern += "`[^`]+`"
+    } else if (token.startsWith('"')) {
+      pattern += '"[^"]+"'
+    } else {
+      pattern += "'[^']+'"
+    }
+    cursor = start + token.length
   }
-  return a.slice(0, i).trim()
+  if (cursor < firstLine.length) {
+    pattern += escapeRegexLiteral(firstLine.slice(cursor))
+  }
+  return `/${pattern}/`
 }
 
 const renderUnmatchedScaffolding = (report: SplintReport): string => {
@@ -609,7 +630,7 @@ const renderUnmatchedScaffolding = (report: SplintReport): string => {
       readonly handlerId: string
       readonly sampleLocation: string
       readonly sampleMessage: string
-      commonPrefix: string
+      readonly distinctFirstLines: Set<string>
       count: number
     }
   >()
@@ -624,6 +645,7 @@ const renderUnmatchedScaffolding = (report: SplintReport): string => {
           ? normalizePluginMessageForGrouping(item.diagnostic.message)
           : item.diagnostic.category
       const key = `${item.diagnostic.linter}::${item.diagnostic.category}::${groupDiscriminator}`
+      const firstLine = extractFirstLine(item.diagnostic.message)
       const existing = groups.get(key)
       if (existing === undefined) {
         groups.set(key, {
@@ -632,18 +654,12 @@ const renderUnmatchedScaffolding = (report: SplintReport): string => {
           handlerId: item.handlerId,
           sampleLocation: `${item.diagnostic.filePath}:${item.diagnostic.line}`,
           sampleMessage: item.diagnostic.message,
-          commonPrefix: extractMatchPhrase(item.diagnostic.message),
+          distinctFirstLines: new Set([firstLine]),
           count: 1,
         })
       } else {
         existing.count += 1
-        const nextPrefix = longestCommonPrefix(
-          existing.commonPrefix,
-          extractMatchPhrase(item.diagnostic.message),
-        )
-        if (nextPrefix.length >= 12) {
-          existing.commonPrefix = nextPrefix
-        }
+        existing.distinctFirstLines.add(firstLine)
       }
     }
   }
@@ -679,11 +695,17 @@ const renderUnmatchedScaffolding = (report: SplintReport): string => {
 
   for (const [idx, group] of ordered.entries()) {
     const suggestedId = allocateUniqueId(deriveSuggestedHandlerId(group.category, group.handlerId))
-    const matchPhrase =
-      group.commonPrefix.length > 0 ? group.commonPrefix : extractMatchPhrase(group.sampleMessage)
+    const sampleFirstLine = extractFirstLine(group.sampleMessage)
+    const hasVariableMessage = group.category === "plugin" && group.distinctFirstLines.size > 1
+    const messageMatcherExpr = hasVariableMessage
+      ? buildPluginMessageRegexLiteral(sampleFirstLine)
+      : JSON.stringify(extractMatchPhrase(group.sampleMessage))
+    const titlePhrase = hasVariableMessage
+      ? extractMatchPhrase(normalizePluginMessageForGrouping(sampleFirstLine))
+      : extractMatchPhrase(group.sampleMessage)
     const matchExpr =
       group.category === "plugin"
-        ? `{ linter: ${JSON.stringify(group.linter)}, category: "plugin", message: ${JSON.stringify(matchPhrase)} }`
+        ? `{ linter: ${JSON.stringify(group.linter)}, category: "plugin", message: ${messageMatcherExpr} }`
         : JSON.stringify(group.category)
 
     snippetLines.push(
@@ -694,7 +716,7 @@ const renderUnmatchedScaffolding = (report: SplintReport): string => {
     snippetLines.push(`    match: ${matchExpr},`)
     snippetLines.push("    weight: 2,")
     snippetLines.push("    plan: () => ({")
-    snippetLines.push(`      title: ${JSON.stringify(matchPhrase)},`)
+    snippetLines.push(`      title: ${JSON.stringify(titlePhrase)},`)
     snippetLines.push(
       '      intent: "Explain why this rule matters and what boundary invariant it enforces.",',
     )

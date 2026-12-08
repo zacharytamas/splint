@@ -549,7 +549,14 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
         assert.isTrue(scaffolding.includes("handlers: ["))
         assert.isTrue(scaffolding.includes("defineHandler({"))
         assert.isTrue(scaffolding.includes("// 2 diagnostic(s)"))
-        assert.isTrue(scaffolding.includes('message: "Avoid calling `"'))
+        assert.isTrue(
+          scaffolding.includes("message: /Avoid calling `[^`]+` directly; use the gateway\\./"),
+        )
+        assert.isTrue(scaffolding.includes('message: "Avoid calling `foo()` inside render loops."'))
+        const generatedRegex = /Avoid calling `[^`]+` directly; use the gateway\./
+        assert.isTrue(generatedRegex.test(unmatchedPluginDiagA.diagnostic.message))
+        assert.isTrue(generatedRegex.test(unmatchedPluginDiagB.diagnostic.message))
+        assert.isFalse(generatedRegex.test(collidingPluginDiag.diagnostic.message))
         assert.isTrue(scaffolding.includes('id: "repo/avoid-calling-foo"'))
         assert.isTrue(scaffolding.includes('id: "repo/avoid-calling-foo-2"'))
       }).pipe(Effect.provide(ReportFormatter.layer)),
