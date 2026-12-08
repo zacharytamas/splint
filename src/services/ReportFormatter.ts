@@ -349,8 +349,11 @@ const renderIndirectCallerLines = (packet: RankedSymbolPacket): Array<string> =>
   const unlinked = packet.unlinkedCallSites ?? []
   if (unlinked.length > 0) {
     const count = Math.max(packet.unlinkedCallSiteCount ?? 0, unlinked.length)
+    const matchedName = packet.symbolName.includes(".")
+      ? (packet.symbolName.split(".").at(-1) ?? packet.symbolName)
+      : packet.symbolName
     lines.push(
-      `- *Potential dynamic/unlinked call sites (${count} unlinked reference(s) named \`${packet.symbolName}\` — verify before changing signature):*`,
+      `- *Potential dynamic/unlinked call sites (${count} unlinked reference(s) named \`${matchedName}\` — verify before changing signature):*`,
     )
     for (const ref of unlinked) {
       lines.push(`  - \`${ref.referenceName}\` in \`${ref.filePath}:${ref.line}\``)

@@ -872,6 +872,8 @@ export const mapTransitiveCallers = (params: {
   readonly callerRows: ReadonlyArray<RawCallSiteRow>
   readonly selfId: string
   readonly targetFilePath: string
+  readonly memberName?: string | null | undefined
+  readonly readFileLines?: FileLineReader | undefined
 }): {
   readonly transitiveCallers: ReadonlyArray<TransitiveCallerEdge>
   readonly totalTransitiveProdCallers: number
@@ -879,11 +881,25 @@ export const mapTransitiveCallers = (params: {
   if (params.impact === undefined) {
     return { transitiveCallers: [], totalTransitiveProdCallers: 0 }
   }
-  const oneHop = new Map(
-    params.callerRows
-      .filter((row) => row.node.id !== params.selfId && row.node.kind !== "file")
-      .map((row) => [row.node.id, row.node] as const),
-  )
+  const memberName = params.memberName ?? null
+  const oneHop = new Map<string, RawGraphNode>()
+  for (const row of params.callerRows) {
+    if (
+      row.node.id === params.selfId ||
+      NON_CALLER_NODE_KINDS.has(row.node.kind) ||
+      isTestFilePath(row.node.filePath)
+    ) {
+      continue
+    }
+    if (
+      memberName !== null &&
+      params.readFileLines !== undefined &&
+      !callerUsesMember(row.node, memberName, params.readFileLines)
+    ) {
+      continue
+    }
+    oneHop.set(row.node.id, row.node)
+  }
   const nodesById = new Map(params.impact.nodes.map((n) => [n.id, n] as const))
   const found = new Map<
     string,
@@ -976,6 +992,16 @@ const RUNTIME_NAMESPACE_PREFIXES: ReadonlyArray<string> = [
   "path.",
 ]
 
+export const resolveUnlinkedLookupName = (enclosing: SymbolRef | null): string | null => {
+  if (enclosing === null) {
+    return null
+  }
+  if (PASSIVE_TYPE_KINDS.has(enclosing.kind)) {
+    return enclosing.memberName ?? null
+  }
+  return enclosing.name
+}
+
 export const mapUnlinkedCallSites = (params: {
   readonly group: RawUnlinkedGroup | undefined
   readonly selfId: string
@@ -1005,9 +1031,6 @@ export const mapUnlinkedCallSites = (params: {
   const sorted = Array.from(byKey.values()).sort(
     (a, b) => a.filePath.localeCompare(b.filePath) || a.line - b.line,
   )
-  // Refs beyond the worker's fetch window cannot be filtered, so they count toward the total as-is.
-  const unfetched = Math.max(0, group.total - group.refs.length)
-  const total = sorted.length > 0 ? sorted.length + unfetched : 0
   return {
     unlinkedCallSites: sorted.slice(0, MAX_UNLINKED_CALL_SITES).map(
       (ref) =>
@@ -1018,7 +1041,7 @@ export const mapUnlinkedCallSites = (params: {
           line: ref.line,
         }),
     ),
-    totalUnlinkedCallSites: total,
+    totalUnlinkedCallSites: sorted.length,
   }
 }
 
@@ -1243,6 +1266,8 @@ export const hydrateLocationContext = (params: {
           callerRows: params.callerRows,
           selfId: enclosingSymbol.id,
           targetFilePath: params.filePath,
+          memberName: enclosingSymbol.memberName ?? null,
+          readFileLines: params.readFileLines,
         })
       : undefined
 
