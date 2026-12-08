@@ -948,6 +948,10 @@ describe("end-to-end splint analysis", () => {
           ])
           assert.strictEqual(unmatchedAgentBudgeted.exitCode, 0)
           assert.isTrue(unmatchedAgentBudgeted.stdout.trimEnd().length <= unmatchedTightBudget)
+          const tightFenceCount = unmatchedAgentBudgeted.stdout
+            .split(/\r?\n/)
+            .filter((line) => line.trimStart().startsWith("```")).length
+          assert.strictEqual(tightFenceCount % 2, 0)
 
           const unmatchedTinyBudget = 200
           const unmatchedAgentTiny = yield* runCliWithStdin([
@@ -962,6 +966,11 @@ describe("end-to-end splint analysis", () => {
           ])
           assert.strictEqual(unmatchedAgentTiny.exitCode, 0)
           assert.isTrue(unmatchedAgentTiny.stdout.trimEnd().length <= unmatchedTinyBudget)
+          assert.isFalse(unmatchedAgentTiny.stdout.includes("defineHandler({"))
+          const tinyFenceCount = unmatchedAgentTiny.stdout
+            .split(/\r?\n/)
+            .filter((line) => line.trimStart().startsWith("```")).length
+          assert.strictEqual(tinyFenceCount % 2, 0)
 
           // `--unmatched` combined with `--hook claude` fails open with a notice instead of dropping blocking violations
           const hookUnmatched = yield* runCliWithStdin([

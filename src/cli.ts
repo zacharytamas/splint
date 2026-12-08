@@ -376,16 +376,17 @@ const emitReport = Effect.fnUntraced(function* (
         })
         output = `${body}${separator}${scaffolding}`
       } else {
-        const body = formatter.formatAgentMarkdown(report, options.limit, {
-          maxChars: options.maxChars,
-        })
-        const combined = `${body}${separator}${scaffolding}`
-        if (combined.length <= options.maxChars) {
-          output = combined
+        const omittedNotice = `> **Unmatched handler scaffolding omitted to fit \`--max-chars ${options.maxChars}\`:** re-run with \`--unmatched\` and a higher \`--max-chars\` (or without \`--max-chars\`) to inspect starter handler snippets.`
+        const remainingWithNotice = options.maxChars - omittedNotice.length - separator.length
+        if (remainingWithNotice > 0) {
+          const body = formatter.formatAgentMarkdown(report, options.limit, {
+            maxChars: remainingWithNotice,
+          })
+          output = `${body}${separator}${omittedNotice}`
         } else {
-          const suffix = "\n... (truncated to --max-chars)"
-          const clipAt = Math.max(0, options.maxChars - suffix.length)
-          output = `${combined.slice(0, clipAt)}${suffix}`.slice(0, options.maxChars)
+          output = formatter.formatAgentMarkdown(report, options.limit, {
+            maxChars: options.maxChars,
+          })
         }
       }
     }

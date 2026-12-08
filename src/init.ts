@@ -435,12 +435,11 @@ export const runInit = Effect.fn("splint.init.run")(function* (
   }
 
   if (wantClaudeHook) {
-    const relativeTarget = normalizePath(path.relative(searchStopDir, resolvedTarget))
-    const usesSubdirConfig =
-      relativeTarget.length > 0 &&
-      !relativeTarget.startsWith("..") &&
-      (existingInAncestor === null || force)
-    const hookTarget = usesSubdirConfig ? relativeTarget : "."
+    const effectiveConfigDir =
+      existingInAncestor !== null && !force ? path.dirname(existingInAncestor) : resolvedTarget
+    const relativeTarget = normalizePath(path.relative(searchStopDir, effectiveConfigDir))
+    const hookTarget =
+      relativeTarget.length > 0 && !relativeTarget.startsWith("..") ? relativeTarget : "."
     const hookResult = yield* configureClaudeHook(searchStopDir, hookTarget, pm, dryRun)
     files.push(hookResult)
   }

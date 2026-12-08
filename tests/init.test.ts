@@ -201,6 +201,26 @@ describe("splint init", () => {
               "pnpm exec splint check packages/api --changed --diff --hook claude",
             ),
           )
+
+          // 5. Initializing a nested subdir (`packages/api/src`) that inherits an intermediate package config
+          // targets the inherited config's directory (`packages/api`), not `.`.
+          yield* fs.remove(monoSettingsPath)
+          const nestedSrcDir = path.join(isolatedPkgDir, "src")
+          yield* fs.makeDirectory(nestedSrcDir, { recursive: true })
+          const nestedReport = yield* runInit(nestedSrcDir, { claudeHook: true }).pipe(
+            Effect.provide(esmLayer),
+          )
+          assert.strictEqual(nestedReport.files[0]?.action, "skipped-exists")
+          assert.strictEqual(
+            nestedReport.files[0]?.path,
+            path.join(isolatedPkgDir, "splint.config.ts"),
+          )
+          const nestedSettingsRaw = yield* fs.readFileString(monoSettingsPath)
+          assert.isTrue(
+            nestedSettingsRaw.includes(
+              "pnpm exec splint check packages/api --changed --diff --hook claude",
+            ),
+          )
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   )
