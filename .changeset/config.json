@@ -4,9 +4,10 @@
   "access": "public",
   "format": false,
   "changelog": [
-    "@changesets/changelog-github",
+    "./changelog.mjs",
     {
-      "repo": "zacharytamas/splint"
+      "repo": "zacharytamas/splint",
+      "excludeThanks": ["zacharytamas"]
     }
   ],
   "commit": false,
