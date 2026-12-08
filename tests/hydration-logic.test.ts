@@ -1081,6 +1081,47 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
       }),
   )
 
+  it.effect(
+    "preserves multiline quoted strings/JSX attributes and recognizes regexes after control-flow parens",
+    () =>
+      Effect.sync(() => {
+        const lines = [
+          "export function check(flag: boolean, checkFn: (x: string) => boolean) {",
+          '  const continued = "first line \\',
+          "// WHY: inside backslash-continued string, not a comment",
+          '  end"',
+          '  if (checkFn("x") && flag) /[`]/.test("x")',
+          "  // WHY: real comment after control-flow regex",
+          "  return (",
+          '    <div title="line one',
+          "// NOTE: inside multiline JSX attribute, not a comment",
+          '    line two">',
+          "      {/* RATIONALE: real JSX comment after multiline attribute */}",
+          "    </div>",
+          "  )",
+          "}",
+        ]
+        const symbol = new SymbolRef({
+          id: "fn:check",
+          name: "check",
+          qualifiedName: "check",
+          kind: "function",
+          filePath: "src/check.tsx",
+          startLine: 1,
+          endLine: 14,
+          signature: null,
+        })
+        const notes = extractRationaleNotes(lines, symbol)
+        assert.deepStrictEqual(
+          notes.map((n) => [n.tag, n.line, n.text]),
+          [
+            ["WHY", 6, "real comment after control-flow regex"],
+            ["RATIONALE", 11, "real JSX comment after multiline attribute"],
+          ],
+        )
+      }),
+  )
+
   it.effect("rotates, deduplicates, and orders import cycles for a file", () =>
     Effect.sync(() => {
       const cycles = extractImportCyclesForFile("src/a.ts", [
