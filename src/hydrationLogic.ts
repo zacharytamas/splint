@@ -1170,6 +1170,7 @@ export const scanCommentLines = (
   const parenControlFlowStack: Array<boolean> = []
   let canStartRegex = true
   let lastWord = ""
+  let afterDot = false
   const result: Array<ScannedCommentLine> = []
 
   const topFrame = (): LexFrame => stack[stack.length - 1] ?? { kind: "code" }
@@ -1430,6 +1431,7 @@ export const scanCommentLines = (
 
       if (ch === "'" || ch === '"') {
         lastWord = ""
+        afterDot = false
         stack.push({ kind: "string", quote: ch, allowUnescapedNewline: false })
         i += 1
         continue
@@ -1437,6 +1439,7 @@ export const scanCommentLines = (
 
       if (ch === "`") {
         lastWord = ""
+        afterDot = false
         stack.push({ kind: "template" })
         i += 1
         continue
@@ -1446,6 +1449,7 @@ export const scanCommentLines = (
         const nextIndex = tryAdvanceJsxOpen(line, i, stack)
         if (nextIndex !== null) {
           lastWord = ""
+          afterDot = false
           i = nextIndex
           canStartRegex = false
           continue
@@ -1453,29 +1457,68 @@ export const scanCommentLines = (
       }
 
       if (ch === "/" && canStartRegex) {
-        lastWord = ""
-        i += 1
+        let j = i + 1
         let inCharClass = false
-        while (i < len) {
-          const inner = line.charAt(i)
+        let closed = false
+        while (j < len) {
+          const inner = line.charAt(j)
           if (inner === "\\") {
-            i += 2
+            j += 2
             continue
           }
           if (inner === "[") {
             inCharClass = true
-            i += 1
+            j += 1
             continue
           }
           if (inner === "]") {
             inCharClass = false
-            i += 1
+            j += 1
             continue
           }
           if (inner === "/" && !inCharClass) {
-            i += 1
+            j += 1
+            closed = true
             break
           }
+          j += 1
+        }
+        lastWord = ""
+        afterDot = false
+        if (closed) {
+          i = j
+          canStartRegex = false
+          continue
+        }
+        i += 1
+        canStartRegex = true
+        continue
+      }
+
+      if (
+        (ch === "+" && line.charAt(i + 1) === "+") ||
+        (ch === "-" && line.charAt(i + 1) === "-")
+      ) {
+        lastWord = ""
+        afterDot = false
+        // Postfix ++/-- preserves !canStartRegex; prefix ++/-- preserves canStartRegex.
+        i += 2
+        continue
+      }
+
+      if (ch === "!" && line.charAt(i + 1) !== "=") {
+        lastWord = ""
+        afterDot = false
+        // Postfix TS non-null assertion `x!` preserves !canStartRegex; prefix `!x` preserves canStartRegex.
+        i += 1
+        continue
+      }
+
+      if (ch === "#" && isIdentStartCode(line.charCodeAt(i + 1))) {
+        lastWord = ""
+        afterDot = false
+        i += 2
+        while (i < len && isIdentPartCode(line.charCodeAt(i))) {
           i += 1
         }
         canStartRegex = false
@@ -1485,6 +1528,7 @@ export const scanCommentLines = (
       if (ch === "(") {
         parenControlFlowStack.push(CONTROL_FLOW_PAREN_KEYWORDS.has(lastWord))
         lastWord = ""
+        afterDot = false
         canStartRegex = true
         i += 1
         continue
@@ -1492,6 +1536,7 @@ export const scanCommentLines = (
 
       if (ch === ")") {
         lastWord = ""
+        afterDot = false
         canStartRegex = parenControlFlowStack.pop() === true
         i += 1
         continue
@@ -1499,6 +1544,7 @@ export const scanCommentLines = (
 
       if (ch === "{") {
         lastWord = ""
+        afterDot = false
         if (frame.kind === "template-expr" || frame.kind === "jsx-expr") {
           frame.braceDepth += 1
         }
@@ -1509,6 +1555,7 @@ export const scanCommentLines = (
 
       if (ch === "}") {
         lastWord = ""
+        afterDot = false
         if (frame.kind === "template-expr" || frame.kind === "jsx-expr") {
           if (frame.braceDepth > 1) {
             frame.braceDepth -= 1
@@ -1532,13 +1579,20 @@ export const scanCommentLines = (
           i += 1
         }
         const word = line.slice(start, i)
-        lastWord = word
-        canStartRegex = REGEX_PRECEDING_KEYWORDS.has(word)
+        if (afterDot) {
+          lastWord = ""
+          canStartRegex = false
+          afterDot = false
+        } else {
+          lastWord = word
+          canStartRegex = REGEX_PRECEDING_KEYWORDS.has(word)
+        }
         continue
       }
 
       if (isDigitCode(code)) {
         lastWord = ""
+        afterDot = false
         i += 1
         while (i < len && isNumberPartCode(line.charCodeAt(i))) {
           i += 1
@@ -1548,6 +1602,7 @@ export const scanCommentLines = (
       }
 
       lastWord = ""
+      afterDot = ch === "." && line.charAt(i + 1) !== "."
       canStartRegex = ch !== "]"
       i += 1
     }
