@@ -1,0 +1,74 @@
+# Rule & Preset Reference
+
+Every built-in Splint handler preset matches **both Biome and Oxlint rule IDs** and pairs with the shareable linter configs shipped in `@zacharytamas/splint`.
+
+## Presets Overview
+
+| Splint Handler Preset (`splint.config.ts`) | Matching Biome Config (`biome.json`)               | Matching Oxlint Config (`oxlint.config.ts`)                         | Rules Included                                  |
+| ------------------------------------------ | -------------------------------------------------- | ------------------------------------------------------------------- | ----------------------------------------------- |
+| `presets.typescriptBoundary()` _(default)_ | `@zacharytamas/splint/configs/typescript-boundary` | `oxlintConfigs.typescriptBoundary()` or `oxlintConfigs.typeAware()` | 18 TypeScript boundary handlers                 |
+| `presets.antiSlop()`                       | `@zacharytamas/splint/configs/anti-slop`           | `oxlintConfigs.antiSlop()` (or `{ typeAware: true }`)               | `typescriptBoundary` + 5 core `anti-slop` rules |
+| `presets.antiSlopStrict()`                 | `@zacharytamas/splint/configs/anti-slop-strict`    | _(Biome GritQL only for the 9 strict rules)_                        | `antiSlop` + 9 strict syntax heuristics         |
+
+### Why Biome & Oxlint Import Specifiers Differ
+
+- **Biome 2.6+** resolves `"extends": ["@zacharytamas/splint/configs/anti-slop"]` and `"plugins": ["@zacharytamas/splint/presets/anti-slop"]` natively through [`biome-manifest.json`](../biome-manifest.json) (exported as `./biome` in `package.json`). Direct JSON paths are also exported as `@zacharytamas/splint/biome/anti-slop`, `@zacharytamas/splint/biome/anti-slop-strict`, and `@zacharytamas/splint/biome/typescript-boundary`.
+- **Oxlint TypeScript config (`oxlint.config.ts`)** imports typed builders directly from `@zacharytamas/splint/oxlint/configs` (`oxlintConfigs.antiSlop()`, etc.) and loads the JS plugin via `@zacharytamas/splint/oxlint/plugin`.
+- **Oxlint JSON config (`.oxlintrc.json`)** resolves `"extends"` entries as file paths relative to `.oxlintrc.json` rather than Node `package.json` `"exports"`, so JSON configs reference `./node_modules/@zacharytamas/splint/tools/oxlint/anti-slop.json` (while `jsPlugins` resolves `@zacharytamas/splint/oxlint/plugin` via Node module resolution).
+
+---
+
+## `presets.typescriptBoundary()` (18 Handlers)
+
+| Handler ID                          | Biome Category                            | Oxlint Rule(s)                                                                          | Oxlint Type-Aware? | Weight | Evidence Fetched                         |
+| ----------------------------------- | ----------------------------------------- | --------------------------------------------------------------------------------------- | ------------------ | -----: | ---------------------------------------- |
+| `ts/no-unsafe-type-assertion`       | `lint/nursery/noUnsafeTypeAssertion`      | `typescript/no-unsafe-type-assertion`                                                   | Yes                |      3 | Enclosing, Callers, Callees, NearbyTypes |
+| `ts/no-explicit-any`                | `lint/suspicious/noExplicitAny`           | `typescript/no-explicit-any`                                                            | No                 |      3 | Enclosing, Callers, Callees, NearbyTypes |
+| `ts/no-non-null-assertion`          | `lint/style/noNonNullAssertion`           | `typescript/no-non-null-assertion`                                                      | No                 |      3 | Enclosing, Callers, Callees              |
+| `ts/no-misleading-return-type`      | `lint/nursery/noMisleadingReturnType`     | —                                                                                       | —                  |      3 | Enclosing, Callers, Callees              |
+| `ts/no-banned-types`                | `lint/complexity/noBannedTypes`           | `typescript/no-empty-object-type`, `no-wrapper-object-types`, `no-unsafe-function-type` | No                 |      1 | Enclosing, Callers, Callees, NearbyTypes |
+| `ts/no-useless-type-constraint`     | `lint/complexity/noUselessTypeConstraint` | `typescript/no-unnecessary-type-constraint`                                             | No                 |      1 | Enclosing                                |
+| `ts/prefer-as-const`                | `lint/style/useAsConstAssertion`          | `typescript/prefer-as-const`                                                            | No                 |      1 | Enclosing                                |
+| `ts/prefer-reduce-type-parameter`   | `lint/style/useReduceTypeParameter`       | `typescript/prefer-reduce-type-parameter`                                               | Yes                |      1 | Enclosing                                |
+| `ts/no-unsafe-return`               | —                                         | `typescript/no-unsafe-return`                                                           | Yes                |      3 | Enclosing, Callers, Callees, NearbyTypes |
+| `ts/no-unsafe-assignment`           | —                                         | `typescript/no-unsafe-assignment`                                                       | Yes                |      3 | Enclosing, Callers, Callees, NearbyTypes |
+| `ts/no-unsafe-argument`             | —                                         | `typescript/no-unsafe-argument`                                                         | Yes                |      3 | Enclosing, Callers, Callees, NearbyTypes |
+| `ts/no-unsafe-call`                 | —                                         | `typescript/no-unsafe-call`                                                             | Yes                |      3 | Enclosing, Callers, Callees              |
+| `ts/no-unsafe-member-access`        | —                                         | `typescript/no-unsafe-member-access`                                                    | Yes                |      3 | Enclosing, Callers, Callees, NearbyTypes |
+| `ts/no-floating-promises`           | —                                         | `typescript/no-floating-promises`                                                       | Yes                |      3 | Enclosing, Callers, Callees              |
+| `ts/no-misused-promises`            | —                                         | `typescript/no-misused-promises`                                                        | Yes                |      3 | Enclosing, Callers, Callees              |
+| `ts/explicit-module-boundary-types` | —                                         | `typescript/explicit-module-boundary-types`                                             | No                 |      2 | Enclosing, Callers, Callees, NearbyTypes |
+| `ts/switch-exhaustiveness-check`    | —                                         | `typescript/switch-exhaustiveness-check`                                                | Yes                |      2 | Enclosing, Callers, Callees, NearbyTypes |
+| `ts/only-throw-error`               | —                                         | `typescript/only-throw-error`, `typescript/prefer-promise-reject-errors`                | Yes                |      2 | Enclosing, Callers, Callees              |
+
+---
+
+## `presets.antiSlop()` (+ 5 Core `anti-slop` Rules)
+
+Implemented with **full Biome GritQL ↔ Oxlint JS plugin parity**:
+
+| Handler ID                             | Biome Plugin Name                                 | Oxlint Rule ID                         | Weight | Evidence Fetched                         | What It Catches                                                                                         |
+| -------------------------------------- | ------------------------------------------------- | -------------------------------------- | -----: | ---------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `anti-slop/no-chained-type-assertions` | `@zacharytamas/splint/no-chained-type-assertions` | `anti-slop/no-chained-type-assertions` |      3 | Enclosing, Callers, Callees, NearbyTypes | Double casts (`x as unknown as T`) that erase type incompatibility                                      |
+| `anti-slop/no-unknown-returns`         | `@zacharytamas/splint/no-unknown-returns`         | `anti-slop/no-unknown-returns`         |      3 | Enclosing, Callers, Callees, NearbyTypes | Exported functions/methods returning `unknown` or `Promise<unknown>`                                    |
+| `anti-slop/no-json-parse-assertion`    | `@zacharytamas/splint/no-json-parse-assertion`    | `anti-slop/no-json-parse-assertion`    |      3 | Enclosing, Callers, Callees, NearbyTypes | Direct `JSON.parse(...) as T` casts without runtime validation                                          |
+| `anti-slop/no-try-catch-in-effect-gen` | `@zacharytamas/splint/no-try-catch-in-effect-gen` | `anti-slop/no-try-catch-in-effect-gen` |      3 | Enclosing, Callers, Callees              | Raw `try/catch` inside `Effect.gen` / `Effect.fn` (exempting `Effect.try` / `Effect.tryPromise` thunks) |
+| `anti-slop/no-module-mocking`          | `@zacharytamas/splint/no-module-mocking`          | `anti-slop/no-module-mocking`          |      1 | Enclosing, Callers, Callees              | `vi.mock` / `jest.mock` module monkey-patching instead of DI/service layers                             |
+
+---
+
+## `presets.antiSlopStrict()` (+ 9 Strict Biome GritQL Rules)
+
+Optional stricter syntax heuristics for codebases that want maximum boundary discipline:
+
+| Handler ID                                     | Biome Plugin Name                                         | Weight | Evidence Fetched                         | What It Catches                                                              |
+| ---------------------------------------------- | --------------------------------------------------------- | -----: | ---------------------------------------- | ---------------------------------------------------------------------------- |
+| `anti-slop/no-reflect-apply`                   | `@zacharytamas/splint/no-reflect-apply`                   |      1 | Enclosing, Callers, Callees              | Untyped dynamic `Reflect.apply` dispatch                                     |
+| `anti-slop/no-reflect-get`                     | `@zacharytamas/splint/no-reflect-get`                     |      1 | Enclosing, Callers, Callees, NearbyTypes | Untyped dynamic `Reflect.get` property reads                                 |
+| `anti-slop/no-runtime-typeof`                  | `@zacharytamas/splint/no-runtime-typeof`                  |      1 | Enclosing, Callers, Callees, NearbyTypes | Ad-hoc `typeof` narrowing instead of boundary schemas or tagged unions       |
+| `anti-slop/no-unsafe-dictionary-type`          | `@zacharytamas/splint/no-unsafe-dictionary-type`          |    0.5 | Enclosing, Callers, Callees, NearbyTypes | `Record<string, unknown \| any \| object>` untyped dictionaries              |
+| `anti-slop/no-known-value-widening`            | `@zacharytamas/splint/no-known-value-widening`            |      1 | Enclosing                                | Explicit broad annotations (`: unknown`, `: object`) on already-known values |
+| `anti-slop/no-object-parameters`               | `@zacharytamas/splint/no-object-parameters`               |      1 | Enclosing, Callers, Callees, NearbyTypes | Bare `object` parameter types                                                |
+| `anti-slop/no-unknown-type-aliases`            | `@zacharytamas/splint/no-unknown-type-aliases`            |      1 | Enclosing, Callers, Callees              | Type aliases hiding `unknown` (`type Payload = unknown`)                     |
+| `anti-slop/no-conditional-empty-object-spread` | `@zacharytamas/splint/no-conditional-empty-object-spread` |      1 | Enclosing                                | `...(cond ? { k } : {})` conditional spreads                                 |
+| `anti-slop/no-shape-in-symbol-names`           | `@zacharytamas/splint/no-shape-in-symbol-names`           |    0.5 | Enclosing, Callers                       | Generic `*Shape` structural placeholder names                                |

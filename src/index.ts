@@ -1,6 +1,13 @@
 // Config authoring API
 
-export * from "./configLoader.js"
+export {
+  DEFAULT_CONFIG_LABEL,
+  defaultSplintConfig,
+  type LoadedSplintConfig,
+  loadSplintConfig,
+  normalizeLinterEntries,
+  parseExcludePatterns,
+} from "./configLoader.js"
 export {
   DoctorCheck,
   DoctorCheckStatus,
@@ -12,6 +19,18 @@ export {
 } from "./doctor.js"
 export * from "./domain.js"
 export * from "./handlers.js"
+export {
+  formatInitReport,
+  formatInitReportJson,
+  InitFileAction,
+  InitFileResult,
+  type InitOptions,
+  InitPresetName,
+  InitReport,
+  PackageManagerKind,
+  renderSplintConfigTemplate,
+  runInit,
+} from "./init.js"
 export {
   OXLINT_ANTI_SLOP_PLUGIN_SPECIFIER,
   type OxlintBuiltinPlugin,

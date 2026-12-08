@@ -119,9 +119,20 @@ const sliceReport = (report: SplintReport, limit?: number): SplintReport => {
   })
 }
 
-const renderLeaderboard = (report: SplintReport, limit?: number): string => {
+const HIGH_SCORE_COLOR_THRESHOLD = 20
+const ELEVATED_SCORE_COLOR_THRESHOLD = 10
+
+const ansi = (text: string, code: string, enabled: boolean): string =>
+  enabled ? `\x1b[${code}m${text}\x1b[0m` : text
+
+const renderLeaderboard = (
+  report: SplintReport,
+  limit?: number,
+  options?: { readonly color?: boolean | undefined },
+): string => {
+  const color = options?.color === true
   const lines: Array<string> = []
-  lines.push("SPLINT BLAST-RADIUS LEADERBOARD")
+  lines.push(ansi("SPLINT BLAST-RADIUS LEADERBOARD", "1;36", color))
   lines.push(`Target: ${report.targetDir}`)
   if (report.linters.length > 0) {
     lines.push(`Linter: ${report.linters.join(", ")}`)
@@ -140,7 +151,7 @@ const renderLeaderboard = (report: SplintReport, limit?: number): string => {
   lines.push("")
 
   if (report.packets.length === 0) {
-    lines.push("No actionable diagnostics found.")
+    lines.push(ansi("No actionable diagnostics found.", "32", color))
     return lines.join("\n")
   }
 
@@ -153,6 +164,7 @@ const renderLeaderboard = (report: SplintReport, limit?: number): string => {
   const rows = visible.map((packet) => ({
     rank: `#${packet.rank}`,
     score: String(packet.blastRadiusScore),
+    scoreNum: packet.blastRadiusScore,
     violations: String(packet.violations),
     callers: formatCallerCell(
       packet.crossFileCallerCount,
@@ -161,6 +173,7 @@ const renderLeaderboard = (report: SplintReport, limit?: number): string => {
       true,
     ),
     symbol: packet.isExported ? packet.symbolName : `${packet.symbolName} [priv]`,
+    isExported: packet.isExported,
     location: `${packet.filePath}:${packet.startLine}`,
     rules: formatRulesShort(packet.rules),
   }))
@@ -182,18 +195,26 @@ const renderLeaderboard = (report: SplintReport, limit?: number): string => {
     "RULES",
   ].join("  ")
 
-  lines.push(header)
-  lines.push("-".repeat(Math.min(120, header.length + 18)))
+  lines.push(ansi(header, "1", color))
+  lines.push(ansi("-".repeat(Math.min(120, header.length + 18)), "2", color))
 
   for (const row of rows) {
+    const scoreCode =
+      row.scoreNum >= HIGH_SCORE_COLOR_THRESHOLD
+        ? "1;31"
+        : row.scoreNum >= ELEVATED_SCORE_COLOR_THRESHOLD
+          ? "1;33"
+          : "1"
     lines.push(
       [
-        padRight(row.rank, colRank),
-        padLeft(row.score, colScore),
+        ansi(padRight(row.rank, colRank), "36", color),
+        ansi(padLeft(row.score, colScore), scoreCode, color),
         padLeft(row.violations, colViol),
         padLeft(row.callers, colCallers),
-        padRight(row.symbol, colSymbol),
-        padRight(row.location, colLoc),
+        row.isExported
+          ? padRight(row.symbol, colSymbol)
+          : ansi(padRight(row.symbol, colSymbol), "2", color),
+        ansi(padRight(row.location, colLoc), "2;36", color),
         row.rules,
       ].join("  "),
     )
@@ -201,7 +222,11 @@ const renderLeaderboard = (report: SplintReport, limit?: number): string => {
 
   lines.push("")
   lines.push(
-    `Score formula: max(1, round(weightedViolations * callerFactor * kindFactor * visibilityFactor)) [cross-file callers = 1.0, same-file = ${SAME_FILE_CALLER_WEIGHT}]`,
+    ansi(
+      `Score formula: max(1, round(weightedViolations * callerFactor * kindFactor * visibilityFactor)) [cross-file callers = 1.0, same-file = ${SAME_FILE_CALLER_WEIGHT}]`,
+      "2",
+      color,
+    ),
   )
   lines.push(
     `Next step: run \`splint check ${report.targetDir} --format agent-md --limit 10\` for hydrated repair packets.`,
@@ -467,7 +492,11 @@ const renderPacketMarkdown = (
   return lines.join("\n")
 }
 
-const renderAgentMarkdown = (report: SplintReport, limit?: number): string => {
+const renderAgentMarkdownCore = (
+  report: SplintReport,
+  limit?: number,
+  budgetNotice?: string,
+): string => {
   const sliced = sliceReport(report, limit)
   const visible = sliced.packets
   const sliceSuffix =
@@ -506,9 +535,16 @@ const renderAgentMarkdown = (report: SplintReport, limit?: number): string => {
   )
   lines.push("")
 
+  if (budgetNotice !== undefined) {
+    lines.push(budgetNotice)
+    lines.push("")
+  }
+
   if (visible.length === 0) {
-    lines.push("No actionable diagnostics detected. Nothing to repair.")
-    return lines.join("\n")
+    if (budgetNotice === undefined) {
+      lines.push("No actionable diagnostics detected. Nothing to repair.")
+    }
+    return lines.join("\n").trimEnd()
   }
 
   lines.push("## Priority Leaderboard")
@@ -558,6 +594,54 @@ const renderAgentMarkdown = (report: SplintReport, limit?: number): string => {
   }
 
   return lines.join("\n").trimEnd()
+}
+
+const renderAgentMarkdown = (
+  report: SplintReport,
+  limit?: number,
+  options?: { readonly maxChars?: number | undefined },
+): string => {
+  const maxChars = options?.maxChars
+  const full = renderAgentMarkdownCore(report, limit)
+  if (maxChars === undefined || full.length <= maxChars) {
+    return full
+  }
+
+  const initialCount =
+    limit !== undefined
+      ? Math.min(Math.max(0, limit), report.packets.length)
+      : report.packets.length
+
+  // Binary-search the largest number of complete symbol packets (preserving valid Markdown fences
+  // and pruned Rule Guide / Shared Reference Evidence) that fits inside `maxChars` in O(log n) renders.
+  let lo = 1
+  let hi = initialCount - 1
+  let bestCandidate: string | null = null
+
+  while (lo <= hi) {
+    const mid = Math.floor((lo + hi) / 2)
+    const notice = `> **Output truncated to fit \`--max-chars ${maxChars}\`:** showing top ${mid} of ${report.packets.length} symbol(s). Re-run with \`--limit ${mid}\`, \`--changed --diff\`, or a higher \`--max-chars\`.`
+    const candidate = renderAgentMarkdownCore(report, mid, notice)
+    if (candidate.length <= maxChars) {
+      bestCandidate = candidate
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+
+  if (bestCandidate !== null) {
+    return bestCandidate
+  }
+
+  const fallbackNotice = `> **Output truncated to fit \`--max-chars ${maxChars}\`:** top symbol packet exceeded budget (${report.packets.length} symbol(s) omitted). Re-run with \`--limit 1\` or a higher \`--max-chars\`.`
+  const headerOnly = renderAgentMarkdownCore(report, 0, fallbackNotice)
+  if (headerOnly.length <= maxChars) {
+    return headerOnly
+  }
+  const suffix = "\n... (truncated to --max-chars)"
+  const clipAt = Math.max(0, maxChars - suffix.length)
+  return `${headerOnly.slice(0, clipAt)}${suffix}`.slice(0, maxChars)
 }
 
 const normalizePluginMessageForGrouping = (message: string): string =>
@@ -750,13 +834,14 @@ const renderClaudeHook = (
   options?: {
     readonly scopedToChanges?: boolean | undefined
     readonly failOnWarnings?: boolean | undefined
+    readonly maxChars?: number | undefined
   },
 ): string => {
   const blockingCount = countBlockingDiagnostics(report, options?.failOnWarnings === true)
   if (blockingCount === 0) {
     return ""
   }
-  const markdown = renderAgentMarkdown(report, limit)
+  const markdown = renderAgentMarkdown(report, limit, { maxChars: options?.maxChars })
   const scopeText = options?.scopedToChanges ? " in your changes" : ""
   const phrasing = formatLinterPhrasing(report.linters)
   return encodeClaudeHookBlock({
@@ -771,8 +856,16 @@ const renderClaudeHookNotice = (message: string): string =>
 export class ReportFormatter extends Context.Service<
   ReportFormatter,
   {
-    readonly formatLeaderboard: (report: SplintReport, limit?: number) => string
-    readonly formatAgentMarkdown: (report: SplintReport, limit?: number) => string
+    readonly formatLeaderboard: (
+      report: SplintReport,
+      limit?: number,
+      options?: { readonly color?: boolean | undefined },
+    ) => string
+    readonly formatAgentMarkdown: (
+      report: SplintReport,
+      limit?: number,
+      options?: { readonly maxChars?: number | undefined },
+    ) => string
     readonly formatJson: (report: SplintReport, limit?: number) => string
     readonly formatUnmatchedScaffolding: (report: SplintReport) => string
     readonly formatUnresolvedWarnings: (report: SplintReport) => ReadonlyArray<string>
@@ -782,6 +875,7 @@ export class ReportFormatter extends Context.Service<
       options?: {
         readonly scopedToChanges?: boolean | undefined
         readonly failOnWarnings?: boolean | undefined
+        readonly maxChars?: number | undefined
       },
     ) => string
     readonly formatClaudeHookNotice: (message: string) => string

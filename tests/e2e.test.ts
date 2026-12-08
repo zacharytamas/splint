@@ -921,6 +921,57 @@ describe("end-to-end splint analysis", () => {
           )
           assert.isFalse(unmatchedRes.stdout.includes("repo/no-any"))
 
+          // `--unmatched` combined with `--max-chars` keeps total output (including scaffolding) within budget
+          const unmatchedAgentFull = yield* runCliWithStdin([
+            "check",
+            extDir,
+            "--unmatched",
+            "--format",
+            "agent-md",
+            "--exit-zero",
+          ])
+          assert.strictEqual(unmatchedAgentFull.exitCode, 0)
+          assert.isTrue(unmatchedAgentFull.stdout.includes("Suggested `splint.config.ts` Handlers"))
+          const unmatchedTightBudget = Math.max(
+            120,
+            Math.floor(unmatchedAgentFull.stdout.length * 0.7),
+          )
+          const unmatchedAgentBudgeted = yield* runCliWithStdin([
+            "check",
+            extDir,
+            "--unmatched",
+            "--format",
+            "agent-md",
+            "--max-chars",
+            String(unmatchedTightBudget),
+            "--exit-zero",
+          ])
+          assert.strictEqual(unmatchedAgentBudgeted.exitCode, 0)
+          assert.isTrue(unmatchedAgentBudgeted.stdout.trimEnd().length <= unmatchedTightBudget)
+          const tightFenceCount = unmatchedAgentBudgeted.stdout
+            .split(/\r?\n/)
+            .filter((line) => line.trimStart().startsWith("```")).length
+          assert.strictEqual(tightFenceCount % 2, 0)
+
+          const unmatchedTinyBudget = 200
+          const unmatchedAgentTiny = yield* runCliWithStdin([
+            "check",
+            extDir,
+            "--unmatched",
+            "--format",
+            "agent-md",
+            "--max-chars",
+            String(unmatchedTinyBudget),
+            "--exit-zero",
+          ])
+          assert.strictEqual(unmatchedAgentTiny.exitCode, 0)
+          assert.isTrue(unmatchedAgentTiny.stdout.trimEnd().length <= unmatchedTinyBudget)
+          assert.isFalse(unmatchedAgentTiny.stdout.includes("defineHandler({"))
+          const tinyFenceCount = unmatchedAgentTiny.stdout
+            .split(/\r?\n/)
+            .filter((line) => line.trimStart().startsWith("```")).length
+          assert.strictEqual(tinyFenceCount % 2, 0)
+
           // `--unmatched` combined with `--hook claude` fails open with a notice instead of dropping blocking violations
           const hookUnmatched = yield* runCliWithStdin([
             "check",
@@ -942,6 +993,70 @@ describe("end-to-end splint analysis", () => {
           const doctorErr = yield* runCliWithStdin(["doctor", extDir])
           assert.strictEqual(doctorErr.exitCode, 1)
           assert.isTrue(doctorErr.stdout.includes("[ERR]  Config:"))
+
+          // `splint check --max-chars` respects character budget and rejects non-positive values
+          const fullCheck = yield* runCliWithStdin([
+            "check",
+            "fixtures/sample-app",
+            "--format",
+            "agent-md",
+            "--exit-zero",
+          ])
+          assert.strictEqual(fullCheck.exitCode, 0)
+          const budget = Math.floor(fullCheck.stdout.length / 2)
+          const budgetedCheck = yield* runCliWithStdin([
+            "check",
+            "fixtures/sample-app",
+            "--format",
+            "agent-md",
+            "--max-chars",
+            String(budget),
+            "--exit-zero",
+          ])
+          assert.strictEqual(budgetedCheck.exitCode, 0)
+          assert.isTrue(budgetedCheck.stdout.trimEnd().length <= budget)
+          assert.isTrue(budgetedCheck.stdout.includes("--max-chars"))
+
+          const badMaxChars = yield* runCliWithStdin([
+            "check",
+            "fixtures/sample-app",
+            "--max-chars",
+            "0",
+          ])
+          assert.isTrue(badMaxChars.exitCode !== 0)
+          assert.isTrue(badMaxChars.stderr.includes("Expected a positive integer for --max-chars"))
+
+          // Invalid `--max-chars 0` also fails at parse time in `--hook claude` mode (never silently skipped with exit 0)
+          const badHookMaxChars = yield* runCliWithStdin([
+            "check",
+            "fixtures/sample-app",
+            "--hook",
+            "claude",
+            "--max-chars",
+            "0",
+          ])
+          assert.isTrue(badHookMaxChars.exitCode !== 0)
+          assert.isTrue(
+            badHookMaxChars.stderr.includes("Expected a positive integer for --max-chars"),
+          )
+
+          // `splint init` scaffolds a fresh repo that immediately passes `splint doctor`
+          const initDir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-cli-init-" })
+          yield* fs.makeDirectory(path.join(initDir, ".git"), { recursive: true })
+          yield* fs.writeFileString(
+            path.join(initDir, "package.json"),
+            JSON.stringify({ name: "cli-init-app", type: "module" }, null, 2),
+          )
+          yield* fs.writeFileString(
+            path.join(initDir, "biome.json"),
+            JSON.stringify({ root: true, linter: { enabled: true } }, null, 2),
+          )
+          const initRes = yield* runCliWithStdin(["init", initDir, "--claude-hook", "--json"])
+          assert.strictEqual(initRes.exitCode, 0)
+          assert.isTrue(initRes.stdout.includes('"action": "created"'))
+          const postInitDoctor = yield* runCliWithStdin(["doctor", initDir, "--json"])
+          assert.strictEqual(postInitDoctor.exitCode, 0)
+          assert.isTrue(postInitDoctor.stdout.includes('"ok": true'))
         }),
       ).pipe(Effect.provide(LiveLayer)),
   )
