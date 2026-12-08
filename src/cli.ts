@@ -37,6 +37,13 @@ class StdinReadError extends Schema.TaggedError<
   message: Schema.String,
 }) {}
 
+class StdinIsInteractiveError extends Schema.TaggedError<
+  StdinIsInteractiveError,
+  { readonly brand: unique symbol }
+>()("StdinIsInteractiveError", {
+  message: Schema.String,
+}) {}
+
 const ClaudeHookStdinSchema = Schema.Struct({
   stop_hook_active: Schema.optional(Schema.Boolean),
 })
@@ -45,9 +52,14 @@ const decodeClaudeHookStdin = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ClaudeHookStdinSchema),
 )
 
-const readStdinText = (): Effect.Effect<string, StdinReadError> => {
-  if (process.stdin.isTTY) {
-    return Effect.succeed("")
+const readStdinText = (): Effect.Effect<string, StdinReadError | StdinIsInteractiveError> => {
+  if (process.stdin.isTTY === true) {
+    return Effect.fail(
+      new StdinIsInteractiveError({
+        message:
+          "No piped input detected on stdin (stdin is an interactive terminal). `splint hydrate` reads Biome or Oxlint JSON from stdin. Example: `biome lint --reporter=json --max-diagnostics=none . | splint hydrate .` or `oxlint --format=json . | splint hydrate .`",
+      }),
+    )
   }
   return Effect.callback<string, StdinReadError>((resume) => {
     const chunks: Array<Buffer> = []
@@ -166,7 +178,7 @@ const fileFlag = Flag.String("file").pipe(
 
 const excludeFlag = Flag.String("exclude").pipe(
   Flag.withDescription("Comma-separated or repeatable path patterns/globs to exclude"),
-  Flag.withDefault(""),
+  Flag.atLeast(0),
 )
 
 const filesFlag = Flag.String("files").pipe(
@@ -272,7 +284,7 @@ const rankCommand = Command.make(
     failOnWarnings,
   }) {
     const formatter = yield* ReportFormatter
-    const excludePatterns = parseExcludePatterns(exclude.length > 0 ? [exclude] : [])
+    const excludePatterns = parseExcludePatterns(exclude)
     const explicitFiles = Option.map(files, (raw) => parseExcludePatterns([raw]))
 
     const parsedLinters = yield* parseLinterOption(linter).pipe(
@@ -400,7 +412,7 @@ const checkCommand = Command.make(
       }
     }
 
-    const excludePatterns = parseExcludePatterns(exclude.length > 0 ? [exclude] : [])
+    const excludePatterns = parseExcludePatterns(exclude)
     const explicitFiles = Option.map(files, (raw) => parseExcludePatterns([raw]))
 
     const runAnalysis = parseLinterOption(linter).pipe(
@@ -531,14 +543,28 @@ const hydrateCommand = Command.make(
     failOnWarnings,
   }) {
     const formatter = yield* ReportFormatter
+    const hookMode = Option.getOrUndefined(hook)
+
+    const reportHydrateError = Effect.fnUntraced(function* (err: {
+      readonly _tag: string
+      readonly message: string
+    }) {
+      if (hookMode === "claude") {
+        const summary = `Splint hydrate hook skipped due to ${err._tag}: ${err.message}`
+        yield* Console.error(summary)
+        yield* Console.log(formatter.formatClaudeHookNotice(summary))
+        return
+      }
+      yield* reportToolError(err)
+    })
+
     const rawJson = yield* readStdinText().pipe(
-      Effect.catch((err) => reportToolError(err).pipe(Effect.as(null))),
+      Effect.catch((err) => reportHydrateError(err).pipe(Effect.as(null))),
     )
     if (rawJson === null) {
       return
     }
-    const excludePatterns = parseExcludePatterns(exclude.length > 0 ? [exclude] : [])
-    const hookMode = Option.getOrUndefined(hook)
+    const excludePatterns = parseExcludePatterns(exclude)
 
     const runHydrate = hydrateFromLinterJson(dir, rawJson, {
       splintConfigPath: Option.getOrUndefined(config),

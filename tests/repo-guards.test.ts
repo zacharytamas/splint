@@ -2,7 +2,7 @@ import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem, Layer, Path } from "effect"
 import { BiomeService } from "../src/services/BiomeService.js"
-import { PACKAGE_ROOT_DIR } from "../src/services/ProcessRunner.js"
+import { PACKAGE_ROOT_DIR, runCommandOutput } from "../src/services/ProcessRunner.js"
 
 const LiveBiomeLayer = BiomeService.layer.pipe(Layer.provideMerge(NodeServices.layer))
 
@@ -197,6 +197,82 @@ describe("repo-guard GritQL rules", () => {
             .sort((a, b) => a - b)
 
           assert.deepStrictEqual(lines, [6])
+        }),
+      ).pipe(Effect.provide(LiveBiomeLayer)),
+  )
+
+  it.live(
+    "pre-commit hook symlinks tools/biome/repo-guards when checking partially staged files",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const path = yield* Path.Path
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-precommit-partial-" })
+
+          yield* fs.makeDirectory(path.join(dir, "src"), { recursive: true })
+          yield* fs.makeDirectory(path.join(dir, "tools", "biome"), { recursive: true })
+          yield* fs.symlink(
+            path.join(PACKAGE_ROOT_DIR, "node_modules"),
+            path.join(dir, "node_modules"),
+          )
+          yield* fs.symlink(
+            path.join(PACKAGE_ROOT_DIR, "tools", "biome", "anti-slop"),
+            path.join(dir, "tools", "biome", "anti-slop"),
+          )
+          yield* fs.symlink(
+            path.join(PACKAGE_ROOT_DIR, "tools", "biome", "repo-guards"),
+            path.join(dir, "tools", "biome", "repo-guards"),
+          )
+
+          const biomeConfig = yield* fs.readFileString(path.join(PACKAGE_ROOT_DIR, "biome.json"))
+          yield* fs.writeFileString(path.join(dir, "biome.json"), biomeConfig)
+
+          const hookScript = path.join(PACKAGE_ROOT_DIR, ".githooks", "pre-commit")
+          const runGit = (args: ReadonlyArray<string>) =>
+            runCommandOutput("git", args, { cwd: dir })
+
+          assert.strictEqual((yield* runGit(["init"])).exitCode, 0)
+          assert.strictEqual(
+            (yield* runGit(["config", "user.email", "test@example.com"])).exitCode,
+            0,
+          )
+          assert.strictEqual((yield* runGit(["config", "user.name", "Splint Test"])).exitCode, 0)
+
+          const targetFile = path.join(dir, "src", "pipeline.ts")
+          yield* fs.writeFileString(targetFile, "export const ok = 1\n")
+          assert.strictEqual((yield* runGit(["add", "src/pipeline.ts"])).exitCode, 0)
+          assert.strictEqual((yield* runGit(["commit", "-m", "initial"])).exitCode, 0)
+
+          // Stage a repo-guard violation, then modify the working tree so the file is partially staged.
+          yield* fs.writeFileString(
+            targetFile,
+            "export const hydrateFromBiomeJson = (): number => 1\n",
+          )
+          assert.strictEqual((yield* runGit(["add", "src/pipeline.ts"])).exitCode, 0)
+          yield* fs.writeFileString(
+            targetFile,
+            "export const hydrateFromBiomeJson = (): number => 1\nexport const unstaged = 2\n",
+          )
+
+          const failingHook = yield* runCommandOutput("bash", [hookScript], { cwd: dir })
+          assert.notStrictEqual(failingHook.exitCode, 0)
+          const combinedFail = `${failingHook.stdout}\n${failingHook.stderr}`
+          assert.isTrue(combinedFail.includes("hydrateFromLinterJson"))
+
+          // Replace staged content with clean code while still partially staged; hook should pass.
+          yield* fs.writeFileString(
+            targetFile,
+            "export const hydrateFromLinterJson = (): number => 1\n",
+          )
+          assert.strictEqual((yield* runGit(["add", "src/pipeline.ts"])).exitCode, 0)
+          yield* fs.writeFileString(
+            targetFile,
+            "export const hydrateFromLinterJson = (): number => 1\nexport const unstaged = 2\n",
+          )
+
+          const passingHook = yield* runCommandOutput("bash", [hookScript], { cwd: dir })
+          assert.strictEqual(passingHook.exitCode, 0)
         }),
       ).pipe(Effect.provide(LiveBiomeLayer)),
   )

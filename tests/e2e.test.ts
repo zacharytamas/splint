@@ -537,4 +537,280 @@ describe("end-to-end splint analysis", () => {
         }),
       ).pipe(Effect.provide(LiveLayer)),
   )
+
+  it.live(
+    "guards `splint hydrate` against interactive TTY stdin while preserving non-TTY empty stdin and fail-open Claude hooks",
+    () =>
+      Effect.gen(function* () {
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+        const path = yield* Path.Path
+        const cliEntry = path.join(PACKAGE_ROOT_DIR, "dist", "cli.js")
+
+        const runWithSimulatedTty = (cliArgs: ReadonlyArray<string>) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const script = [
+                'Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });',
+                `process.argv = [process.execPath, ${JSON.stringify(cliEntry)}, ...${JSON.stringify(cliArgs)}];`,
+                `await import(${JSON.stringify(`file://${cliEntry}`)});`,
+              ].join("\n")
+              const handle = yield* spawner.spawn(
+                ChildProcess.make(process.execPath, ["--input-type=module", "-e", script], {
+                  stdin: "ignore",
+                }),
+              )
+              const [stdout, stderr, exitCode] = yield* Effect.all(
+                [
+                  handle.stdout.pipe(Stream.decodeText(), Stream.mkString),
+                  handle.stderr.pipe(Stream.decodeText(), Stream.mkString),
+                  handle.exitCode,
+                ],
+                { concurrency: "unbounded" },
+              )
+              return { stdout, stderr, exitCode: Number(exitCode) }
+            }),
+          )
+
+        // 1. Interactive TTY stdin exits 2 with a clear stderr error and usage examples.
+        const ttyResult = yield* runWithSimulatedTty(["hydrate", "fixtures/sample-app"])
+        assert.strictEqual(ttyResult.exitCode, 2)
+        assert.strictEqual(ttyResult.stdout.trim(), "")
+        assert.isTrue(ttyResult.stderr.includes("Error [StdinIsInteractiveError]:"))
+        assert.isTrue(ttyResult.stderr.includes("splint hydrate"))
+        assert.isTrue(ttyResult.stderr.includes("biome lint"))
+
+        // 2. Interactive TTY stdin with `--hook claude` fails open with a visible notice.
+        const ttyHookResult = yield* runWithSimulatedTty([
+          "hydrate",
+          "fixtures/sample-app",
+          "--hook",
+          "claude",
+        ])
+        assert.strictEqual(ttyHookResult.exitCode, 0)
+        const hookPayload = yield* decodeClaudeHookJson(ttyHookResult.stdout.trim())
+        assert.strictEqual(hookPayload.decision, undefined)
+        assert.isDefined(hookPayload.systemMessage)
+        assert.isTrue(hookPayload.systemMessage.includes("Splint hydrate hook skipped due to"))
+        assert.isTrue(ttyHookResult.stderr.includes("Splint hydrate hook skipped due to"))
+
+        // 3. Non-TTY empty stdin (stdin: "ignore" / piped empty output) keeps existing behavior.
+        const emptyPipeResult = yield* runCliWithStdin(["hydrate", "fixtures/sample-app"], "")
+        assert.strictEqual(emptyPipeResult.exitCode, 0)
+        assert.isTrue(emptyPipeResult.stdout.includes("No actionable diagnostics detected."))
+
+        const ignoredStdinResult = yield* runCliWithStdin(["hydrate", "fixtures/sample-app"])
+        assert.strictEqual(ignoredStdinResult.exitCode, 0)
+        assert.isTrue(ignoredStdinResult.stdout.includes("No actionable diagnostics detected."))
+      }).pipe(Effect.provide(LiveLayer)),
+  )
+
+  it.live(
+    "supports repeatable and comma-separated --exclude flags across rank, check, and hydrate",
+    () =>
+      Effect.gen(function* () {
+        // 1. rank with repeatable --exclude
+        const rankRepeatable = yield* runCliWithStdin([
+          "rank",
+          "fixtures/sample-app",
+          "--json",
+          "--exclude",
+          "src/invoiceParser.ts",
+          "--exclude",
+          "src/debugFormatter.ts",
+        ])
+        assert.strictEqual(rankRepeatable.exitCode, 0)
+        const rankReport = yield* decodeReportJson(rankRepeatable.stdout)
+        const rankFiles = new Set(rankReport.packets.map((p) => p.filePath))
+        assert.isFalse(rankFiles.has("src/invoiceParser.ts"))
+        assert.isFalse(rankFiles.has("src/debugFormatter.ts"))
+        assert.isTrue(rankFiles.size > 0)
+        assert.isTrue(rankReport.excludedDiagnostics > 0)
+
+        // 2. rank with comma-separated --exclude produces the same exclusion set
+        const rankComma = yield* runCliWithStdin([
+          "rank",
+          "fixtures/sample-app",
+          "--json",
+          "--exclude",
+          "src/invoiceParser.ts,src/debugFormatter.ts",
+        ])
+        assert.strictEqual(rankComma.exitCode, 0)
+        const rankCommaReport = yield* decodeReportJson(rankComma.stdout)
+        assert.strictEqual(rankCommaReport.totalDiagnostics, rankReport.totalDiagnostics)
+        assert.strictEqual(rankCommaReport.excludedDiagnostics, rankReport.excludedDiagnostics)
+
+        // 3. check with repeatable --exclude
+        const checkRepeatable = yield* runCliWithStdin([
+          "check",
+          "fixtures/sample-app",
+          "--format",
+          "json",
+          "--exit-zero",
+          "--exclude",
+          "src/invoiceParser.ts",
+          "--exclude",
+          "src/debugFormatter.ts",
+        ])
+        assert.strictEqual(checkRepeatable.exitCode, 0)
+        const checkReport = yield* decodeReportJson(checkRepeatable.stdout)
+        const checkFiles = new Set(checkReport.packets.map((p) => p.filePath))
+        assert.isFalse(checkFiles.has("src/invoiceParser.ts"))
+        assert.isFalse(checkFiles.has("src/debugFormatter.ts"))
+        assert.isTrue(checkFiles.size > 0)
+
+        // 4. hydrate with repeatable --exclude
+        const oxlintPayload = JSON.stringify({
+          diagnostics: [
+            {
+              message: "Unsafe return of an `any` typed value.",
+              code: "typescript(no-unsafe-return)",
+              severity: "error",
+              filename: "src/invoiceParser.ts",
+              labels: [{ span: { offset: 100, length: 10, line: 6, column: 3 } }],
+            },
+            {
+              message: "Unsafe return of an `any` typed value.",
+              code: "typescript(no-unsafe-return)",
+              severity: "error",
+              filename: "src/debugFormatter.ts",
+              labels: [{ span: { offset: 50, length: 10, line: 3, column: 3 } }],
+            },
+            {
+              message: "Unsafe return of an `any` typed value.",
+              code: "typescript(no-unsafe-return)",
+              severity: "error",
+              filename: "src/amountExtractor.ts",
+              labels: [{ span: { offset: 50, length: 10, line: 4, column: 3 } }],
+            },
+          ],
+          number_of_files: 3,
+          number_of_rules: 1,
+        })
+        const hydrateRepeatable = yield* runCliWithStdin(
+          [
+            "hydrate",
+            "fixtures/sample-app",
+            "--format",
+            "json",
+            "--exit-zero",
+            "--exclude",
+            "src/invoiceParser.ts",
+            "--exclude",
+            "src/debugFormatter.ts",
+          ],
+          oxlintPayload,
+        )
+        assert.strictEqual(hydrateRepeatable.exitCode, 0)
+        const hydrateReport = yield* decodeReportJson(hydrateRepeatable.stdout)
+        assert.strictEqual(hydrateReport.excludedDiagnostics, 2)
+        assert.strictEqual(hydrateReport.totalDiagnostics, 1)
+        assert.deepStrictEqual(
+          hydrateReport.packets.map((p) => p.filePath),
+          ["src/amountExtractor.ts"],
+        )
+      }).pipe(Effect.provide(LiveLayer)),
+  )
+
+  it.live(
+    "resolves root splint.config.ts exclude, handler include, and cross-package evidence refs when targeting a monorepo package",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const path = yield* Path.Path
+          const repoDir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-monorepo-" })
+          const pkgADir = path.join(repoDir, "packages", "a")
+          const pkgBDir = path.join(repoDir, "packages", "b")
+          const sharedDir = path.join(repoDir, "packages", "shared")
+
+          yield* fs.makeDirectory(path.join(repoDir, ".git"), { recursive: true })
+          yield* fs.makeDirectory(path.join(pkgADir, "src"), { recursive: true })
+          yield* fs.makeDirectory(path.join(pkgBDir, "src"), { recursive: true })
+          yield* fs.makeDirectory(path.join(sharedDir, "src"), { recursive: true })
+
+          yield* fs.writeFileString(
+            path.join(repoDir, "package.json"),
+            JSON.stringify({ name: "monorepo-fixture", type: "module" }, null, 2),
+          )
+          yield* fs.writeFileString(
+            path.join(repoDir, "biome.json"),
+            JSON.stringify(
+              {
+                root: true,
+                linter: {
+                  enabled: true,
+                  rules: {
+                    preset: "none",
+                    suspicious: {
+                      noExplicitAny: "error",
+                    },
+                  },
+                },
+              },
+              null,
+              2,
+            ),
+          )
+          yield* fs.writeFileString(
+            path.join(repoDir, "splint.config.ts"),
+            [
+              'import { defineConfig, evidence } from "@zacharytamas/splint"',
+              "export default defineConfig({",
+              '  exclude: ["packages/a/src/generated/**"],',
+              "  handlers: [",
+              "    {",
+              '      id: "monorepo/pkg-a-no-any",',
+              '      match: "lint/suspicious/noExplicitAny",',
+              '      include: ["packages/a/src/**"],',
+              "      weight: 3,",
+              "      plan: () => ({",
+              '        title: "Use shared decoder in pkg-a",',
+              '        intent: "Keep package A strongly typed.",',
+              "        evidence: [",
+              "          evidence.enclosingSymbol(),",
+              '          evidence.symbol("packages/shared/src/helpers.ts", "decodePayload"),',
+              "        ],",
+              "      }),",
+              "    },",
+              "  ],",
+              "})",
+            ].join("\n"),
+          )
+
+          yield* fs.makeDirectory(path.join(pkgADir, "src", "generated"), { recursive: true })
+          yield* fs.writeFileString(
+            path.join(pkgADir, "src", "generated", "gen.ts"),
+            "export const genValue: any = 1\n",
+          )
+          yield* fs.writeFileString(
+            path.join(pkgADir, "src", "handler.ts"),
+            "export function handleInput(raw: any): string {\n  return String(raw)\n}\n",
+          )
+          yield* fs.writeFileString(
+            path.join(pkgBDir, "src", "other.ts"),
+            "export const otherLeak: any = 2\n",
+          )
+          yield* fs.writeFileString(
+            path.join(sharedDir, "src", "helpers.ts"),
+            "export const decodePayload = (input: string): string => input.trim()\n",
+          )
+
+          const report = yield* analyzeRepository(pkgADir)
+
+          assert.strictEqual(report.configSource, path.join(repoDir, "splint.config.ts"))
+          // packages/a/src/generated/gen.ts excluded by root config; packages/b/src/other.ts not linted
+          assert.strictEqual(report.excludedDiagnostics, 1)
+          assert.strictEqual(report.totalDiagnostics, 1)
+          assert.strictEqual(report.packets[0]?.filePath, "packages/a/src/handler.ts")
+          assert.deepStrictEqual(report.packets[0]?.rules, ["monorepo/pkg-a-no-any"])
+          // Cross-package shared symbol evidence resolved against the root config directory!
+          assert.isTrue(
+            report.sharedEvidence.symbols.some(
+              (s) =>
+                s.filePath === "packages/shared/src/helpers.ts" && s.symbolName === "decodePayload",
+            ),
+          )
+        }),
+      ).pipe(Effect.provide(LiveLayer)),
+  )
 })

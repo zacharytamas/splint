@@ -25,6 +25,7 @@ import {
   type DiagnosticInput,
   type MatchedPlan,
   matchesPathPattern,
+  normalizePath,
   planDiagnosticEffect,
   resolveHandlers,
   type SplintConfig,
@@ -69,6 +70,8 @@ export interface HydrateJsonOptions {
   readonly inputBaseDir?: string | undefined
 }
 
+export const INLINE_CONFIG_SOURCE = "<inline>"
+
 const resolveSplintConfig = (
   resolvedTarget: string,
   options?: {
@@ -77,7 +80,7 @@ const resolveSplintConfig = (
   },
 ) =>
   options?.splintConfigOverride !== undefined
-    ? Effect.succeed({ config: options.splintConfigOverride, configPath: null })
+    ? Effect.succeed({ config: options.splintConfigOverride, configPath: INLINE_CONFIG_SOURCE })
     : loadSplintConfig(resolvedTarget, options?.splintConfigPath)
 
 const emptyContext = new SymbolContext({
@@ -279,8 +282,25 @@ export const buildBatchRequest = (
   }
 }
 
+const resolveWorkspaceRoot = (
+  resolvedTarget: string,
+  configPath: string | null,
+  path: Path.Path,
+): string => {
+  if (configPath === null || configPath === INLINE_CONFIG_SOURCE) {
+    return resolvedTarget
+  }
+  const configBaseDir = path.dirname(configPath)
+  const rel = path.relative(configBaseDir, resolvedTarget)
+  if (rel.length > 0 && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+    return configBaseDir
+  }
+  return resolvedTarget
+}
+
 export const hydrateDiagnostics = Effect.fn("splint.hydrateDiagnostics")(function* (params: {
   readonly targetDir: string
+  readonly workspaceRoot?: string | undefined
   readonly diagnostics: ReadonlyArray<LintDiagnostic>
   readonly config: SplintConfig
   readonly configSource: string | null
@@ -297,17 +317,44 @@ export const hydrateDiagnostics = Effect.fn("splint.hydrateDiagnostics")(functio
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const resolvedTarget = path.resolve(params.targetDir)
+  const resolvedGraphRoot =
+    params.workspaceRoot !== undefined ? path.resolve(params.workspaceRoot) : resolvedTarget
+  const isAncestorRoot = resolvedGraphRoot !== resolvedTarget
 
-  const excludePatterns = [...(params.config.exclude ?? []), ...(params.cliExclude ?? [])]
+  const configExcludePatterns = params.config.exclude ?? []
+  const cliExcludePatterns = params.cliExclude ?? []
   const includedDiagnostics: Array<LintDiagnostic> = []
   let excludedDiagnostics = 0
 
   for (const diag of params.diagnostics) {
-    if (excludePatterns.some((pat) => matchesPathPattern(diag.filePath, pat))) {
+    const workspaceRelPath = isAncestorRoot
+      ? normalizePath(path.relative(resolvedGraphRoot, diag.absolutePath))
+      : diag.filePath
+    const excludedByConfig = configExcludePatterns.some((pat) =>
+      matchesPathPattern(workspaceRelPath, pat),
+    )
+    const excludedByCli = cliExcludePatterns.some(
+      (pat) =>
+        matchesPathPattern(workspaceRelPath, pat) ||
+        (isAncestorRoot && matchesPathPattern(diag.filePath, pat)),
+    )
+    if (excludedByConfig || excludedByCli) {
       excludedDiagnostics += 1
       continue
     }
-    includedDiagnostics.push(diag)
+    includedDiagnostics.push(
+      isAncestorRoot ? new LintDiagnostic({ ...diag, filePath: workspaceRelPath }) : diag,
+    )
+  }
+
+  let effectiveDiffLinesByFile = params.diffLinesByFile
+  if (isAncestorRoot && params.diffLinesByFile !== undefined) {
+    const rebased = new Map<string, ReadonlyArray<LineRange>>()
+    for (const [targetRelFile, ranges] of params.diffLinesByFile) {
+      const absFile = path.resolve(resolvedTarget, targetRelFile)
+      rebased.set(normalizePath(path.relative(resolvedGraphRoot, absFile)), ranges)
+    }
+    effectiveDiffLinesByFile = rebased
   }
 
   if (includedDiagnostics.length === 0) {
@@ -426,7 +473,7 @@ export const hydrateDiagnostics = Effect.fn("splint.hydrateDiagnostics")(functio
     indexSummary,
     contexts: contextsByLoc,
     sharedEvidence,
-  } = yield* codeGraph.ensureIndexedAndHydrate(resolvedTarget, batchRequest)
+  } = yield* codeGraph.ensureIndexedAndHydrate(resolvedGraphRoot, batchRequest)
 
   const symbolLinesByGroup = new Map<
     string,
@@ -454,8 +501,8 @@ export const hydrateDiagnostics = Effect.fn("splint.hydrateDiagnostics")(functio
     const symbolStart = symbol?.startLine ?? diagnostic.line
     const symbolEnd = symbol?.endLine ?? diagnostic.endLine
 
-    if (params.diffLinesByFile !== undefined) {
-      const changedRanges = params.diffLinesByFile.get(diagnostic.filePath)
+    if (effectiveDiffLinesByFile !== undefined) {
+      const changedRanges = effectiveDiffLinesByFile.get(diagnostic.filePath)
       if (changedRanges === undefined || !rangeOverlaps(symbolStart, symbolEnd, changedRanges)) {
         diffFilteredDiagnostics += 1
         continue
@@ -547,7 +594,9 @@ export const analyzeRepository = Effect.fn("splint.analyzeRepository")(function*
   const resolvedTarget = path.resolve(targetDir)
   const loaded = yield* resolveSplintConfig(resolvedTarget, options)
   const configBaseDir =
-    loaded.configPath !== null ? path.dirname(loaded.configPath) : resolvedTarget
+    loaded.configPath !== null && loaded.configPath !== INLINE_CONFIG_SOURCE
+      ? path.dirname(loaded.configPath)
+      : resolvedTarget
   const configTargets =
     loaded.config.linters !== undefined
       ? normalizeLinterEntries(loaded.config.linters).map((entry) =>
@@ -606,8 +655,11 @@ export const analyzeRepository = Effect.fn("splint.analyzeRepository")(function*
     files: targetFiles,
   })
 
+  const workspaceRoot = resolveWorkspaceRoot(resolvedTarget, loaded.configPath, path)
+
   return yield* hydrateDiagnostics({
     targetDir,
+    workspaceRoot,
     diagnostics: checkResult.diagnostics,
     config: loaded.config,
     configSource: loaded.configPath,
@@ -631,6 +683,7 @@ export const hydrateFromLinterJson = Effect.fn("splint.hydrateFromLinterJson")(f
   const path = yield* Path.Path
   const resolvedTarget = path.resolve(targetDir)
   const loaded = yield* resolveSplintConfig(resolvedTarget, options)
+  const workspaceRoot = resolveWorkspaceRoot(resolvedTarget, loaded.configPath, path)
 
   const parsed = yield* linterService.parseJson(rawJson, resolvedTarget, {
     format: options?.format ?? "auto",
@@ -639,6 +692,7 @@ export const hydrateFromLinterJson = Effect.fn("splint.hydrateFromLinterJson")(f
 
   return yield* hydrateDiagnostics({
     targetDir,
+    workspaceRoot,
     diagnostics: parsed.diagnostics,
     config: loaded.config,
     configSource: loaded.configPath,

@@ -5,6 +5,7 @@ import { tsImport } from "tsx/esm/api"
 import { ConfigError, LinterKind } from "./domain.js"
 import {
   type DiagnosticHandler,
+  type DiagnosticMatcher,
   isValidMatcher,
   type SplintConfig,
   type SplintLinterEntry,
@@ -20,6 +21,8 @@ const CONFIG_CANDIDATES = [
   "splint.config.mjs",
   "splint.config.js",
 ] as const
+
+export const DEFAULT_CONFIG_LABEL = "presets.typescriptBoundary()"
 
 export interface LoadedSplintConfig {
   readonly config: SplintConfig
@@ -38,8 +41,17 @@ const ensureSplintPackageResolver = Effect.fn("ConfigLoader.ensureSplintPackageR
 
     const distEntry = path.join(PACKAGE_ROOT_DIR, "dist", "index.js")
     const srcEntry = path.join(PACKAGE_ROOT_DIR, "src", "index.ts")
-    const hasDist = yield* fs.exists(distEntry).pipe(Effect.orElseSucceed(() => false))
-    const resolvedEntryUrl = pathToFileURL(hasDist ? distEntry : srcEntry).href
+    const hasDistEntry = yield* fs.exists(distEntry).pipe(Effect.orElseSucceed(() => false))
+    const hasSrcEntry = yield* fs.exists(srcEntry).pipe(Effect.orElseSucceed(() => false))
+    const runningFromSrc = import.meta.url.endsWith(".ts") || import.meta.url.endsWith(".mts")
+    const resolvedEntryPath = runningFromSrc
+      ? hasSrcEntry
+        ? srcEntry
+        : distEntry
+      : hasDistEntry
+        ? distEntry
+        : srcEntry
+    const resolvedEntryUrl = pathToFileURL(resolvedEntryPath).href
 
     const hookSource = [
       "export async function resolve(specifier, context, nextResolve) {",
@@ -57,50 +69,39 @@ const ensureSplintPackageResolver = Effect.fn("ConfigLoader.ensureSplintPackageR
   },
 )
 
-const isDiagnosticHandler = (value: unknown): value is DiagnosticHandler => {
-  if (!Predicate.isObject(value)) {
-    return false
-  }
-  if (
-    !Predicate.hasProperty(value, "id") ||
-    !Predicate.isString(value.id) ||
-    value.id.trim().length === 0
-  ) {
-    return false
-  }
-  if (!Predicate.hasProperty(value, "match") || !isValidMatcher(value.match)) {
-    return false
-  }
-  if (!Predicate.hasProperty(value, "plan") || !Predicate.isFunction(value.plan)) {
-    return false
-  }
-  if (
-    Predicate.hasProperty(value, "include") &&
-    value.include !== undefined &&
-    (!Array.isArray(value.include) || !value.include.every(Predicate.isString))
-  ) {
-    return false
-  }
-  if (
-    Predicate.hasProperty(value, "exclude") &&
-    value.exclude !== undefined &&
-    (!Array.isArray(value.exclude) || !value.exclude.every(Predicate.isString))
-  ) {
-    return false
-  }
-  if (
-    Predicate.hasProperty(value, "weight") &&
-    value.weight !== undefined &&
-    !Predicate.isNumber(value.weight)
-  ) {
-    return false
-  }
-  return true
-}
-
 const NonEmptyTrimmedStringSchema = Schema.String.check(
-  Schema.makeFilter((value) => value.trim().length > 0),
+  Schema.makeFilter((value) => value.trim().length > 0, {
+    message: "Expected a non-empty string",
+  }),
 )
+
+const DiagnosticMatcherSchema = Schema.declare<DiagnosticMatcher>(isValidMatcher, {
+  title: "DiagnosticMatcher",
+  message:
+    "Expected a non-empty category pattern string, a matcher object ({ linter?, category?, message? }), a predicate function, or a non-empty array of matchers",
+})
+
+const HandlerPlanFnSchema = Schema.declare<DiagnosticHandler["plan"]>(
+  (value): value is DiagnosticHandler["plan"] => Predicate.isFunction(value),
+  {
+    title: "HandlerPlanFunction",
+    message: "Expected a function `(diagnostic) => HydrationPlan | null`",
+  },
+)
+
+const DiagnosticHandlerSchema = Schema.Struct({
+  id: NonEmptyTrimmedStringSchema,
+  match: DiagnosticMatcherSchema,
+  include: Schema.optional(Schema.Array(Schema.String)),
+  exclude: Schema.optional(Schema.Array(Schema.String)),
+  weight: Schema.optional(Schema.Finite),
+  plan: HandlerPlanFnSchema,
+})
+
+const SplintPresetSchema = Schema.Struct({
+  name: NonEmptyTrimmedStringSchema,
+  handlers: Schema.Array(DiagnosticHandlerSchema),
+})
 
 const SplintLinterObjectEntrySchema = Schema.Struct({
   name: LinterKind,
@@ -110,7 +111,14 @@ const SplintLinterObjectEntrySchema = Schema.Struct({
 
 const SplintLintersSchema = Schema.Array(Schema.Union([LinterKind, SplintLinterObjectEntrySchema]))
 
-const decodeSplintLinters = Schema.decodeUnknownEffect(SplintLintersSchema, {
+const SplintConfigSchema = Schema.Struct({
+  linters: Schema.optional(SplintLintersSchema),
+  presets: Schema.optional(Schema.Array(SplintPresetSchema)),
+  handlers: Schema.optional(Schema.Array(DiagnosticHandlerSchema)),
+  exclude: Schema.optional(Schema.Array(Schema.String)),
+})
+
+const decodeSplintConfig = Schema.decodeUnknownEffect(SplintConfigSchema, {
   onExcessProperty: "error",
 })
 
@@ -127,113 +135,140 @@ export const normalizeLinterEntries = (
         },
   )
 
-const isSplintPreset = (value: unknown): value is SplintPreset => {
-  if (!Predicate.isObject(value)) {
-    return false
-  }
-  return (
-    Predicate.hasProperty(value, "name") &&
-    Predicate.isString(value.name) &&
-    Predicate.hasProperty(value, "handlers") &&
-    Array.isArray(value.handlers) &&
-    value.handlers.every(isDiagnosticHandler)
-  )
-}
-
-const validateLoadedConfig = (
+const validateLoadedConfig = Effect.fnUntraced(function* (
   raw: unknown,
   configPath: string,
-): Effect.Effect<SplintConfig, ConfigError> =>
-  Effect.gen(function* () {
-    let candidate: unknown = raw
-    for (let depth = 0; depth < 3; depth += 1) {
-      if (
-        Predicate.isObject(candidate) &&
-        Predicate.hasProperty(candidate, "default") &&
-        Predicate.isObject(candidate.default)
-      ) {
-        candidate = candidate.default
-      } else {
-        break
-      }
+): Effect.fn.Return<SplintConfig, ConfigError> {
+  let candidate: unknown = raw
+  for (let depth = 0; depth < 3; depth += 1) {
+    if (
+      Predicate.isObject(candidate) &&
+      Predicate.hasProperty(candidate, "default") &&
+      Predicate.isObject(candidate.default)
+    ) {
+      candidate = candidate.default
+    } else {
+      break
     }
+  }
 
-    if (!Predicate.isObject(candidate)) {
+  if (!Predicate.isObject(candidate) || Array.isArray(candidate)) {
+    return yield* new ConfigError({
+      message: "Expected default export to be a SplintConfig object.",
+      configPath,
+    })
+  }
+
+  const allowedKeys = new Set(["linters", "presets", "handlers", "exclude"])
+  const unknownKeys = Object.keys(candidate).filter((key) => !allowedKeys.has(key))
+  if (unknownKeys.length > 0) {
+    const hint = unknownKeys.includes("extends") ? ' Did you mean "presets"?' : ""
+    return yield* new ConfigError({
+      message: `Unknown config key(s): ${unknownKeys.join(", ")}. Allowed top-level keys are: linters, presets, handlers, exclude.${hint}`,
+      configPath,
+    })
+  }
+
+  if (Predicate.hasProperty(candidate, "presets") && Array.isArray(candidate.presets)) {
+    const fnIndex = candidate.presets.findIndex((entry) => Predicate.isFunction(entry))
+    if (fnIndex !== -1) {
       return yield* new ConfigError({
-        message: "Expected default export to be a SplintConfig object.",
+        message: `Invalid \`presets[${fnIndex}]\`: got a function instead of a SplintPreset object. Did you forget to call the preset factory (e.g. \`presets.antiSlop()\`)?`,
         configPath,
       })
     }
+  }
 
-    const allowedKeys = new Set(["linters", "presets", "handlers", "exclude"])
-    const unknownKeys = Object.keys(candidate).filter((key) => !allowedKeys.has(key))
-    if (unknownKeys.length > 0) {
-      const hint = unknownKeys.includes("extends") ? ' Did you mean "presets"?' : ""
-      return yield* new ConfigError({
-        message: `Unknown config key(s): ${unknownKeys.join(", ")}. Allowed top-level keys are: linters, presets, handlers, exclude.${hint}`,
-        configPath,
-      })
-    }
-
-    let loadedLinters: ReadonlyArray<SplintLinterEntry> | undefined
-    if (Predicate.hasProperty(candidate, "linters") && candidate.linters !== undefined) {
-      loadedLinters = yield* decodeSplintLinters(candidate.linters).pipe(
-        Effect.mapError(
-          () =>
-            new ConfigError({
-              message:
-                '`linters` must be an array of "biome" | "oxlint" strings or `{ name, configPath?, typeAware? }` objects.',
-              configPath,
-            }),
-        ),
-      )
-    }
-
-    let loadedPresets: Array<SplintPreset> | undefined
-    if (Predicate.hasProperty(candidate, "presets") && candidate.presets !== undefined) {
-      if (!Array.isArray(candidate.presets) || !candidate.presets.every(isSplintPreset)) {
-        return yield* new ConfigError({
-          message: "`presets` must be an array of valid SplintPreset objects.",
+  const decoded = yield* decodeSplintConfig(candidate).pipe(
+    Effect.mapError(
+      (schemaErr) =>
+        new ConfigError({
+          message: `Invalid SplintConfig: ${schemaErr.message}`,
           configPath,
-        })
-      }
-      loadedPresets = [...candidate.presets]
-    }
+        }),
+    ),
+  )
 
-    let loadedHandlers: Array<DiagnosticHandler> | undefined
-    if (Predicate.hasProperty(candidate, "handlers") && candidate.handlers !== undefined) {
-      if (!Array.isArray(candidate.handlers) || !candidate.handlers.every(isDiagnosticHandler)) {
-        return yield* new ConfigError({
-          message:
-            "`handlers` must be an array of valid DiagnosticHandler objects (`id`, valid `match`, and `plan` function).",
-          configPath,
-        })
-      }
-      loadedHandlers = [...candidate.handlers]
-    }
-
-    let loadedExclude: Array<string> | undefined
-    if (Predicate.hasProperty(candidate, "exclude") && candidate.exclude !== undefined) {
-      if (!Array.isArray(candidate.exclude) || !candidate.exclude.every(Predicate.isString)) {
-        return yield* new ConfigError({
-          message: "`exclude` must be an array of path pattern strings.",
-          configPath,
-        })
-      }
-      loadedExclude = [...candidate.exclude]
-    }
-
-    const result: SplintConfig = {
-      linters: loadedLinters,
-      presets: loadedPresets,
-      handlers: loadedHandlers,
-      exclude: loadedExclude,
-    }
-    return result
-  })
+  const presetsList: ReadonlyArray<SplintPreset> | undefined = decoded.presets
+  const handlersList: ReadonlyArray<DiagnosticHandler> | undefined = decoded.handlers
+  return {
+    linters: decoded.linters,
+    presets: presetsList,
+    handlers: handlersList,
+    exclude: decoded.exclude,
+  }
+})
 
 export const defaultSplintConfig = (): SplintConfig => ({
   presets: [presets.typescriptBoundary()],
+})
+
+const findConfigInDirectory = Effect.fnUntraced(function* (
+  dir: string,
+): Effect.fn.Return<string | null, never, FileSystem.FileSystem | Path.Path> {
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  for (const candidateName of CONFIG_CANDIDATES) {
+    const candidatePath = path.join(dir, candidateName)
+    const exists = yield* fs.exists(candidatePath).pipe(Effect.orElseSucceed(() => false))
+    if (exists) {
+      return candidatePath
+    }
+  }
+  return null
+})
+
+const findGitRepoRoot = Effect.fnUntraced(function* (
+  startDir: string,
+): Effect.fn.Return<string | null, never, FileSystem.FileSystem | Path.Path> {
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  let current = path.resolve(startDir)
+
+  while (true) {
+    const gitPath = path.join(current, ".git")
+    const hasGit = yield* fs.exists(gitPath).pipe(Effect.orElseSucceed(() => false))
+    if (hasGit) {
+      return current
+    }
+    const parent = path.dirname(current)
+    if (parent === current) {
+      return null
+    }
+    current = parent
+  }
+})
+
+const discoverSplintConfigPath = Effect.fnUntraced(function* (
+  resolvedDir: string,
+): Effect.fn.Return<string | null, never, FileSystem.FileSystem | Path.Path> {
+  const path = yield* Path.Path
+  const direct = yield* findConfigInDirectory(resolvedDir)
+  if (direct !== null) {
+    return direct
+  }
+
+  // Only walk upwards inside a git repository so we never execute a stray config outside the repo (e.g. ~/splint.config.ts).
+  const gitRoot = yield* findGitRepoRoot(resolvedDir)
+  if (gitRoot === null || gitRoot === resolvedDir) {
+    return null
+  }
+
+  let current = path.dirname(resolvedDir)
+  while (true) {
+    const found = yield* findConfigInDirectory(current)
+    if (found !== null) {
+      return found
+    }
+    if (current === gitRoot) {
+      return null
+    }
+    const parent = path.dirname(current)
+    if (parent === current) {
+      return null
+    }
+    current = parent
+  }
 })
 
 export const loadSplintConfig = Effect.fn("ConfigLoader.loadSplintConfig")(function* (
@@ -256,14 +291,7 @@ export const loadSplintConfig = Effect.fn("ConfigLoader.loadSplintConfig")(funct
     }
     foundPath = resolvedExplicit
   } else {
-    for (const candidateName of CONFIG_CANDIDATES) {
-      const candidatePath = path.join(resolvedDir, candidateName)
-      const exists = yield* fs.exists(candidatePath).pipe(Effect.orElseSucceed(() => false))
-      if (exists) {
-        foundPath = candidatePath
-        break
-      }
-    }
+    foundPath = yield* discoverSplintConfigPath(resolvedDir)
   }
 
   if (foundPath === null) {
