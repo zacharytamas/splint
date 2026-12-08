@@ -20,6 +20,7 @@ import {
   type RawImpactGraph,
   resolveImportedPaths,
   resolveUnlinkedLookupName,
+  scanCommentLines,
 } from "../src/hydrationLogic.js"
 
 const node = (
@@ -1030,6 +1031,7 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
             ["doc-ref", "ADR-0042", 6, "file", "See ADR-42 for exit code semantics."],
           ],
         )
+        assert.strictEqual(scanCommentLines(lines), scanCommentLines(lines))
       }),
   )
 
