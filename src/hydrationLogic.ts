@@ -1079,23 +1079,96 @@ const isIdentStartCode = (code: number): boolean =>
   (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 36
 const isDigitCode = (code: number): boolean => code >= 48 && code <= 57
 const isIdentPartCode = (code: number): boolean => isIdentStartCode(code) || isDigitCode(code)
+const isJsxTagPartCode = (code: number): boolean =>
+  isIdentPartCode(code) || code === 46 || code === 45 || code === 58
 const isNumberPartCode = (code: number): boolean => isIdentPartCode(code) || code === 46
 const isWhitespace = (ch: string): boolean => ch === " " || ch === "\t" || ch === "\r"
 
-const scannedCommentCache = new WeakMap<ReadonlyArray<string>, ReadonlyArray<ScannedCommentLine>>()
+const JSX_FILE_PATTERN = /\.[cm]?[jt]sx$/i
+
+type LexFrame =
+  | { readonly kind: "code" }
+  | { readonly kind: "block-comment"; readonly jsxComment: boolean }
+  | { readonly kind: "template" }
+  | { readonly kind: "template-expr"; braceDepth: number }
+  | { readonly kind: "jsx-tag"; angleDepth: number }
+  | { readonly kind: "jsx-text" }
+  | { readonly kind: "jsx-expr"; braceDepth: number }
+
+const scannedCommentCacheCode = new WeakMap<
+  ReadonlyArray<string>,
+  ReadonlyArray<ScannedCommentLine>
+>()
+const scannedCommentCacheJsx = new WeakMap<
+  ReadonlyArray<string>,
+  ReadonlyArray<ScannedCommentLine>
+>()
+
+const tryAdvanceJsxOpen = (
+  line: string,
+  ltIndex: number,
+  stack: Array<LexFrame>,
+): number | null => {
+  const len = line.length
+  const next = line.charAt(ltIndex + 1)
+  if (next === ">") {
+    stack.push({ kind: "jsx-text" })
+    return ltIndex + 2
+  }
+  if (!isIdentStartCode(line.charCodeAt(ltIndex + 1))) {
+    return null
+  }
+  let j = ltIndex + 2
+  while (j < len && isJsxTagPartCode(line.charCodeAt(j))) {
+    j += 1
+  }
+  const after = line.charAt(j)
+  if (after === ",") {
+    return null
+  }
+  if (after === ">") {
+    stack.push({ kind: "jsx-text" })
+    return j + 1
+  }
+  if (after === "/" && line.charAt(j + 1) === ">") {
+    return j + 2
+  }
+  if (j < len && !isWhitespace(after) && after !== "<") {
+    return null
+  }
+  let k = j
+  while (k < len && isWhitespace(line.charAt(k))) {
+    k += 1
+  }
+  if (line.charAt(k) === "=") {
+    return null
+  }
+  if (line.startsWith("extends", k)) {
+    const afterExtends = k + 7
+    if (afterExtends === len || isWhitespace(line.charAt(afterExtends))) {
+      return null
+    }
+  }
+  stack.push({ kind: "jsx-tag", angleDepth: 0 })
+  return j
+}
 
 export const scanCommentLines = (
   fileLines: ReadonlyArray<string>,
+  options?: { readonly jsx?: boolean | undefined },
 ): ReadonlyArray<ScannedCommentLine> => {
-  const cached = scannedCommentCache.get(fileLines)
+  const allowJsx = options?.jsx === true
+  const cache = allowJsx ? scannedCommentCacheJsx : scannedCommentCacheCode
+  const cached = cache.get(fileLines)
   if (cached !== undefined) {
     return cached
   }
-  let mode: "code" | "block-comment" | "template" = "code"
-  let inJsxComment = false
+
+  const stack: Array<LexFrame> = [{ kind: "code" }]
   let canStartRegex = true
-  const templateBraceDepths: Array<number> = []
   const result: Array<ScannedCommentLine> = []
+
+  const topFrame = (): LexFrame => stack[stack.length - 1] ?? { kind: "code" }
 
   for (let lineIdx = 0; lineIdx < fileLines.length; lineIdx += 1) {
     const line = fileLines[lineIdx] ?? ""
@@ -1110,14 +1183,17 @@ export const scanCommentLines = (
     let hasComment = false
     const commentChunks: Array<string> = []
 
-    if (mode === "template") {
+    const initialKind = topFrame().kind
+    if (initialKind === "template") {
       hasCode = true
-    } else if (mode === "block-comment") {
+    } else if (initialKind === "block-comment") {
       hasComment = true
     }
 
     while (i < len) {
-      if (mode === "block-comment") {
+      const frame = topFrame()
+
+      if (frame.kind === "block-comment") {
         const closeIdx = line.indexOf("*/", i)
         if (closeIdx === -1) {
           const piece = line
@@ -1140,8 +1216,8 @@ export const scanCommentLines = (
           commentChunks.push(piece)
         }
         i = closeIdx + 2
-        mode = "code"
-        if (inJsxComment) {
+        stack.pop()
+        if (frame.jsxComment) {
           let j = i
           while (j < len && isWhitespace(line.charAt(j))) {
             j += 1
@@ -1149,28 +1225,147 @@ export const scanCommentLines = (
           if (j < len && line.charAt(j) === "}") {
             i = j + 1
           }
-          inJsxComment = false
         }
         continue
       }
 
-      if (mode === "template") {
+      if (frame.kind === "template") {
         const ch = line.charAt(i)
         if (ch === "\\") {
           i += 2
           continue
         }
         if (ch === "`") {
-          mode = "code"
+          stack.pop()
           canStartRegex = false
           i += 1
           continue
         }
         if (ch === "$" && line.charAt(i + 1) === "{") {
-          templateBraceDepths.push(1)
-          mode = "code"
+          stack.push({ kind: "template-expr", braceDepth: 1 })
           canStartRegex = true
           i += 2
+          continue
+        }
+        i += 1
+        continue
+      }
+
+      if (frame.kind === "jsx-text") {
+        const ch = line.charAt(i)
+        if (isWhitespace(ch)) {
+          i += 1
+          continue
+        }
+        if (ch === "{") {
+          if (!hasCode) {
+            let j = i + 1
+            while (j < len && isWhitespace(line.charAt(j))) {
+              j += 1
+            }
+            if (line.charAt(j) === "/" && line.charAt(j + 1) === "*") {
+              hasComment = true
+              stack.push({ kind: "block-comment", jsxComment: true })
+              i = j + 2
+              continue
+            }
+          }
+          hasCode = true
+          stack.push({ kind: "jsx-expr", braceDepth: 1 })
+          canStartRegex = true
+          i += 1
+          continue
+        }
+        if (ch === "<") {
+          hasCode = true
+          if (line.charAt(i + 1) === "/") {
+            const closeIdx = line.indexOf(">", i + 2)
+            i = closeIdx === -1 ? len : closeIdx + 1
+            stack.pop()
+            canStartRegex = false
+            continue
+          }
+          const nextIndex = tryAdvanceJsxOpen(line, i, stack)
+          if (nextIndex !== null) {
+            i = nextIndex
+            canStartRegex = false
+            continue
+          }
+          i += 1
+          continue
+        }
+        hasCode = true
+        i += 1
+        continue
+      }
+
+      if (frame.kind === "jsx-tag") {
+        const ch = line.charAt(i)
+        if (isWhitespace(ch)) {
+          i += 1
+          continue
+        }
+        if (ch === "/" && line.charAt(i + 1) === "/") {
+          hasComment = true
+          const piece = line
+            .slice(i + 2)
+            .replace(/^\/+\s*/, "")
+            .trim()
+          if (piece.length > 0) {
+            commentChunks.push(piece)
+          }
+          i = len
+          break
+        }
+        if (ch === "/" && line.charAt(i + 1) === "*") {
+          hasComment = true
+          stack.push({ kind: "block-comment", jsxComment: false })
+          i += 2
+          continue
+        }
+        hasCode = true
+        if (ch === "'" || ch === '"') {
+          const quote = ch
+          i += 1
+          while (i < len) {
+            const inner = line.charAt(i)
+            if (inner === "\\") {
+              i += 2
+              continue
+            }
+            if (inner === quote) {
+              i += 1
+              break
+            }
+            i += 1
+          }
+          continue
+        }
+        if (ch === "{") {
+          stack.push({ kind: "jsx-expr", braceDepth: 1 })
+          canStartRegex = true
+          i += 1
+          continue
+        }
+        if (ch === "<") {
+          frame.angleDepth += 1
+          i += 1
+          continue
+        }
+        if (frame.angleDepth === 0 && ch === "/" && line.charAt(i + 1) === ">") {
+          stack.pop()
+          canStartRegex = false
+          i += 2
+          continue
+        }
+        if (ch === ">") {
+          if (frame.angleDepth > 0) {
+            frame.angleDepth -= 1
+          } else {
+            stack.pop()
+            stack.push({ kind: "jsx-text" })
+          }
+          i += 1
           continue
         }
         i += 1
@@ -1198,7 +1393,7 @@ export const scanCommentLines = (
 
       if (ch === "/" && line.charAt(i + 1) === "*") {
         hasComment = true
-        mode = "block-comment"
+        stack.push({ kind: "block-comment", jsxComment: false })
         i += 2
         continue
       }
@@ -1210,8 +1405,7 @@ export const scanCommentLines = (
         }
         if (line.charAt(j) === "/" && line.charAt(j + 1) === "*") {
           hasComment = true
-          inJsxComment = true
-          mode = "block-comment"
+          stack.push({ kind: "block-comment", jsxComment: true })
           i = j + 2
           continue
         }
@@ -1239,9 +1433,18 @@ export const scanCommentLines = (
       }
 
       if (ch === "`") {
-        mode = "template"
+        stack.push({ kind: "template" })
         i += 1
         continue
+      }
+
+      if (allowJsx && ch === "<" && canStartRegex) {
+        const nextIndex = tryAdvanceJsxOpen(line, i, stack)
+        if (nextIndex !== null) {
+          i = nextIndex
+          canStartRegex = false
+          continue
+        }
       }
 
       if (ch === "/" && canStartRegex) {
@@ -1274,9 +1477,8 @@ export const scanCommentLines = (
       }
 
       if (ch === "{") {
-        const top = templateBraceDepths.pop()
-        if (top !== undefined) {
-          templateBraceDepths.push(top + 1)
+        if (frame.kind === "template-expr" || frame.kind === "jsx-expr") {
+          frame.braceDepth += 1
         }
         canStartRegex = true
         i += 1
@@ -1284,13 +1486,13 @@ export const scanCommentLines = (
       }
 
       if (ch === "}") {
-        const top = templateBraceDepths.pop()
-        if (top !== undefined) {
-          if (top > 1) {
-            templateBraceDepths.push(top - 1)
+        if (frame.kind === "template-expr" || frame.kind === "jsx-expr") {
+          if (frame.braceDepth > 1) {
+            frame.braceDepth -= 1
             canStartRegex = true
           } else {
-            mode = "template"
+            stack.pop()
+            canStartRegex = false
           }
         } else {
           canStartRegex = true
@@ -1333,7 +1535,7 @@ export const scanCommentLines = (
     }
   }
 
-  scannedCommentCache.set(fileLines, result)
+  cache.set(fileLines, result)
   return result
 }
 
@@ -1348,11 +1550,15 @@ const normalizeDocRef = (prefix: string, digits: string): string =>
 export const extractRationaleNotes = (
   fileLines: ReadonlyArray<string> | null,
   enclosingSymbol: SymbolRef | null,
+  filePath?: string | undefined,
 ): ReadonlyArray<RationaleNote> => {
   if (fileLines === null) {
     return []
   }
-  const scanned = scanCommentLines(fileLines)
+  const resolvedPath = filePath ?? enclosingSymbol?.filePath
+  const scanned = scanCommentLines(fileLines, {
+    jsx: resolvedPath !== undefined && JSX_FILE_PATTERN.test(resolvedPath),
+  })
   const scannedAt = (lineNo: number): ScannedCommentLine | undefined => scanned[lineNo - 1]
   const scoped: Array<{
     readonly line: number
@@ -1582,7 +1788,7 @@ export const hydrateLocationContext = (params: {
           selfId: enclosingSymbol.id,
         })
       : undefined
-  const rationaleNotes = extractRationaleNotes(fileLines, enclosingSymbol)
+  const rationaleNotes = extractRationaleNotes(fileLines, enclosingSymbol, params.filePath)
   const importCycles = params.wantImportCycles
     ? extractImportCyclesForFile(
         params.filePath,

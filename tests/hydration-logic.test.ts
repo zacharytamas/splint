@@ -1035,6 +1035,52 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
       }),
   )
 
+  it.effect(
+    "ignores JSX text looking like comments while extracting real JSX comments and expression comments",
+    () =>
+      Effect.sync(() => {
+        const lines = [
+          "export const CodePreview = <T extends string>({ items }: { readonly items: ReadonlyArray<T> }) => {",
+          "  return (",
+          '    <div className="preview">',
+          "      <pre>",
+          "        // WHY: rendered code example inside pre, not a JS comment",
+          "        /* NOTE: rendered block text, not a JS comment */",
+          "      </pre>",
+          "      {/* WHY: real single-line JSX comment inside element */}",
+          "      {items.map((item) => {",
+          "        // IMPORTANT: keep stable key inside JSX expression",
+          "        return <span key={item}>{item}</span>",
+          "      })}",
+          "    </div>",
+          "  )",
+          "}",
+        ]
+        const symbol = new SymbolRef({
+          id: "fn:CodePreview",
+          name: "CodePreview",
+          qualifiedName: "CodePreview",
+          kind: "constant",
+          filePath: "src/CodePreview.tsx",
+          startLine: 1,
+          endLine: 15,
+          signature: null,
+        })
+        const notes = extractRationaleNotes(lines, symbol)
+        assert.deepStrictEqual(
+          notes.map((n) => [n.tag, n.line, n.text]),
+          [
+            ["WHY", 8, "real single-line JSX comment inside element"],
+            ["IMPORTANT", 10, "keep stable key inside JSX expression"],
+          ],
+        )
+        assert.strictEqual(
+          scanCommentLines(lines, { jsx: true }),
+          scanCommentLines(lines, { jsx: true }),
+        )
+      }),
+  )
+
   it.effect("rotates, deduplicates, and orders import cycles for a file", () =>
     Effect.sync(() => {
       const cycles = extractImportCyclesForFile("src/a.ts", [
