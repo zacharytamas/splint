@@ -75,7 +75,7 @@
     "verify:pack": "node scripts/verify-pack.mjs",
     "changeset": "changeset",
     "changeset:status": "changeset status",
-    "version-packages": "changeset version",
+    "version-packages": "changeset version && biome format --write CHANGELOG.md",
     "release:check": "pnpm typecheck && pnpm lint && pnpm build && pnpm test && pnpm verify:pack",
     "release:plan": "changeset publish-plan",
     "release:publish": "changeset publish",
