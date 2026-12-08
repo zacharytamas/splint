@@ -336,6 +336,7 @@ async function main() {
     const candidateSchemaNodes = []
     const callersBySymbolId = []
     const calleesBySymbolId = []
+    const impactBySymbolId = []
     const symbols = []
     const moduleExports = []
     const exampleImporters = []
@@ -390,6 +391,7 @@ async function main() {
 
         const fetchedCallers = new Map()
         const fetchedCallees = new Map()
+        const fetchedImpact = new Map()
         const ensureCallers = (symbolId) => {
           if (!fetchedCallers.has(symbolId)) {
             fetchedCallers.set(symbolId, cg.getCallSites(symbolId, "callers").map(toRawCallSiteRow))
@@ -414,6 +416,28 @@ async function main() {
             (!plan.nearbyTypeScopes ||
               plan.nearbyTypeScopes.length === 0 ||
               plan.nearbyTypeScopes.includes("caller-type"))
+
+          if (
+            plan.wantCallers &&
+            plan.wantTransitiveCallers !== false &&
+            !fetchedImpact.has(symId)
+          ) {
+            const impact = cg.getImpactRadius(symId, 2, { maxNodes: 200, maxEdges: 1000 })
+            fetchedImpact.set(symId, {
+              nodes: Array.from(impact.nodes.values(), (n) => ({
+                id: n.id,
+                name: n.name,
+                kind: n.kind,
+                filePath: n.filePath,
+                startLine: n.startLine,
+              })),
+              edges: impact.edges.map((e) => ({
+                source: e.source,
+                target: e.target,
+                kind: e.kind,
+              })),
+            })
+          }
 
           if (plan.wantCallers || wantsCallerTypes) {
             const callerRows = ensureCallers(symId)
@@ -445,6 +469,9 @@ async function main() {
         }
         for (const [symbolId, rows] of fetchedCallees) {
           calleesBySymbolId.push({ symbolId, rows })
+        }
+        for (const [symbolId, graph] of fetchedImpact) {
+          impactBySymbolId.push({ symbolId, ...graph })
         }
       }
 
@@ -489,6 +516,7 @@ async function main() {
         candidateSchemaNodes,
         callersBySymbolId,
         calleesBySymbolId,
+        impactBySymbolId,
         sharedEvidence: {
           symbols,
           moduleExports,

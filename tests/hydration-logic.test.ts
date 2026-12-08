@@ -9,8 +9,10 @@ import {
   isSchemaOrTypeNode,
   mapCalleeRows,
   mapCallerRows,
+  mapTransitiveCallers,
   type RawCallSiteRow,
   type RawGraphNode,
+  type RawImpactGraph,
   resolveImportedPaths,
 } from "../src/hydrationLogic.js"
 
@@ -511,6 +513,105 @@ describe("hydrationLogic unit tests", () => {
         )
         // Shared baseSchemaNodes array was NOT mutated!
         assert.strictEqual(baseSchemaNodes.length, 0)
+      }),
+  )
+})
+
+describe("2-hop transitive callers", () => {
+  it.effect(
+    "maps 2-hop production callers through 1-hop callers, excluding self, tests, files, and 1-hop nodes",
+    () =>
+      Effect.sync(() => {
+        const impactNode = (id: string, name: string, filePath: string, kind = "function") => ({
+          id,
+          name,
+          kind,
+          filePath,
+          startLine: 1,
+        })
+        const impact: RawImpactGraph = {
+          symbolId: "self",
+          nodes: [
+            impactNode("self", "parse", "src/parser.ts"),
+            impactNode("v1", "handle", "src/route.ts"),
+            impactNode("v2", "localUse", "src/parser.ts"),
+            impactNode("u1", "sync", "src/route.ts"),
+            impactNode("u2", "cron", "src/jobs/cron.ts"),
+            impactNode("u3", "sameFileWrapper", "src/parser.ts"),
+            impactNode("t1", "testCase", "tests/route.test.ts"),
+            impactNode("f1", "route.ts", "src/route.ts", "file"),
+            impactNode("k1", "Container", "src/route.ts", "class"),
+          ],
+          edges: [
+            { source: "v1", target: "self", kind: "calls" },
+            { source: "v2", target: "self", kind: "calls" },
+            { source: "u1", target: "v1", kind: "calls" },
+            { source: "u2", target: "v1", kind: "calls" },
+            { source: "u2", target: "v2", kind: "references" },
+            { source: "u3", target: "v2", kind: "calls" },
+            { source: "t1", target: "v1", kind: "calls" },
+            { source: "f1", target: "v1", kind: "imports" },
+            { source: "k1", target: "v1", kind: "contains" },
+            { source: "v2", target: "v1", kind: "calls" },
+            { source: "self", target: "v1", kind: "calls" },
+          ],
+        }
+        const callerRows: ReadonlyArray<RawCallSiteRow> = [
+          {
+            node: node({ id: "v1", name: "handle", kind: "function", filePath: "src/route.ts" }),
+            edges: [{ kind: "calls", line: 3 }],
+          },
+          {
+            node: node({ id: "v2", name: "localUse", kind: "function", filePath: "src/parser.ts" }),
+            edges: [{ kind: "calls", line: 9 }],
+          },
+        ]
+
+        const result = mapTransitiveCallers({
+          impact,
+          callerRows,
+          selfId: "self",
+          targetFilePath: "src/parser.ts",
+        })
+        assert.strictEqual(result.totalTransitiveProdCallers, 3)
+        assert.deepStrictEqual(
+          result.transitiveCallers.map((c) => [c.symbolName, c.viaSymbol, c.relationships]),
+          [
+            ["cron", "handle", ["calls", "references"]],
+            ["sync", "handle", ["calls"]],
+            ["sameFileWrapper", "localUse", ["calls"]],
+          ],
+        )
+
+        const many: RawImpactGraph = {
+          symbolId: "self",
+          nodes: [
+            impactNode("v1", "handle", "src/route.ts"),
+            ...Array.from({ length: 7 }, (_, i) => impactNode(`u${i}`, `up${i}`, `src/up${i}.ts`)),
+          ],
+          edges: Array.from({ length: 7 }, (_, i) => ({
+            source: `u${i}`,
+            target: "v1",
+            kind: "calls",
+          })),
+        }
+        const capped = mapTransitiveCallers({
+          impact: many,
+          callerRows,
+          selfId: "self",
+          targetFilePath: "src/parser.ts",
+        })
+        assert.strictEqual(capped.totalTransitiveProdCallers, 7)
+        assert.strictEqual(capped.transitiveCallers.length, 5)
+        assert.strictEqual(
+          mapTransitiveCallers({
+            impact: undefined,
+            callerRows,
+            selfId: "self",
+            targetFilePath: "src/parser.ts",
+          }).totalTransitiveProdCallers,
+          0,
+        )
       }),
   )
 })

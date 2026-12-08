@@ -9,6 +9,7 @@ import {
   type SchemaProximity,
   SymbolContext,
   SymbolRef,
+  TransitiveCallerEdge,
 } from "./domain.js"
 import { isTestFilePath } from "./scoring.js"
 
@@ -73,6 +74,27 @@ export const RawCallSiteRowSchema = Schema.Struct({
   edges: Schema.Array(RawCallEdgeSchema),
 })
 export type RawCallSiteRow = (typeof RawCallSiteRowSchema)["Type"]
+
+export const RawImpactGraphSchema = Schema.Struct({
+  symbolId: Schema.String,
+  nodes: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      name: Schema.String,
+      kind: Schema.String,
+      filePath: Schema.String,
+      startLine: Schema.Int,
+    }),
+  ),
+  edges: Schema.Array(
+    Schema.Struct({
+      source: Schema.String,
+      target: Schema.String,
+      kind: Schema.String,
+    }),
+  ),
+})
+export type RawImpactGraph = (typeof RawImpactGraphSchema)["Type"]
 
 export type FileLineReader = (relPath: string) => ReadonlyArray<string> | null
 export interface PackageImportsEntry {
@@ -784,6 +806,86 @@ export const rankNearbySchemas = (params: {
   return ranked.slice(0, params.limit ?? 6).map((item) => item.candidate)
 }
 
+const NON_CALLER_NODE_KINDS: ReadonlySet<string> = new Set(["file", "import", "property"])
+const NON_CALLER_EDGE_KINDS: ReadonlySet<string> = new Set(["contains"])
+const MAX_TRANSITIVE_CALLERS = 5
+
+export const mapTransitiveCallers = (params: {
+  readonly impact: RawImpactGraph | undefined
+  readonly callerRows: ReadonlyArray<RawCallSiteRow>
+  readonly selfId: string
+  readonly targetFilePath: string
+}): {
+  readonly transitiveCallers: ReadonlyArray<TransitiveCallerEdge>
+  readonly totalTransitiveProdCallers: number
+} => {
+  if (params.impact === undefined) {
+    return { transitiveCallers: [], totalTransitiveProdCallers: 0 }
+  }
+  const oneHop = new Map(
+    params.callerRows
+      .filter((row) => row.node.id !== params.selfId && row.node.kind !== "file")
+      .map((row) => [row.node.id, row.node] as const),
+  )
+  const nodesById = new Map(params.impact.nodes.map((n) => [n.id, n] as const))
+  const found = new Map<
+    string,
+    {
+      readonly node: RawImpactGraph["nodes"][number]
+      readonly via: string
+      readonly rels: Set<string>
+    }
+  >()
+  for (const edge of params.impact.edges) {
+    const via = oneHop.get(edge.target)
+    if (via === undefined || NON_CALLER_EDGE_KINDS.has(edge.kind)) {
+      continue
+    }
+    const u = nodesById.get(edge.source)
+    if (
+      u === undefined ||
+      u.id === params.selfId ||
+      oneHop.has(u.id) ||
+      NON_CALLER_NODE_KINDS.has(u.kind) ||
+      isTestFilePath(u.filePath)
+    ) {
+      continue
+    }
+    const existing = found.get(u.id)
+    if (existing !== undefined) {
+      existing.rels.add(edge.kind)
+    } else {
+      found.set(u.id, { node: u, via: via.name, rels: new Set([edge.kind]) })
+    }
+  }
+  const sorted = Array.from(found.values()).sort((a, b) => {
+    const aCross = a.node.filePath !== params.targetFilePath ? 0 : 1
+    const bCross = b.node.filePath !== params.targetFilePath ? 0 : 1
+    return (
+      aCross - bCross ||
+      a.node.filePath.localeCompare(b.node.filePath) ||
+      a.node.startLine - b.node.startLine
+    )
+  })
+  return {
+    transitiveCallers: sorted.slice(0, MAX_TRANSITIVE_CALLERS).map(
+      (entry) =>
+        new TransitiveCallerEdge({
+          symbolName: entry.node.name,
+          kind: entry.node.kind,
+          filePath: entry.node.filePath,
+          startLine: entry.node.startLine,
+          viaSymbol: entry.via,
+          relationships: Array.from(entry.rels),
+        }),
+    ),
+    totalTransitiveProdCallers: sorted.length,
+  }
+}
+
+const nonEmpty = <A>(items: ReadonlyArray<A> | undefined): Array<A> | undefined =>
+  items !== undefined && items.length > 0 ? [...items] : undefined
+
 export const hydrateLocationContext = (params: {
   readonly filePath: string
   readonly line: number
@@ -796,6 +898,8 @@ export const hydrateLocationContext = (params: {
   readonly wantNearbyTypes: boolean
   readonly nearbyTypeScopes?: ReadonlyArray<SchemaProximity> | undefined
   readonly nearbyTypeLimit?: number | undefined
+  readonly wantTransitiveCallers?: boolean | undefined
+  readonly impactGraph?: RawImpactGraph | undefined
   readonly fileNodes: ReadonlyArray<RawGraphNode>
   readonly callerRows: ReadonlyArray<RawCallSiteRow>
   readonly calleeRows: ReadonlyArray<RawCallSiteRow>
@@ -889,6 +993,16 @@ export const hydrateLocationContext = (params: {
     })
   }
 
+  const transitive =
+    params.wantCallers && params.wantTransitiveCallers !== false && enclosingSymbol !== null
+      ? mapTransitiveCallers({
+          impact: params.impactGraph,
+          callerRows: params.callerRows,
+          selfId: enclosingSymbol.id,
+          targetFilePath: params.filePath,
+        })
+      : undefined
+
   return new SymbolContext({
     enclosingSymbol,
     callers: [...callers],
@@ -898,5 +1012,7 @@ export const hydrateLocationContext = (params: {
     totalTestCallers,
     callees: [...callees],
     nearbyTypes: [...nearbyTypes],
+    transitiveCallers: nonEmpty(transitive?.transitiveCallers),
+    totalTransitiveProdCallers: transitive?.totalTransitiveProdCallers,
   })
 }

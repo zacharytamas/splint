@@ -17,6 +17,7 @@ import {
   SymbolContext,
   SymbolRef,
   symbolRefKey,
+  TransitiveCallerEdge,
   UnresolvedEvidenceRef,
 } from "../src/domain.js"
 import {
@@ -603,5 +604,136 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
         assert.isFalse(plainBoard.includes("\x1b["))
         assert.isTrue(coloredBoard.includes("\x1b["))
       }).pipe(Effect.provide(ReportFormatter.layer)),
+  )
+
+  it.effect("accumulates and renders 2-hop transitive callers without altering 1-hop scores", () =>
+    Effect.gen(function* () {
+      const symbol = (name: string, filePath: string, startLine: number) =>
+        new SymbolRef({
+          id: `fn:${name}`,
+          name,
+          qualifiedName: name,
+          kind: "function",
+          filePath,
+          startLine,
+          endLine: startLine + 4,
+          signature: null,
+          isExported: true,
+        })
+      const hydrated = (filePath: string, line: number, handlerId: string, ctx: SymbolContext) =>
+        new HydratedDiagnostic({
+          diagnostic: new LintDiagnostic({
+            filePath,
+            absolutePath: `/repo/${filePath}`,
+            line,
+            column: 1,
+            endLine: line,
+            endColumn: 10,
+            ruleId: handlerId,
+            category: handlerId,
+            severity: "error",
+            message: "msg",
+            sourceLine: null,
+            linter: "biome",
+            help: null,
+          }),
+          handlerId,
+          matchedHandler: true,
+          ruleWeight: 1,
+          context: ctx,
+          referenceKeys: [],
+          sourceSnippet: null,
+          remediationHint: null,
+          checklist: [],
+        })
+      const caller = (name: string) =>
+        new CallerEdge({
+          symbolName: name,
+          kind: "function",
+          filePath: `src/${name}.ts`,
+          startLine: 1,
+          callLines: [2],
+          relationships: ["calls"],
+        })
+      const transitive = new TransitiveCallerEdge({
+        symbolName: "syncBilling",
+        kind: "function",
+        filePath: "src/routes/billing.ts",
+        startLine: 18,
+        viaSymbol: "handleBilling",
+        relationships: ["calls"],
+      })
+
+      const parseContext = new SymbolContext({
+        enclosingSymbol: symbol("parse", "src/parse.ts", 3),
+        callers: [caller("callerA"), caller("callerB")],
+        totalProdCallers: 3,
+        callees: [],
+        nearbyTypes: [],
+        transitiveCallers: [transitive],
+        totalTransitiveProdCallers: 2,
+      })
+
+      const report = buildSplintReport({
+        targetDir: "/repo",
+        configSource: null,
+        indexSummary: new IndexSummary({
+          action: "mock",
+          fileCount: 3,
+          nodeCount: 9,
+          edgeCount: 9,
+        }),
+        hydratedDiagnostics: [
+          hydrated("src/parse.ts", 4, "rule/a", parseContext),
+          hydrated("src/parse.ts", 5, "rule/b", parseContext),
+          hydrated(
+            "src/lonely.ts",
+            2,
+            "rule/a",
+            new SymbolContext({
+              enclosingSymbol: symbol("lonely", "src/lonely.ts", 1),
+              callers: [caller("singleCaller")],
+              callees: [],
+              nearbyTypes: [],
+            }),
+          ),
+        ],
+        ruleGuide: [],
+        sharedEvidence: new SharedEvidence({
+          symbols: [],
+          moduleExports: [],
+          exampleImporters: [],
+          unresolvedReferences: [],
+        }),
+      })
+
+      const parsePacket = report.packets.find((p) => p.symbolName === "parse")
+      assert.isDefined(parsePacket)
+      assert.strictEqual(parsePacket.transitiveCallers?.length, 1)
+      assert.strictEqual(parsePacket.transitiveCallerCount, 2)
+      assert.strictEqual(parsePacket.blastRadiusScore, 8)
+
+      const filtered = filterSplintReport(report, { rule: "rule/b" })
+      assert.strictEqual(filtered.packets[0]?.transitiveCallerCount, 2)
+
+      const formatter = yield* ReportFormatter
+      const md = formatter.formatAgentMarkdown(report)
+      assert.isTrue(md.includes("| 3 (+2 2-hop) |"))
+      assert.isTrue(md.includes("| 1 |"))
+      assert.isTrue(md.includes("- *2-hop transitive callers (2):*"))
+      assert.isTrue(
+        md.includes(
+          "  - `syncBilling` (function) in `src/routes/billing.ts:18` (via `handleBilling`)",
+        ),
+      )
+
+      const leaderboard = formatter.formatLeaderboard(report)
+      assert.isTrue(leaderboard.includes("3 (+2 2-hop)"))
+      assert.isFalse(leaderboard.includes("1 (+"))
+
+      const decoded = yield* decodeReportJson(formatter.formatJson(report))
+      const decodedParse = decoded.packets.find((p) => p.symbolName === "parse")
+      assert.strictEqual(decodedParse?.transitiveCallers?.[0]?.viaSymbol, "handleBilling")
+    }).pipe(Effect.provide(ReportFormatter.layer)),
   )
 })

@@ -159,15 +159,15 @@ export default defineConfig({
 
 ### Built-in `evidence.*` Primitives
 
-| Primitive                                                       | What it fetches in the batched CodeGraph pass                                                |
-| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `evidence.enclosingSymbol()`                                    | Enclosing function/method/class name, signature, visibility, and numbered source snippet     |
-| `evidence.callers({ includeTests?, includeSnippets?, limit? })` | 1-hop production callers (with round-robin call-site snippets) + compact test-caller summary |
-| `evidence.callees({ includeSignatures?, limit? })`              | 1-hop outbound callees/helpers and their signatures                                          |
-| `evidence.nearbyTypes({ scopes?, limit? })`                     | Candidate types/schemas prioritized by `caller-type`, `same-file`, and `imported`            |
-| `evidence.symbol(filePath, symbolName)`                         | Signature, docstring, and source of a canonical target helper (deduplicated across packets)  |
-| `evidence.moduleExports(filePath)`                              | Exported API surface of an approved module (deduplicated)                                    |
-| `evidence.exampleImporters(specifier, { limit? })`              | Live non-test in-repo examples already importing `specifier` (deduplicated)                  |
+| Primitive                                                                           | What it fetches in the batched CodeGraph pass                                                                                      |
+| ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `evidence.enclosingSymbol()`                                                        | Enclosing function/method/class name, signature, visibility, and numbered source snippet                                           |
+| `evidence.callers({ includeTests?, includeSnippets?, includeTransitive?, limit? })` | 1-hop production callers (with round-robin call-site snippets), compact test-caller summary, and unscored 2-hop transitive callers |
+| `evidence.callees({ includeSignatures?, limit? })`                                  | 1-hop outbound callees/helpers and their signatures                                                                                |
+| `evidence.nearbyTypes({ scopes?, limit? })`                                         | Candidate types/schemas prioritized by `caller-type`, `same-file`, and `imported`                                                  |
+| `evidence.symbol(filePath, symbolName)`                                             | Signature, docstring, and source of a canonical target helper (deduplicated across packets)                                        |
+| `evidence.moduleExports(filePath)`                                                  | Exported API surface of an approved module (deduplicated)                                                                          |
+| `evidence.exampleImporters(specifier, { limit? })`                                  | Live non-test in-repo examples already importing `specifier` (deduplicated)                                                        |
 
 If no `splint.config.ts` exists in a repo, `splint` defaults to `presets.typescriptBoundary()`. Any linter diagnostic that matches no handler falls back cleanly to just its enclosing symbol + source snippet (no speculative guesses). Run `splint rank . --unmatched` to generate starter handlers for uncovered rules — see [Writing & Debugging Custom Handlers](./docs/custom-handlers.md).
 

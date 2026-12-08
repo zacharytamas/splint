@@ -18,6 +18,7 @@ import {
   RawCallSiteRowSchema,
   type RawGraphNode,
   RawGraphNodeSchema,
+  RawImpactGraphSchema,
   resolveImportedPaths,
   stripScriptExtension,
 } from "../hydrationLogic.js"
@@ -49,6 +50,7 @@ const WorkerResponseSchema = Schema.Struct({
       rows: Schema.Array(RawCallSiteRowSchema),
     }),
   ),
+  impactBySymbolId: Schema.Array(RawImpactGraphSchema),
   sharedEvidence: SharedEvidence,
 })
 
@@ -79,6 +81,7 @@ export interface LocationHydrationPlan {
   readonly wantNearbyTypes: boolean
   readonly nearbyTypeScopes?: ReadonlyArray<SchemaProximity> | undefined
   readonly nearbyTypeLimit?: number | undefined
+  readonly wantTransitiveCallers?: boolean | undefined
 }
 
 export interface SymbolRefRequest {
@@ -293,6 +296,9 @@ export class CodeGraphService extends Context.Service<
           const calleesBySym = new Map(
             decoded.calleesBySymbolId.map((entry) => [entry.symbolId, entry.rows] as const),
           )
+          const impactBySym = new Map(
+            decoded.impactBySymbolId.map((entry) => [entry.symbolId, entry] as const),
+          )
 
           const knownFileStems = new Map<string, string>()
           for (const trackedPath of decoded.trackedFiles) {
@@ -332,6 +338,8 @@ export class CodeGraphService extends Context.Service<
               wantNearbyTypes: plan.wantNearbyTypes,
               nearbyTypeScopes: plan.nearbyTypeScopes,
               nearbyTypeLimit: plan.nearbyTypeLimit,
+              wantTransitiveCallers: plan.wantTransitiveCallers,
+              impactGraph: symId !== null ? impactBySym.get(symId) : undefined,
               fileNodes,
               callerRows: symId !== null ? (callersBySym.get(symId) ?? []) : [],
               calleeRows: symId !== null ? (calleesBySym.get(symId) ?? []) : [],
@@ -414,6 +422,12 @@ export const MockCodeGraphLayer = (fixture: MockCodeGraphFixture): Layer.Layer<C
                   totalTestCallers: matched.totalTestCallers,
                   callees: cappedCallees,
                   nearbyTypes: plan.wantNearbyTypes ? [...matched.nearbyTypes] : [],
+                  ...(plan.wantCallers && plan.wantTransitiveCallers !== false
+                    ? {
+                        transitiveCallers: matched.transitiveCallers,
+                        totalTransitiveProdCallers: matched.totalTransitiveProdCallers,
+                      }
+                    : {}),
                 }),
               )
             } else {

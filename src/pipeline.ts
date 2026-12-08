@@ -126,6 +126,7 @@ export const buildBatchRequest = (
       readonly filePath: string
       readonly line: number
       wantCallers: boolean
+      wantTransitiveCallers: boolean
       wantCallerSnippets: boolean
       callerLimit: { unlimited: boolean; limit: number | undefined }
       wantCallees: boolean
@@ -160,6 +161,7 @@ export const buildBatchRequest = (
         filePath: diag.filePath,
         line: diag.line,
         wantCallers: false,
+        wantTransitiveCallers: false,
         wantCallerSnippets: false,
         callerLimit: { unlimited: false, limit: undefined },
         wantCallees: false,
@@ -181,6 +183,9 @@ export const buildBatchRequest = (
           break
         case "Callers":
           locPlan.wantCallers = true
+          if (req.includeTransitive !== false) {
+            locPlan.wantTransitiveCallers = true
+          }
           if (req.includeTests === true) {
             handlerRequestsTestCallers = true
           }
@@ -261,6 +266,7 @@ export const buildBatchRequest = (
     nearbyTypeScopes:
       plan.nearbyTypeScopes.size > 0 ? Array.from(plan.nearbyTypeScopes) : undefined,
     nearbyTypeLimit: plan.nearbyTypeLimit.unlimited ? undefined : plan.nearbyTypeLimit.limit,
+    wantTransitiveCallers: plan.wantTransitiveCallers,
   }))
 
   const finalizedExampleRefs: Array<ExampleImportersRefRequest> = Array.from(
