@@ -1074,11 +1074,22 @@ const REGEX_PRECEDING_KEYWORDS: ReadonlySet<string> = new Set([
   "instanceof",
 ])
 
-const isIdentStart = (ch: string): boolean => /[A-Za-z_$]/.test(ch)
-const isIdentPart = (ch: string): boolean => /[A-Za-z0-9_$]/.test(ch)
+const isIdentStartCode = (code: number): boolean =>
+  (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 36
+const isDigitCode = (code: number): boolean => code >= 48 && code <= 57
+const isIdentPartCode = (code: number): boolean => isIdentStartCode(code) || isDigitCode(code)
+const isNumberPartCode = (code: number): boolean => isIdentPartCode(code) || code === 46
 const isWhitespace = (ch: string): boolean => ch === " " || ch === "\t" || ch === "\r"
 
-const scanCommentLines = (fileLines: ReadonlyArray<string>): ReadonlyArray<ScannedCommentLine> => {
+const scannedCommentCache = new WeakMap<ReadonlyArray<string>, ReadonlyArray<ScannedCommentLine>>()
+
+export const scanCommentLines = (
+  fileLines: ReadonlyArray<string>,
+): ReadonlyArray<ScannedCommentLine> => {
+  const cached = scannedCommentCache.get(fileLines)
+  if (cached !== undefined) {
+    return cached
+  }
   let mode: "code" | "block-comment" | "template" = "code"
   let inJsxComment = false
   let canStartRegex = true
@@ -1287,10 +1298,11 @@ const scanCommentLines = (fileLines: ReadonlyArray<string>): ReadonlyArray<Scann
         continue
       }
 
-      if (isIdentStart(ch)) {
+      const code = line.charCodeAt(i)
+      if (isIdentStartCode(code)) {
         const start = i
         i += 1
-        while (i < len && isIdentPart(line.charAt(i))) {
+        while (i < len && isIdentPartCode(line.charCodeAt(i))) {
           i += 1
         }
         const word = line.slice(start, i)
@@ -1298,9 +1310,9 @@ const scanCommentLines = (fileLines: ReadonlyArray<string>): ReadonlyArray<Scann
         continue
       }
 
-      if (/[0-9]/.test(ch)) {
+      if (isDigitCode(code)) {
         i += 1
-        while (i < len && /[0-9A-Za-z_.]/.test(line.charAt(i))) {
+        while (i < len && isNumberPartCode(line.charCodeAt(i))) {
           i += 1
         }
         canStartRegex = false
@@ -1320,6 +1332,7 @@ const scanCommentLines = (fileLines: ReadonlyArray<string>): ReadonlyArray<Scann
     }
   }
 
+  scannedCommentCache.set(fileLines, result)
   return result
 }
 

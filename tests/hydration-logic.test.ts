@@ -19,6 +19,7 @@ import {
   type RawImpactGraph,
   resolveImportedPaths,
   resolveUnlinkedLookupName,
+  scanCommentLines,
 } from "../src/hydrationLogic.js"
 
 const node = (
@@ -1029,6 +1030,7 @@ describe("2-hop transitive callers", () => {
             ["doc-ref", "ADR-0042", 6, "file", "See ADR-42 for exit code semantics."],
           ],
         )
+        assert.strictEqual(scanCommentLines(lines), scanCommentLines(lines))
       }),
   )
 })
