@@ -202,6 +202,29 @@ describe("splint init", () => {
             ),
           )
 
+          // Re-running init on a second sibling package (`packages/web`) adds a second hook instead of reporting already-configured
+          const siblingPkgDir = path.join(monoNoRootDir, "packages", "web")
+          yield* fs.makeDirectory(siblingPkgDir, { recursive: true })
+          yield* fs.writeFileString(
+            path.join(siblingPkgDir, "package.json"),
+            JSON.stringify({ name: "@mono/web", type: "module" }, null, 2),
+          )
+          const siblingReport = yield* runInit(siblingPkgDir, { claudeHook: true }).pipe(
+            Effect.provide(esmLayer),
+          )
+          assert.strictEqual(siblingReport.files[1]?.action, "updated")
+          const multiPkgSettingsRaw = yield* fs.readFileString(monoSettingsPath)
+          assert.isTrue(
+            multiPkgSettingsRaw.includes(
+              "pnpm exec splint check packages/api --changed --diff --hook claude",
+            ),
+          )
+          assert.isTrue(
+            multiPkgSettingsRaw.includes(
+              "pnpm exec splint check packages/web --changed --diff --hook claude",
+            ),
+          )
+
           // 5. Initializing a nested subdir (`packages/api/src`) that inherits an intermediate package config
           // targets the inherited config's directory (`packages/api`), not `.`.
           yield* fs.remove(monoSettingsPath)

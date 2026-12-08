@@ -252,7 +252,8 @@ const configureClaudeHook = Effect.fnUntraced(function* (
   const path = yield* Path.Path
   const claudeDir = path.join(claudeRootDir, ".claude")
   const settingsPath = path.join(claudeDir, "settings.json")
-  const hookCommand = `${execPrefixFor(pm)} splint check ${formatShellArg(hookTarget)} --changed --diff --hook claude --limit 5`
+  const formattedTarget = formatShellArg(hookTarget)
+  const hookCommand = `${execPrefixFor(pm)} splint check ${formattedTarget} --changed --diff --hook claude --limit 5`
 
   const exists = yield* fs.exists(settingsPath).pipe(Effect.orElseSucceed(() => false))
   let current: (typeof ClaudeSettingsSchema)["Type"] = {}
@@ -290,14 +291,27 @@ const configureClaudeHook = Effect.fnUntraced(function* (
   }
 
   const existingStops = current.hooks?.Stop ?? []
+  const targetToken = `splint check ${formattedTarget}`
   const alreadyHasSplint = existingStops.some((group) =>
-    group.hooks.some((entry) => entry.command?.includes("splint check") === true),
+    group.hooks.some((entry) => {
+      const cmd = entry.command
+      if (cmd === undefined || !cmd.includes("splint check")) {
+        return false
+      }
+      const matchesTarget =
+        cmd === hookCommand || cmd.includes(`${targetToken} `) || cmd.endsWith(targetToken)
+      if (hookTarget === ".") {
+        return matchesTarget
+      }
+      const matchesRepoRoot = cmd.includes("splint check . ") || cmd.endsWith("splint check .")
+      return matchesTarget || matchesRepoRoot
+    }),
   )
   if (alreadyHasSplint) {
     return new InitFileResult({
       path: settingsPath,
       action: "already-configured",
-      note: "Claude Code Stop hook already contains a `splint check` command.",
+      note: `Claude Code Stop hook already covers \`${targetToken}\`.`,
     })
   }
 
