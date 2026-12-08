@@ -66,6 +66,9 @@ export class SymbolRef extends Schema.Class<SymbolRef, { readonly brand: unique 
   memberName: Schema.optional(Schema.NullOr(Schema.String)),
 }) {}
 
+export const EdgeConfidence = Schema.Literals(["exact", "inferred", "heuristic"])
+export type EdgeConfidence = (typeof EdgeConfidence)["Type"]
+
 export class CallerEdge extends Schema.Class<CallerEdge, { readonly brand: unique symbol }>(
   "splint/domain/CallerEdge",
 )({
@@ -76,6 +79,7 @@ export class CallerEdge extends Schema.Class<CallerEdge, { readonly brand: uniqu
   callLines: Schema.Array(Schema.Int),
   relationships: Schema.Array(Schema.String),
   snippet: Schema.optional(Schema.NullOr(Schema.String)),
+  confidence: Schema.optional(EdgeConfidence),
 }) {}
 
 export class TransitiveCallerEdge extends Schema.Class<
@@ -88,6 +92,16 @@ export class TransitiveCallerEdge extends Schema.Class<
   startLine: Schema.Int,
   viaSymbol: Schema.String,
   relationships: Schema.Array(Schema.String),
+}) {}
+
+export class UnlinkedReference extends Schema.Class<
+  UnlinkedReference,
+  { readonly brand: unique symbol }
+>("splint/domain/UnlinkedReference")({
+  referenceName: Schema.String,
+  referenceKind: Schema.String,
+  filePath: Schema.String,
+  line: Schema.Int,
 }) {}
 
 export class CalleeEdge extends Schema.Class<CalleeEdge, { readonly brand: unique symbol }>(
@@ -233,6 +247,8 @@ export class SymbolContext extends Schema.Class<SymbolContext, { readonly brand:
   nearbyTypes: Schema.Array(SchemaCandidate),
   transitiveCallers: Schema.optional(Schema.Array(TransitiveCallerEdge)),
   totalTransitiveProdCallers: Schema.optional(Schema.Int),
+  unlinkedCallSites: Schema.optional(Schema.Array(UnlinkedReference)),
+  totalUnlinkedCallSites: Schema.optional(Schema.Int),
 }) {}
 
 export class RuleGuideEntry extends Schema.Class<RuleGuideEntry, { readonly brand: unique symbol }>(
@@ -291,6 +307,8 @@ export class RankedSymbolPacket extends Schema.Class<
   diagnostics: Schema.Array(HydratedDiagnostic),
   transitiveCallers: Schema.optional(Schema.Array(TransitiveCallerEdge)),
   transitiveCallerCount: Schema.optional(Schema.Int),
+  unlinkedCallSites: Schema.optional(Schema.Array(UnlinkedReference)),
+  unlinkedCallSiteCount: Schema.optional(Schema.Int),
 }) {}
 
 export class IndexSummary extends Schema.Class<IndexSummary, { readonly brand: unique symbol }>(

@@ -11,6 +11,7 @@ import {
   SymbolRef,
   symbolRefKey,
   TransitiveCallerEdge,
+  UnlinkedReference,
 } from "../src/domain.js"
 import { defineConfig, defineHandler, type EvidenceRequest, evidence } from "../src/handlers.js"
 import { analyzeRepository, buildBatchRequest, hydrateFromLinterJson } from "../src/pipeline.js"
@@ -342,6 +343,7 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
             startLine: 1,
             callLines: [3],
             relationships: ["calls"],
+            confidence: "inferred",
           }),
         ],
         totalProdCallers: 1,
@@ -358,6 +360,15 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
           }),
         ],
         totalTransitiveProdCallers: 4,
+        unlinkedCallSites: [
+          new UnlinkedReference({
+            referenceName: "p.parse",
+            referenceKind: "calls",
+            filePath: "src/dyn.ts",
+            line: 7,
+          }),
+        ],
+        totalUnlinkedCallSites: 2,
       })
 
       const run = (evidenceList: ReadonlyArray<EvidenceRequest>) =>
@@ -386,11 +397,17 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
       const full = yield* run([evidence.callers()])
       const packet = full.packets[0]
       assert.isDefined(packet)
+      assert.strictEqual(packet.callers[0]?.confidence, "inferred")
       assert.deepStrictEqual(
         packet.transitiveCallers?.map((c) => c.symbolName),
         ["sync"],
       )
       assert.strictEqual(packet.transitiveCallerCount, 4)
+      assert.deepStrictEqual(
+        packet.unlinkedCallSites?.map((r) => r.referenceName),
+        ["p.parse"],
+      )
+      assert.strictEqual(packet.unlinkedCallSiteCount, 2)
       assert.strictEqual(packet.blastRadiusScore, 2)
 
       const lean = yield* run([evidence.callers({ includeTransitive: false })])
@@ -398,6 +415,7 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
       assert.isDefined(leanPacket)
       assert.strictEqual(leanPacket.transitiveCallers, undefined)
       assert.strictEqual(leanPacket.transitiveCallerCount, undefined)
+      assert.strictEqual(leanPacket.unlinkedCallSites?.length, 1)
     }),
   )
 

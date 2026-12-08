@@ -6,6 +6,55 @@ const TEST_FILE_PATTERN =
   /(?:^|\/)(?:__tests__|tests?|spec)(?:\/|$)|\.(?:test|spec)\.[cm]?[jt]sx?$/i
 const PASCAL_SCHEMA_NAME_PATTERN = /^[A-Z][A-Za-z0-9]*(?:Schema|Codec|Decoder|Contract|Dto)$/
 const MAX_CALLER_TYPE_SOURCES = 6
+const MIN_UNLINKED_NAME_LENGTH = 4
+const UNLINKED_NAME_STOP_SET = new Set([
+  "get",
+  "set",
+  "has",
+  "add",
+  "map",
+  "run",
+  "keys",
+  "values",
+  "entries",
+  "forEach",
+  "filter",
+  "reduce",
+  "slice",
+  "split",
+  "join",
+  "push",
+  "pop",
+  "shift",
+  "sort",
+  "find",
+  "some",
+  "every",
+  "includes",
+  "indexOf",
+  "replace",
+  "match",
+  "test",
+  "exec",
+  "trim",
+  "toString",
+  "valueOf",
+  "toJSON",
+  "then",
+  "catch",
+  "finally",
+  "apply",
+  "call",
+  "bind",
+  "next",
+  "close",
+  "open",
+  "read",
+  "write",
+  "send",
+  "emit",
+  "once",
+])
 
 function toRawNode(node) {
   return {
@@ -27,6 +76,9 @@ function toRawCallSiteRow(row) {
     edges: row.edges.map((e) => ({
       kind: e.kind,
       line: Number.isInteger(e.line) ? e.line : null,
+      provenance: e.provenance ?? null,
+      resolvedBy: e.metadata?.resolvedBy ?? null,
+      confidence: Number.isFinite(e.metadata?.confidence) ? e.metadata.confidence : null,
     })),
   }
 }
@@ -337,6 +389,7 @@ async function main() {
     const callersBySymbolId = []
     const calleesBySymbolId = []
     const impactBySymbolId = []
+    const unlinkedBySymbolName = []
     const symbols = []
     const moduleExports = []
     const exampleImporters = []
@@ -392,6 +445,7 @@ async function main() {
         const fetchedCallers = new Map()
         const fetchedCallees = new Map()
         const fetchedImpact = new Map()
+        const fetchedUnlinked = new Map()
         const ensureCallers = (symbolId) => {
           if (!fetchedCallers.has(symbolId)) {
             fetchedCallers.set(symbolId, cg.getCallSites(symbolId, "callers").map(toRawCallSiteRow))
@@ -439,6 +493,29 @@ async function main() {
             })
           }
 
+          const enclosingName = fileNodes.find((n) => n.id === symId)?.name ?? ""
+          if (
+            plan.wantCallers &&
+            enclosingName.length >= MIN_UNLINKED_NAME_LENGTH &&
+            !UNLINKED_NAME_STOP_SET.has(enclosingName) &&
+            !fetchedUnlinked.has(enclosingName)
+          ) {
+            const unlinked = cg.getUnlinkedReferencesNamed(enclosingName, 8)
+            fetchedUnlinked.set(enclosingName, {
+              symbolName: enclosingName,
+              total: unlinked.total,
+              refs: unlinked.refs
+                .filter((r) => Boolean(r.filePath))
+                .map((r) => ({
+                  fromNodeId: r.fromNodeId,
+                  referenceName: r.referenceName,
+                  referenceKind: r.referenceKind,
+                  filePath: r.filePath,
+                  line: r.line,
+                })),
+            })
+          }
+
           if (plan.wantCallers || wantsCallerTypes) {
             const callerRows = ensureCallers(symId)
             if (wantsCallerTypes) {
@@ -473,6 +550,7 @@ async function main() {
         for (const [symbolId, graph] of fetchedImpact) {
           impactBySymbolId.push({ symbolId, ...graph })
         }
+        unlinkedBySymbolName.push(...fetchedUnlinked.values())
       }
 
       const trackedFileSet =
@@ -517,6 +595,7 @@ async function main() {
         callersBySymbolId,
         calleesBySymbolId,
         impactBySymbolId,
+        unlinkedBySymbolName,
         sharedEvidence: {
           symbols,
           moduleExports,

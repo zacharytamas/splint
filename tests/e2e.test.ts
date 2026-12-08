@@ -2,8 +2,9 @@ import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem, Layer, Path, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { SplintReport } from "../src/domain.js"
-import { analyzeRepository } from "../src/pipeline.js"
+import { LintDiagnostic, SplintReport } from "../src/domain.js"
+import { defineConfig, evidence } from "../src/handlers.js"
+import { analyzeRepository, hydrateDiagnostics } from "../src/pipeline.js"
 import { BiomeService } from "../src/services/BiomeService.js"
 import { CodeGraphService } from "../src/services/CodeGraphService.js"
 import { GitDiffService } from "../src/services/GitDiffService.js"
@@ -98,6 +99,7 @@ describe("end-to-end splint analysis", () => {
         )
         assert.isTrue(first.rules.includes("sample-app/invoice-unknown-return"))
         assert.isTrue(first.rules.includes("anti-slop/no-json-parse-assertion"))
+        assert.isTrue(first.callers.every((c) => c.confidence === "exact"))
         assert.deepStrictEqual(
           first.transitiveCallers?.map((c) => [c.symbolName, c.viaSymbol, c.filePath]),
           [["syncBillingEffect", "handleBillingWebhook", "src/routes/billingRoute.ts"]],
@@ -274,6 +276,110 @@ describe("end-to-end splint analysis", () => {
           )
         }),
       ).pipe(Effect.provide(LiveLayer)),
+  )
+
+  it.live("surfaces unlinked call sites and inferred edges from a live index", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-graph-intel-" })
+        yield* fs.makeDirectory(path.join(dir, "src"), { recursive: true })
+        const files: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
+          [
+            "src/store.ts",
+            [
+              "export class InvoiceStore {",
+              "  persistInvoice(id: string): string {",
+              "    return id",
+              "  }",
+              "}",
+              "",
+              "export class ArchiveStore {",
+              "  persistInvoice(id: string): string {",
+              '    return "archive:" + id',
+              "  }",
+              "}",
+            ],
+          ],
+          [
+            "src/dynamic.ts",
+            [
+              "export function flushAll(target: any): string {",
+              '  return target.persistInvoice("x")',
+              "}",
+            ],
+          ],
+          [
+            "src/ledger.ts",
+            ["export class Ledger {", "  settleLedger(): number {", "    return 1", "  }", "}"],
+          ],
+          [
+            "src/settle.ts",
+            ["export function settleAny(x: any): number {", "  return x.settleLedger()", "}"],
+          ],
+        ]
+        for (const [rel, lines] of files) {
+          yield* fs.writeFileString(path.join(dir, rel), `${lines.join("\n")}\n`)
+        }
+
+        const diagAt = (filePath: string, line: number) =>
+          new LintDiagnostic({
+            filePath,
+            absolutePath: path.join(dir, filePath),
+            line,
+            column: 1,
+            endLine: line,
+            endColumn: 2,
+            ruleId: "lint/test/graph",
+            category: "lint/test/graph",
+            severity: "error",
+            message: "Synthetic graph diagnostic",
+            sourceLine: null,
+            linter: "biome",
+            help: null,
+          })
+
+        const report = yield* hydrateDiagnostics({
+          targetDir: dir,
+          diagnostics: [diagAt("src/store.ts", 3), diagAt("src/ledger.ts", 3)],
+          config: defineConfig({
+            handlers: [
+              {
+                id: "repo/graph",
+                match: "lint/test/graph",
+                plan: () => ({
+                  evidence: [evidence.enclosingSymbol(), evidence.callers({ includeTests: false })],
+                }),
+              },
+            ],
+          }),
+          configSource: null,
+          linters: ["biome"],
+        })
+
+        const byName = new Map(report.packets.map((p) => [p.symbolName, p]))
+        const persist = byName.get("persistInvoice")
+        assert.isDefined(persist)
+        assert.deepStrictEqual(
+          persist.unlinkedCallSites?.map((r) => [r.referenceName, r.filePath, r.line]),
+          [["target.persistInvoice", "src/dynamic.ts", 2]],
+        )
+
+        const settle = byName.get("settleLedger")
+        assert.isDefined(settle)
+        assert.deepStrictEqual(
+          settle.callers.map((c) => [c.symbolName, c.confidence]),
+          [["settleAny", "inferred"]],
+        )
+
+        const formatter = yield* ReportFormatter
+        const md = formatter.formatAgentMarkdown(report)
+        assert.isTrue(md.includes("### Indirect & Unlinked Callers"))
+        assert.isTrue(md.includes("  - `target.persistInvoice` in `src/dynamic.ts:2`"))
+        assert.isTrue(md.includes("in `src/settle.ts:1` (calls at L2) [inferred]"))
+      }),
+    ).pipe(Effect.provide(LiveLayer)),
   )
 
   it.live("prevents infinite Claude Stop hook loops when stdin reports stop_hook_active=true", () =>

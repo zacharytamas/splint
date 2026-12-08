@@ -5,11 +5,13 @@ import {
   CalleeEdge,
   CallerEdge,
   DEFAULT_NEARBY_TYPE_SCOPES,
+  type EdgeConfidence,
   SchemaCandidate,
   type SchemaProximity,
   SymbolContext,
   SymbolRef,
   TransitiveCallerEdge,
+  UnlinkedReference,
 } from "./domain.js"
 import { isTestFilePath } from "./scoring.js"
 
@@ -67,7 +69,11 @@ export type RawGraphNode = (typeof RawGraphNodeSchema)["Type"]
 export const RawCallEdgeSchema = Schema.Struct({
   kind: Schema.String,
   line: Schema.optional(Schema.NullOr(Schema.Int)),
+  provenance: Schema.optional(Schema.NullOr(Schema.String)),
+  resolvedBy: Schema.optional(Schema.NullOr(Schema.String)),
+  confidence: Schema.optional(Schema.NullOr(Schema.Finite)),
 })
+export type RawCallEdge = (typeof RawCallEdgeSchema)["Type"]
 
 export const RawCallSiteRowSchema = Schema.Struct({
   node: RawGraphNodeSchema,
@@ -95,6 +101,21 @@ export const RawImpactGraphSchema = Schema.Struct({
   ),
 })
 export type RawImpactGraph = (typeof RawImpactGraphSchema)["Type"]
+
+export const RawUnlinkedRefSchema = Schema.Struct({
+  fromNodeId: Schema.String,
+  referenceName: Schema.String,
+  referenceKind: Schema.String,
+  filePath: Schema.String,
+  line: Schema.Int,
+})
+
+export const RawUnlinkedGroupSchema = Schema.Struct({
+  symbolName: Schema.String,
+  total: Schema.Int,
+  refs: Schema.Array(RawUnlinkedRefSchema),
+})
+export type RawUnlinkedGroup = (typeof RawUnlinkedGroupSchema)["Type"]
 
 export type FileLineReader = (relPath: string) => ReadonlyArray<string> | null
 export interface PackageImportsEntry {
@@ -529,7 +550,40 @@ interface InternalCallerRecord {
   readonly startLine: number
   readonly callLines: ReadonlyArray<number>
   readonly relationships: ReadonlyArray<string>
+  readonly confidence: EdgeConfidence
   snippet: string | null
+}
+
+const EXACT_RESOLVERS: ReadonlySet<string> = new Set(["import", "exact-match"])
+const INFERRED_RESOLVERS: ReadonlySet<string> = new Set(["function-ref", "fuzzy"])
+const HEURISTIC_CONFIDENCE_THRESHOLD = 0.7
+const EXACT_CONFIDENCE_THRESHOLD = 0.9
+
+export const classifyEdgeConfidence = (edges: ReadonlyArray<RawCallEdge>): EdgeConfidence => {
+  if (
+    edges.some(
+      (e) =>
+        e.provenance === "heuristic" ||
+        (Predicate.isNumber(e.confidence) && e.confidence < HEURISTIC_CONFIDENCE_THRESHOLD),
+    )
+  ) {
+    return "heuristic"
+  }
+  if (
+    edges.some(
+      (e) =>
+        e.provenance === "scip" ||
+        (Predicate.isString(e.resolvedBy) && EXACT_RESOLVERS.has(e.resolvedBy)),
+    )
+  ) {
+    return "exact"
+  }
+  const hasInferredSignal = edges.some(
+    (e) =>
+      (Predicate.isString(e.resolvedBy) && INFERRED_RESOLVERS.has(e.resolvedBy)) ||
+      (Predicate.isNumber(e.confidence) && e.confidence < EXACT_CONFIDENCE_THRESHOLD),
+  )
+  return hasInferredSignal ? "inferred" : "exact"
 }
 
 export const mapCallerRows = (params: {
@@ -577,6 +631,7 @@ export const mapCallerRows = (params: {
       startLine: row.node.startLine,
       callLines,
       relationships,
+      confidence: classifyEdgeConfidence(row.edges),
       snippet: null,
     }
     if (isTestFilePath(row.node.filePath)) {
@@ -642,6 +697,7 @@ export const mapCallerRows = (params: {
       callLines: [...record.callLines],
       relationships: [...record.relationships],
       snippet: record.snippet,
+      confidence: record.confidence,
     })
 
   return {
@@ -883,6 +939,88 @@ export const mapTransitiveCallers = (params: {
   }
 }
 
+const MAX_UNLINKED_TOTAL = 25
+const MAX_UNLINKED_CALL_SITES = 5
+const CALL_LIKE_REFERENCE_KINDS: ReadonlySet<string> = new Set([
+  "calls",
+  "instantiates",
+  "function_ref",
+])
+const RUNTIME_NAMESPACE_PREFIXES: ReadonlyArray<string> = [
+  "Object.",
+  "Array.",
+  "String.",
+  "Number.",
+  "Promise.",
+  "Math.",
+  "JSON.",
+  "Map.",
+  "Set.",
+  "Date.",
+  "RegExp.",
+  "Error.",
+  "Reflect.",
+  "Console.",
+  "console.",
+  "process.",
+  "Buffer.",
+  "Schema.",
+  "Effect.",
+  "Option.",
+  "Layer.",
+  "Stream.",
+  "Path.",
+  "FileSystem.",
+  "fs.",
+  "path.",
+]
+
+export const mapUnlinkedCallSites = (params: {
+  readonly group: RawUnlinkedGroup | undefined
+  readonly selfId: string
+}): {
+  readonly unlinkedCallSites: ReadonlyArray<UnlinkedReference>
+  readonly totalUnlinkedCallSites: number
+} => {
+  const group = params.group
+  if (group === undefined || group.total > MAX_UNLINKED_TOTAL) {
+    return { unlinkedCallSites: [], totalUnlinkedCallSites: 0 }
+  }
+  const byKey = new Map<string, (typeof group.refs)[number]>()
+  for (const ref of group.refs) {
+    if (
+      ref.fromNodeId === params.selfId ||
+      !CALL_LIKE_REFERENCE_KINDS.has(ref.referenceKind) ||
+      isTestFilePath(ref.filePath) ||
+      RUNTIME_NAMESPACE_PREFIXES.some((prefix) => ref.referenceName.startsWith(prefix))
+    ) {
+      continue
+    }
+    const key = `${ref.filePath}:${ref.line}:${ref.referenceName}`
+    if (!byKey.has(key)) {
+      byKey.set(key, ref)
+    }
+  }
+  const sorted = Array.from(byKey.values()).sort(
+    (a, b) => a.filePath.localeCompare(b.filePath) || a.line - b.line,
+  )
+  // Refs beyond the worker's fetch window cannot be filtered, so they count toward the total as-is.
+  const unfetched = Math.max(0, group.total - group.refs.length)
+  const total = sorted.length > 0 ? sorted.length + unfetched : 0
+  return {
+    unlinkedCallSites: sorted.slice(0, MAX_UNLINKED_CALL_SITES).map(
+      (ref) =>
+        new UnlinkedReference({
+          referenceName: ref.referenceName,
+          referenceKind: ref.referenceKind,
+          filePath: ref.filePath,
+          line: ref.line,
+        }),
+    ),
+    totalUnlinkedCallSites: total,
+  }
+}
+
 const nonEmpty = <A>(items: ReadonlyArray<A> | undefined): Array<A> | undefined =>
   items !== undefined && items.length > 0 ? [...items] : undefined
 
@@ -900,6 +1038,7 @@ export const hydrateLocationContext = (params: {
   readonly nearbyTypeLimit?: number | undefined
   readonly wantTransitiveCallers?: boolean | undefined
   readonly impactGraph?: RawImpactGraph | undefined
+  readonly unlinkedGroup?: RawUnlinkedGroup | undefined
   readonly fileNodes: ReadonlyArray<RawGraphNode>
   readonly callerRows: ReadonlyArray<RawCallSiteRow>
   readonly calleeRows: ReadonlyArray<RawCallSiteRow>
@@ -1003,6 +1142,14 @@ export const hydrateLocationContext = (params: {
         })
       : undefined
 
+  const unlinked =
+    params.wantCallers && enclosingSymbol !== null
+      ? mapUnlinkedCallSites({
+          group: params.unlinkedGroup,
+          selfId: enclosingSymbol.id,
+        })
+      : undefined
+
   return new SymbolContext({
     enclosingSymbol,
     callers: [...callers],
@@ -1014,5 +1161,7 @@ export const hydrateLocationContext = (params: {
     nearbyTypes: [...nearbyTypes],
     transitiveCallers: nonEmpty(transitive?.transitiveCallers),
     totalTransitiveProdCallers: transitive?.totalTransitiveProdCallers,
+    unlinkedCallSites: nonEmpty(unlinked?.unlinkedCallSites),
+    totalUnlinkedCallSites: unlinked?.totalUnlinkedCallSites,
   })
 }

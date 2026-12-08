@@ -19,6 +19,7 @@ import {
   type RawGraphNode,
   RawGraphNodeSchema,
   RawImpactGraphSchema,
+  RawUnlinkedGroupSchema,
   resolveImportedPaths,
   stripScriptExtension,
 } from "../hydrationLogic.js"
@@ -51,6 +52,7 @@ const WorkerResponseSchema = Schema.Struct({
     }),
   ),
   impactBySymbolId: Schema.Array(RawImpactGraphSchema),
+  unlinkedBySymbolName: Schema.Array(RawUnlinkedGroupSchema),
   sharedEvidence: SharedEvidence,
 })
 
@@ -299,6 +301,9 @@ export class CodeGraphService extends Context.Service<
           const impactBySym = new Map(
             decoded.impactBySymbolId.map((entry) => [entry.symbolId, entry] as const),
           )
+          const unlinkedByName = new Map(
+            decoded.unlinkedBySymbolName.map((entry) => [entry.symbolName, entry] as const),
+          )
 
           const knownFileStems = new Map<string, string>()
           for (const trackedPath of decoded.trackedFiles) {
@@ -340,6 +345,7 @@ export class CodeGraphService extends Context.Service<
               nearbyTypeLimit: plan.nearbyTypeLimit,
               wantTransitiveCallers: plan.wantTransitiveCallers,
               impactGraph: symId !== null ? impactBySym.get(symId) : undefined,
+              unlinkedGroup: enclosing !== null ? unlinkedByName.get(enclosing.name) : undefined,
               fileNodes,
               callerRows: symId !== null ? (callersBySym.get(symId) ?? []) : [],
               calleeRows: symId !== null ? (calleesBySym.get(symId) ?? []) : [],
@@ -426,6 +432,12 @@ export const MockCodeGraphLayer = (fixture: MockCodeGraphFixture): Layer.Layer<C
                     ? {
                         transitiveCallers: matched.transitiveCallers,
                         totalTransitiveProdCallers: matched.totalTransitiveProdCallers,
+                      }
+                    : {}),
+                  ...(plan.wantCallers
+                    ? {
+                        unlinkedCallSites: matched.unlinkedCallSites,
+                        totalUnlinkedCallSites: matched.totalUnlinkedCallSites,
                       }
                     : {}),
                 }),
