@@ -198,6 +198,12 @@ export interface RuleVisitor {
   readonly "ForInStatement:exit"?: (node: AstNode) => void
   readonly ForOfStatement?: (node: AstNode) => void
   readonly "ForOfStatement:exit"?: (node: AstNode) => void
+  readonly SwitchStatement?: (node: AstNode) => void
+  readonly "SwitchStatement:exit"?: (node: AstNode) => void
+  readonly StaticBlock?: (node: AstNode) => void
+  readonly "StaticBlock:exit"?: (node: AstNode) => void
+  readonly TSModuleBlock?: (node: AstNode) => void
+  readonly "TSModuleBlock:exit"?: (node: AstNode) => void
   readonly VariableDeclaration?: (node: VariableDeclarationNode) => void
   readonly TSAsExpression?: (node: TSAsExpressionNode) => void
   readonly TSTypeAssertion?: (node: TSTypeAssertionNode) => void

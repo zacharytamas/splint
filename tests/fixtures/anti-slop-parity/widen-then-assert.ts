@@ -180,3 +180,107 @@ export function forOfShadow(x: string, items: Array<unknown>): Foo | null {
   }
   return null
 }
+
+// Additional positive cases — must FLAG
+export function recordKeyNarrowing(value: Record<string, unknown>): Record<"id", unknown> {
+  const u: Record<string, unknown> = value
+  return u as Record<"id", unknown>
+}
+
+export function readonlyRecordKeyNarrowing(
+  value: Readonly<Record<string, unknown>>,
+): Readonly<Record<"id", unknown>> {
+  const u: Readonly<Record<string, unknown>> = value
+  return u as Readonly<Record<"id", unknown>>
+}
+
+export function forLoopWidened(value: string, ok: boolean): Foo | null {
+  for (let u: unknown = value; ok; ) {
+    return u as Foo
+  }
+  return null
+}
+
+export function switchScopeDoesNotCorruptOuter(value: string, k: number): Foo {
+  const u: unknown = value
+  switch (k) {
+    case 1:
+      const u = { id: value }
+      void (u as Foo)
+      break
+  }
+  return u as Foo
+}
+
+export function staticBlockDoesNotCorruptOuter(value: string): Foo {
+  const u: unknown = value
+  class Box {
+    static {
+      const u = { id: value }
+      void (u as Foo)
+    }
+  }
+  void Box
+  return u as Foo
+}
+
+const nsOuterWide: unknown = "outer"
+namespace InnerNs {
+  const nsOuterWide = { id: "inner" }
+  export const shadowed = nsOuterWide as Foo
+}
+export const nsOuterAfter = nsOuterWide as Foo
+void InnerNs
+
+// Additional negative cases — must NOT flag
+export function sameRecordKeyBroad(value: Record<string, unknown>): Record<string, unknown> {
+  const u: Record<string, unknown> = value
+  return u as Record<string, unknown>
+}
+
+export function concreteAnnotationWithWideInit(value: string): Foo {
+  const x: { readonly id: string } = value as unknown as { readonly id: string }
+  const y: { readonly id: string } = value as any
+  void x
+  return y as Foo
+}
+
+export function destructuredObjectShadow(x: string, obj: { readonly u: { readonly id: string } }): Foo {
+  const u: unknown = x
+  void u
+  {
+    const { u } = obj
+    return u as Foo
+  }
+}
+
+export function destructuredArrayShadow(x: string, arr: ReadonlyArray<{ readonly id: string }>): Foo {
+  const u: unknown = x
+  void u
+  {
+    const [u] = arr
+    return u as Foo
+  }
+}
+
+export function destructuredCatchShadow(x: string): Foo {
+  const u: unknown = x
+  void u
+  try {
+    throw { u: { id: x } }
+  } catch ({ u }: any) {
+    return u as Foo
+  }
+}
+
+export function destructuredForOfShadow(
+  x: string,
+  items: ReadonlyArray<{ readonly u: { readonly id: string } }>,
+): Foo | null {
+  const u: unknown = x
+  void u
+  for (const { u } of items) {
+    return u as Foo
+  }
+  return null
+}

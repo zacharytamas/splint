@@ -433,37 +433,87 @@ export const noUnknownReturnsRule: LintRuleModule = {
   }),
 }
 
-type BroadTypeKind =
-  | "unknown"
-  | "any"
-  | "object"
-  | "record-unknown"
-  | "record-any"
-  | "readonly-record-unknown"
-  | "readonly-record-any"
+type BroadTypeDescriptor =
+  | { readonly kind: "unknown" | "any" | "object" }
+  | {
+      readonly kind:
+        | "record-unknown"
+        | "record-any"
+        | "readonly-record-unknown"
+        | "readonly-record-any"
+      readonly keyNode: AstNode
+    }
 
-const classifyBroadType = (typeNode: AstNode): BroadTypeKind | null => {
+const AST_META_KEYS = new Set(["start", "end", "loc", "range", "parent", "raw"])
+
+const areAstValuesEqual = (a: unknown, b: unknown): boolean => {
+  if (Object.is(a, b)) {
+    return true
+  }
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) {
+      return false
+    }
+    return a.every((item, index) => areAstValuesEqual(item, b[index]))
+  }
+  if (isAstNode(a) && isAstNode(b)) {
+    return areAstNodesStructurallyEqual(a, b)
+  }
+  return false
+}
+
+const areAstNodesStructurallyEqual = (a: AstNode, b: AstNode): boolean => {
+  const left = unwrapTypeParens(a)
+  const right = unwrapTypeParens(b)
+  if (left.type !== right.type) {
+    return false
+  }
+  const leftEntries = Object.entries(left).filter(([key]) => !AST_META_KEYS.has(key))
+  const rightEntries = Object.entries(right).filter(([key]) => !AST_META_KEYS.has(key))
+  if (leftEntries.length !== rightEntries.length) {
+    return false
+  }
+  return leftEntries.every(([key, leftValue]) => {
+    if (!Predicate.hasProperty(right, key)) {
+      return false
+    }
+    return areAstValuesEqual(leftValue, right[key])
+  })
+}
+
+const areBroadTypesEqual = (a: BroadTypeDescriptor, b: BroadTypeDescriptor): boolean => {
+  if (a.kind !== b.kind) {
+    return false
+  }
+  if ("keyNode" in a && "keyNode" in b) {
+    return areAstNodesStructurallyEqual(a.keyNode, b.keyNode)
+  }
+  return true
+}
+
+const classifyBroadType = (typeNode: AstNode): BroadTypeDescriptor | null => {
   const unwrapped = unwrapTypeParens(typeNode)
   if (unwrapped.type === "TSUnknownKeyword") {
-    return "unknown"
+    return { kind: "unknown" }
   }
   if (unwrapped.type === "TSAnyKeyword") {
-    return "any"
+    return { kind: "any" }
   }
   if (unwrapped.type === "TSObjectKeyword") {
-    return "object"
+    return { kind: "object" }
   }
   if (isTSTypeReference(unwrapped) && isIdentifier(unwrapped.typeName)) {
     const typeArgs = getTypeArguments(unwrapped)
     if (unwrapped.typeName.name === "Record" && typeArgs.length === 2) {
+      const keyArg = typeArgs[0]
       const valArg = typeArgs[1]
-      if (valArg !== undefined) {
+      if (keyArg !== undefined && valArg !== undefined) {
         const val = unwrapTypeParens(valArg)
         if (val.type === "TSUnknownKeyword") {
-          return "record-unknown"
+          return { kind: "record-unknown", keyNode: keyArg }
         }
         if (val.type === "TSAnyKeyword") {
-          return "record-any"
+          return { kind: "record-any", keyNode: keyArg }
         }
       }
     }
@@ -471,11 +521,11 @@ const classifyBroadType = (typeNode: AstNode): BroadTypeKind | null => {
       const innerArg = typeArgs[0]
       if (innerArg !== undefined) {
         const inner = classifyBroadType(innerArg)
-        if (inner === "record-unknown") {
-          return "readonly-record-unknown"
+        if (inner !== null && inner.kind === "record-unknown") {
+          return { kind: "readonly-record-unknown", keyNode: inner.keyNode }
         }
-        if (inner === "record-any") {
-          return "readonly-record-any"
+        if (inner !== null && inner.kind === "record-any") {
+          return { kind: "readonly-record-any", keyNode: inner.keyNode }
         }
       }
     }
@@ -483,15 +533,12 @@ const classifyBroadType = (typeNode: AstNode): BroadTypeKind | null => {
   return null
 }
 
-const getDeclaratorBroadKind = (decl: VariableDeclaratorNode): BroadTypeKind | null => {
+const getDeclaratorBroadKind = (decl: VariableDeclaratorNode): BroadTypeDescriptor | null => {
   if (!isIdentifier(decl.id)) {
     return null
   }
   if (isTSTypeAnnotation(decl.id.typeAnnotation)) {
-    const kind = classifyBroadType(decl.id.typeAnnotation.typeAnnotation)
-    if (kind !== null) {
-      return kind
-    }
+    return classifyBroadType(decl.id.typeAnnotation.typeAnnotation)
   }
   if (decl.init !== null && isAstNode(decl.init)) {
     const init = unwrapParens(decl.init)
@@ -502,12 +549,74 @@ const getDeclaratorBroadKind = (decl: VariableDeclaratorNode): BroadTypeKind | n
   return null
 }
 
+const collectBindingNames = (node: AstNode | null | undefined, out: Array<string>): void => {
+  if (node === null || node === undefined) {
+    return
+  }
+  if (isIdentifier(node)) {
+    out.push(node.name)
+    return
+  }
+  if (
+    node.type === "ObjectPattern" &&
+    Predicate.hasProperty(node, "properties") &&
+    Array.isArray(node.properties)
+  ) {
+    for (const prop of node.properties) {
+      if (!isAstNode(prop)) {
+        continue
+      }
+      if (
+        prop.type === "Property" &&
+        Predicate.hasProperty(prop, "value") &&
+        isAstNode(prop.value)
+      ) {
+        collectBindingNames(prop.value, out)
+      } else if (
+        prop.type === "RestElement" &&
+        Predicate.hasProperty(prop, "argument") &&
+        isAstNode(prop.argument)
+      ) {
+        collectBindingNames(prop.argument, out)
+      }
+    }
+    return
+  }
+  if (
+    node.type === "ArrayPattern" &&
+    Predicate.hasProperty(node, "elements") &&
+    Array.isArray(node.elements)
+  ) {
+    for (const elem of node.elements) {
+      if (isAstNode(elem)) {
+        collectBindingNames(elem, out)
+      }
+    }
+    return
+  }
+  if (
+    node.type === "AssignmentPattern" &&
+    Predicate.hasProperty(node, "left") &&
+    isAstNode(node.left)
+  ) {
+    collectBindingNames(node.left, out)
+    return
+  }
+  if (
+    node.type === "RestElement" &&
+    Predicate.hasProperty(node, "argument") &&
+    isAstNode(node.argument)
+  ) {
+    collectBindingNames(node.argument, out)
+  }
+}
+
 const WIDEN_THEN_ASSERT_MESSAGE =
   "Avoid widening a binding and then asserting it to a narrower type. Keep the concrete type from initialization through use, or decode untrusted input once with a runtime schema."
 
 interface LexicalScope {
   readonly isFunctionBoundary: boolean
-  readonly bindings: Map<string, BroadTypeKind | null>
+  readonly bindings: Map<string, BroadTypeDescriptor | null>
 }
 
 export const noWidenThenAssertRule: LintRuleModule = {
@@ -527,13 +636,13 @@ export const noWidenThenAssertRule: LintRuleModule = {
     const popScope = (): void => {
       scopes.pop()
     }
-    const setBinding = (name: string, kind: BroadTypeKind | null): void => {
+    const setBinding = (name: string, kind: BroadTypeDescriptor | null): void => {
       const current = scopes[scopes.length - 1]
       if (current !== undefined) {
         current.bindings.set(name, kind)
       }
     }
-    const lookupWidened = (name: string): BroadTypeKind | null => {
+    const lookupWidened = (name: string): BroadTypeDescriptor | null => {
       for (let i = scopes.length - 1; i >= 0; i -= 1) {
         const scope = scopes[i]
         if (scope === undefined) {
@@ -557,14 +666,14 @@ export const noWidenThenAssertRule: LintRuleModule = {
         return
       }
       const targetKind = classifyBroadType(node.typeAnnotation)
-      if (targetKind === "unknown" || targetKind === "any") {
+      if (targetKind !== null && (targetKind.kind === "unknown" || targetKind.kind === "any")) {
         return
       }
       const wideKind = lookupWidened(expr.name)
       if (wideKind === null) {
         return
       }
-      if (targetKind !== null && targetKind === wideKind) {
+      if (targetKind !== null && areBroadTypesEqual(targetKind, wideKind)) {
         return
       }
       context.report({
@@ -584,10 +693,20 @@ export const noWidenThenAssertRule: LintRuleModule = {
       "ArrowFunctionExpression:exit": popScope,
       BlockStatement: () => pushScope(false),
       "BlockStatement:exit": popScope,
+      SwitchStatement: () => pushScope(false),
+      "SwitchStatement:exit": popScope,
+      StaticBlock: () => pushScope(false),
+      "StaticBlock:exit": popScope,
+      TSModuleBlock: () => pushScope(false),
+      "TSModuleBlock:exit": popScope,
       CatchClause: (node) => {
         pushScope(false)
-        if (isAstNode(node.param) && isIdentifier(node.param)) {
-          setBinding(node.param.name, null)
+        if (isAstNode(node.param)) {
+          const names: Array<string> = []
+          collectBindingNames(node.param, names)
+          for (const name of names) {
+            setBinding(name, null)
+          }
         }
       },
       "CatchClause:exit": popScope,
@@ -604,6 +723,12 @@ export const noWidenThenAssertRule: LintRuleModule = {
         for (const decl of node.declarations) {
           if (isIdentifier(decl.id)) {
             setBinding(decl.id.name, getDeclaratorBroadKind(decl))
+          } else {
+            const names: Array<string> = []
+            collectBindingNames(decl.id, names)
+            for (const name of names) {
+              setBinding(name, null)
+            }
           }
         }
       },

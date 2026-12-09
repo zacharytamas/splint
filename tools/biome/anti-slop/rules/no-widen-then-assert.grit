@@ -1,5 +1,50 @@
 language js(typescript)
 
+pattern wide_declarator($ident, $target) {
+  or {
+    JsVariableDeclarator(
+      id=JsIdentifierBinding() as $binding,
+      variable_annotation=TsTypeAnnotation(ty=$wide)
+    ),
+    JsVariableDeclarator(
+      id=JsIdentifierBinding() as $binding,
+      initializer=JsInitializerClause(
+        expression=or {
+          TsAsExpression(ty=$wide),
+          TsTypeAssertionExpression(ty=$wide),
+          JsParenthesizedExpression(expression=or {
+            TsAsExpression(ty=$wide),
+            TsTypeAssertionExpression(ty=$wide)
+          })
+        }
+      )
+    ) as $init_decl where {
+      not $init_decl <: JsVariableDeclarator(variable_annotation=TsTypeAnnotation())
+    }
+  } where {
+    $binding <: $ident,
+    $wide <: or {
+      `unknown`,
+      `any`,
+      `object`,
+      `Record<$_, unknown>`,
+      `Record<$_, any>`,
+      `Readonly<Record<$_, unknown>>`,
+      `Readonly<Record<$_, any>>`
+    },
+    not $target <: $wide
+  }
+}
+
+pattern shadows_ident($ident) {
+  JsVariableDeclarator(id=$pattern) where {
+    $pattern <: contains JsIdentifierBinding() as $shadow where {
+      $shadow <: $ident,
+      not $shadow <: within JsInitializerClause()
+    }
+  }
+}
+
 or {
   TsAsExpression(
     expression=or {
@@ -23,146 +68,42 @@ or {
   },
   $assert <: within or {
     JsFunctionBody(statements=some JsVariableStatement(
-      declaration=JsVariableDeclaration(
-        declarators=some or {
-          JsVariableDeclarator(
-            id=JsIdentifierBinding() as $binding,
-            variable_annotation=TsTypeAnnotation(ty=$wide)
-          ),
-          JsVariableDeclarator(
-            id=JsIdentifierBinding() as $binding,
-            initializer=JsInitializerClause(
-              expression=or {
-                TsAsExpression(ty=$wide),
-                TsTypeAssertionExpression(ty=$wide),
-                JsParenthesizedExpression(expression=or {
-                  TsAsExpression(ty=$wide),
-                  TsTypeAssertionExpression(ty=$wide)
-                })
-              }
-            )
-          )
-        } where {
-          $binding <: $ident,
-          $wide <: or {
-            `unknown`,
-            `any`,
-            `object`,
-            `Record<$_, unknown>`,
-            `Record<$_, any>`,
-            `Readonly<Record<$_, unknown>>`,
-            `Readonly<Record<$_, any>>`
-          },
-          not $target <: $wide
-        }
-      )
+      declaration=JsVariableDeclaration(declarators=some wide_declarator($ident, $target))
     )),
     JsBlockStatement(statements=some JsVariableStatement(
-      declaration=JsVariableDeclaration(
-        declarators=some or {
-          JsVariableDeclarator(
-            id=JsIdentifierBinding() as $binding,
-            variable_annotation=TsTypeAnnotation(ty=$wide)
-          ),
-          JsVariableDeclarator(
-            id=JsIdentifierBinding() as $binding,
-            initializer=JsInitializerClause(
-              expression=or {
-                TsAsExpression(ty=$wide),
-                TsTypeAssertionExpression(ty=$wide),
-                JsParenthesizedExpression(expression=or {
-                  TsAsExpression(ty=$wide),
-                  TsTypeAssertionExpression(ty=$wide)
-                })
-              }
-            )
-          )
-        } where {
-          $binding <: $ident,
-          $wide <: or {
-            `unknown`,
-            `any`,
-            `object`,
-            `Record<$_, unknown>`,
-            `Record<$_, any>`,
-            `Readonly<Record<$_, unknown>>`,
-            `Readonly<Record<$_, any>>`
-          },
-          not $target <: $wide
-        }
-      )
+      declaration=JsVariableDeclaration(declarators=some wide_declarator($ident, $target))
     )),
-    JsModule(items=some or {
+    JsForStatement(initializer=JsVariableDeclaration(
+      declarators=some wide_declarator($ident, $target)
+    )),
+    JsSwitchStatement(cases=some or {
+      JsCaseClause(consequent=some JsVariableStatement(
+        declaration=JsVariableDeclaration(declarators=some wide_declarator($ident, $target))
+      )),
+      JsDefaultClause(consequent=some JsVariableStatement(
+        declaration=JsVariableDeclaration(declarators=some wide_declarator($ident, $target))
+      ))
+    }),
+    JsStaticInitializationBlockClassMember(statements=some JsVariableStatement(
+      declaration=JsVariableDeclaration(declarators=some wide_declarator($ident, $target))
+    )),
+    TsModuleBlock(items=some or {
       JsVariableStatement(
-        declaration=JsVariableDeclaration(
-          declarators=some or {
-            JsVariableDeclarator(
-              id=JsIdentifierBinding() as $binding,
-              variable_annotation=TsTypeAnnotation(ty=$wide)
-            ),
-            JsVariableDeclarator(
-              id=JsIdentifierBinding() as $binding,
-              initializer=JsInitializerClause(
-                expression=or {
-                  TsAsExpression(ty=$wide),
-                  TsTypeAssertionExpression(ty=$wide),
-                  JsParenthesizedExpression(expression=or {
-                    TsAsExpression(ty=$wide),
-                    TsTypeAssertionExpression(ty=$wide)
-                  })
-                }
-              )
-            )
-          } where {
-            $binding <: $ident,
-            $wide <: or {
-              `unknown`,
-              `any`,
-              `object`,
-              `Record<$_, unknown>`,
-              `Record<$_, any>`,
-              `Readonly<Record<$_, unknown>>`,
-              `Readonly<Record<$_, any>>`
-            },
-            not $target <: $wide
-          }
-        )
+        declaration=JsVariableDeclaration(declarators=some wide_declarator($ident, $target))
       ),
       JsExport(
         export_clause=JsVariableDeclarationClause(
-          declaration=JsVariableDeclaration(
-            declarators=some or {
-              JsVariableDeclarator(
-                id=JsIdentifierBinding() as $binding,
-                variable_annotation=TsTypeAnnotation(ty=$wide)
-              ),
-              JsVariableDeclarator(
-                id=JsIdentifierBinding() as $binding,
-                initializer=JsInitializerClause(
-                  expression=or {
-                    TsAsExpression(ty=$wide),
-                    TsTypeAssertionExpression(ty=$wide),
-                    JsParenthesizedExpression(expression=or {
-                      TsAsExpression(ty=$wide),
-                      TsTypeAssertionExpression(ty=$wide)
-                    })
-                  }
-                )
-              )
-            } where {
-              $binding <: $ident,
-              $wide <: or {
-                `unknown`,
-                `any`,
-                `object`,
-                `Record<$_, unknown>`,
-                `Record<$_, any>`,
-                `Readonly<Record<$_, unknown>>`,
-                `Readonly<Record<$_, any>>`
-              },
-              not $target <: $wide
-            }
-          )
+          declaration=JsVariableDeclaration(declarators=some wide_declarator($ident, $target))
+        )
+      )
+    }),
+    JsModule(items=some or {
+      JsVariableStatement(
+        declaration=JsVariableDeclaration(declarators=some wide_declarator($ident, $target))
+      ),
+      JsExport(
+        export_clause=JsVariableDeclarationClause(
+          declaration=JsVariableDeclaration(declarators=some wide_declarator($ident, $target))
         )
       )
     })
@@ -174,32 +115,60 @@ or {
     $inner_fn <: within $scope,
     not $inner_fn <: $scope
   },
-  not $assert <: within JsBlockStatement(
-    statements=some JsVariableStatement(
-      declaration=JsVariableDeclaration(
-        declarators=some JsVariableDeclarator(id=JsIdentifierBinding() as $shadow) where {
-          $shadow <: $ident
-        }
+  not $assert <: within or {
+    JsBlockStatement(
+      statements=some JsVariableStatement(
+        declaration=JsVariableDeclaration(declarators=some shadows_ident($ident))
       )
+    ),
+    JsSwitchStatement(
+      cases=some or {
+        JsCaseClause(consequent=some JsVariableStatement(
+          declaration=JsVariableDeclaration(declarators=some shadows_ident($ident))
+        )),
+        JsDefaultClause(consequent=some JsVariableStatement(
+          declaration=JsVariableDeclaration(declarators=some shadows_ident($ident))
+        ))
+      }
+    ),
+    JsStaticInitializationBlockClassMember(
+      statements=some JsVariableStatement(
+        declaration=JsVariableDeclaration(declarators=some shadows_ident($ident))
+      )
+    ),
+    TsModuleBlock(
+      items=some or {
+        JsVariableStatement(
+          declaration=JsVariableDeclaration(declarators=some shadows_ident($ident))
+        ),
+        JsExport(
+          export_clause=JsVariableDeclarationClause(
+            declaration=JsVariableDeclaration(declarators=some shadows_ident($ident))
+          )
+        )
+      }
     )
-  ) as $inner_block where {
+  } as $inner_block where {
     $inner_block <: within $scope,
     not $inner_block <: $scope
   },
   not $assert <: within JsCatchClause(
-    declaration=JsCatchDeclaration(binding=JsIdentifierBinding() as $catch_shadow) where {
-      $catch_shadow <: $ident
+    declaration=JsCatchDeclaration(binding=$catch_binding) where {
+      $catch_binding <: contains JsIdentifierBinding() as $catch_shadow where {
+        $catch_shadow <: $ident,
+        not $catch_shadow <: within JsInitializerClause()
+      }
     }
   ) as $inner_catch where {
     $inner_catch <: within $scope
   },
   not $assert <: within or {
-    JsForOfStatement(initializer=JsForVariableDeclaration(declarator=JsVariableDeclarator(id=JsIdentifierBinding() as $for_shadow))),
-    JsForInStatement(initializer=JsForVariableDeclaration(declarator=JsVariableDeclarator(id=JsIdentifierBinding() as $for_shadow))),
-    JsForStatement(initializer=JsVariableDeclaration(declarators=some JsVariableDeclarator(id=JsIdentifierBinding() as $for_shadow)))
+    JsForOfStatement(initializer=JsForVariableDeclaration(declarator=shadows_ident($ident))),
+    JsForInStatement(initializer=JsForVariableDeclaration(declarator=shadows_ident($ident))),
+    JsForStatement(initializer=JsVariableDeclaration(declarators=some shadows_ident($ident)))
   } as $inner_for where {
     $inner_for <: within $scope,
-    $for_shadow <: $ident
+    not $inner_for <: $scope
   },
   register_diagnostic(
     span=$assert,
