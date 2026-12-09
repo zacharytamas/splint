@@ -33,6 +33,23 @@ const sampleDiag = (overrides?: Partial<DiagnosticInput>): DiagnosticInput => ({
 })
 
 describe("handlers, config loading, and git diff parsing", () => {
+  it.effect("exposes expected built-in preset handler counts with unique IDs", () =>
+    Effect.sync(() => {
+      const boundary = presets.typescriptBoundary().handlers
+      const antiSlop = presets.antiSlop().handlers
+      const strict = presets.antiSlopStrict().handlers
+
+      assert.strictEqual(boundary.length, 25)
+      assert.strictEqual(antiSlop.length, 31)
+      assert.strictEqual(strict.length, 40)
+
+      for (const list of [boundary, antiSlop, strict]) {
+        const ids = list.map((h) => h.id)
+        assert.strictEqual(new Set(ids).size, ids.length)
+      }
+    }),
+  )
+
   it.effect("matches user handlers before presets and supports programmatic skip via null", () =>
     Effect.sync(() => {
       const config = defineConfig({

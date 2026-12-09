@@ -7,6 +7,7 @@ export interface AstNode {
 export interface IdentifierNode extends AstNode {
   readonly type: "Identifier"
   readonly name: string
+  readonly typeAnnotation?: TSTypeAnnotationNode | null | undefined
 }
 
 export interface PrivateIdentifierNode extends AstNode {
@@ -60,6 +61,16 @@ export interface TSSatisfiesExpressionNode extends AstNode {
 export interface TSTypeAnnotationNode extends AstNode {
   readonly type: "TSTypeAnnotation"
   readonly typeAnnotation: AstNode
+}
+
+export interface TSParenthesizedTypeNode extends AstNode {
+  readonly type: "TSParenthesizedType"
+  readonly typeAnnotation: AstNode
+}
+
+export interface CatchClauseNode extends AstNode {
+  readonly type: "CatchClause"
+  readonly param?: AstNode | null | undefined
 }
 
 export interface TSTypeParameterInstantiationNode extends AstNode {
@@ -138,7 +149,9 @@ export interface VariableDeclaratorNode extends AstNode {
 
 export interface VariableDeclarationNode extends AstNode {
   readonly type: "VariableDeclaration"
+  readonly kind?: string | undefined
   readonly declarations: ReadonlyArray<VariableDeclaratorNode>
+  readonly declare?: boolean | undefined
 }
 
 export interface ExportSpecifierNode extends AstNode {
@@ -163,8 +176,38 @@ export interface ProgramNode extends AstNode {
   readonly body: ReadonlyArray<AstNode>
 }
 
+export interface ScopeDefinitionLike {
+  readonly type: string
+  readonly node: AstNode
+  readonly parent?: AstNode | null | undefined
+}
+
+export interface ScopeVariableLike {
+  readonly name: string
+  readonly scope: ScopeLike
+  readonly defs: ReadonlyArray<ScopeDefinitionLike>
+}
+
+export interface ScopeReferenceLike {
+  readonly identifier: AstNode
+  readonly from: ScopeLike
+  readonly resolved: ScopeVariableLike | null
+}
+
+export interface ScopeLike {
+  readonly type: string
+  readonly upper: ScopeLike | null
+  readonly block?: AstNode | null | undefined
+  readonly references: ReadonlyArray<ScopeReferenceLike>
+}
+
+export interface SourceCodeLike {
+  readonly getScope: (node: AstNode) => ScopeLike
+}
+
 export interface RuleContext {
   readonly report: (descriptor: { readonly node: AstNode; readonly message: string }) => void
+  readonly sourceCode?: SourceCodeLike | undefined
 }
 
 export interface RuleVisitor {
@@ -319,6 +362,23 @@ export const isTSTypeAnnotation = (
   Predicate.hasProperty(node, "typeAnnotation") &&
   isAstNode(node.typeAnnotation)
 
+export const isTSParenthesizedType = (
+  node: AstNode | null | undefined,
+): node is TSParenthesizedTypeNode =>
+  node !== null &&
+  node !== undefined &&
+  node.type === "TSParenthesizedType" &&
+  Predicate.hasProperty(node, "typeAnnotation") &&
+  isAstNode(node.typeAnnotation)
+
+export const unwrapTypeParens = (node: AstNode): AstNode => {
+  let current = node
+  while (isTSParenthesizedType(current)) {
+    current = current.typeAnnotation
+  }
+  return current
+}
+
 export const isFunctionLike = (node: AstNode | null | undefined): node is FunctionLikeNode =>
   node !== null &&
   node !== undefined &&
@@ -375,6 +435,15 @@ export const isProperty = (node: AstNode | null | undefined): node is PropertyNo
   Predicate.hasProperty(node, "value") &&
   isAstNode(node.value)
 
+export const isVariableDeclarator = (
+  node: AstNode | null | undefined,
+): node is VariableDeclaratorNode =>
+  node !== null &&
+  node !== undefined &&
+  node.type === "VariableDeclarator" &&
+  Predicate.hasProperty(node, "id") &&
+  isAstNode(node.id)
+
 export const isVariableDeclaration = (
   node: AstNode | null | undefined,
 ): node is VariableDeclarationNode =>
@@ -383,6 +452,26 @@ export const isVariableDeclaration = (
   node.type === "VariableDeclaration" &&
   Predicate.hasProperty(node, "declarations") &&
   Array.isArray(node.declarations)
+
+export const getTypeArguments = (ref: AstNode): ReadonlyArray<AstNode> => {
+  if (!isTSTypeReference(ref)) {
+    return []
+  }
+  const inst = ref.typeArguments ?? ref.typeParameters
+  if (inst === null || inst === undefined || !Array.isArray(inst.params)) {
+    return []
+  }
+  return inst.params
+}
+
+export const isConstTypeAnnotation = (typeNode: AstNode): boolean => {
+  const unwrapped = unwrapTypeParens(typeNode)
+  return (
+    isTSTypeReference(unwrapped) &&
+    isIdentifier(unwrapped.typeName) &&
+    unwrapped.typeName.name === "const"
+  )
+}
 
 export const isExportNamedDeclaration = (
   node: AstNode | null | undefined,

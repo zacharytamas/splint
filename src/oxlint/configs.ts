@@ -1,5 +1,5 @@
 /** Built-in Oxlint plugin names enabled by Splint's Oxlint presets. */
-export type OxlintBuiltinPlugin = "typescript"
+export type OxlintBuiltinPlugin = "eslint" | "typescript"
 
 /**
  * Shareable Oxlint configuration object compatible with `defineConfig({ extends: [...] })` in `oxlint.config.ts`.
@@ -25,6 +25,10 @@ const TYPESCRIPT_BOUNDARY_RULES: Readonly<Record<string, "error">> = {
   "typescript/no-unsafe-function-type": "error",
   "typescript/no-unnecessary-type-constraint": "error",
   "typescript/prefer-as-const": "error",
+  "typescript/ban-ts-comment": "error",
+  "eslint/preserve-caught-error": "error",
+  "eslint/no-await-in-loop": "error",
+  "eslint/no-useless-catch": "error",
 }
 
 const TYPE_AWARE_BOUNDARY_RULES: Readonly<Record<string, "error">> = {
@@ -41,6 +45,10 @@ const TYPE_AWARE_BOUNDARY_RULES: Readonly<Record<string, "error">> = {
   "typescript/switch-exhaustiveness-check": "error",
   "typescript/only-throw-error": "error",
   "typescript/prefer-promise-reject-errors": "error",
+  "typescript/no-unnecessary-type-parameters": "error",
+  "typescript/no-base-to-string": "error",
+  "typescript/restrict-template-expressions": "error",
+  "typescript/use-unknown-in-catch-callback-variable": "error",
 }
 
 const ANTI_SLOP_CORE_RULES: Readonly<Record<string, "error">> = {
@@ -49,9 +57,10 @@ const ANTI_SLOP_CORE_RULES: Readonly<Record<string, "error">> = {
   "anti-slop/no-module-mocking": "error",
   "anti-slop/no-try-catch-in-effect-gen": "error",
   "anti-slop/no-unknown-returns": "error",
+  "anti-slop/no-widen-then-assert": "error",
 }
 
-/** Package export specifier for Splint's Oxlint JS plugin implementing the 5 core `anti-slop` rules. */
+/** Package export specifier for Splint's Oxlint JS plugin implementing the 6 core `anti-slop` rules. */
 export const OXLINT_ANTI_SLOP_PLUGIN_SPECIFIER = "@zacharytamas/splint/oxlint/plugin"
 
 /**
@@ -69,24 +78,24 @@ export const OXLINT_ANTI_SLOP_PLUGIN_SPECIFIER = "@zacharytamas/splint/oxlint/pl
  */
 export const oxlintConfigs = {
   /**
-   * Syntax-only TypeScript boundary rules (`no-explicit-any`, `no-non-null-assertion`, banned object/wrapper types, `prefer-as-const`).
+   * Syntax-only TypeScript boundary rules (`no-explicit-any`, `no-non-null-assertion`, banned object/wrapper types, `prefer-as-const`, `ban-ts-comment`, `preserve-caught-error`, `no-await-in-loop`, `no-useless-catch`).
    * Pairs with `presets.typescriptBoundary()` in `splint.config.ts`.
    */
   typescriptBoundary: (): OxlintConfigPreset => ({
-    plugins: ["typescript"],
+    plugins: ["eslint", "typescript"],
     rules: { ...TYPESCRIPT_BOUNDARY_RULES },
   }),
   /**
-   * Native TypeScript boundary rules plus `oxlint-tsgolint` type-aware rules (`no-unsafe-*`, `no-floating-promises`, `switch-exhaustiveness-check`, etc.).
+   * Native TypeScript boundary rules plus `oxlint-tsgolint` type-aware rules (`no-unsafe-*`, `no-floating-promises`, `switch-exhaustiveness-check`, `no-unnecessary-type-parameters`, `no-base-to-string`, etc.).
    * Requires `oxlint-tsgolint` to be installed.
    */
   typeAware: (): OxlintConfigPreset => ({
-    plugins: ["typescript"],
+    plugins: ["eslint", "typescript"],
     options: { typeAware: true },
     rules: { ...TYPE_AWARE_BOUNDARY_RULES },
   }),
   /**
-   * Core `anti-slop` Oxlint preset: TypeScript boundary rules plus Splint's 5 core `anti-slop` JS plugin rules.
+   * Core `anti-slop` Oxlint preset: TypeScript boundary rules plus Splint's 6 core `anti-slop` JS plugin rules.
    * Pairs with `presets.antiSlop()` in `splint.config.ts`.
    *
    * @param options.typeAware Set to `true` to also enable `oxlint-tsgolint` type-aware boundary rules (default `false`).
@@ -99,7 +108,7 @@ export const oxlintConfigs = {
     const pluginSpecifier = options?.pluginSpecifier ?? OXLINT_ANTI_SLOP_PLUGIN_SPECIFIER
     if (options?.typeAware === true) {
       return {
-        plugins: ["typescript"],
+        plugins: ["eslint", "typescript"],
         jsPlugins: [pluginSpecifier],
         options: { typeAware: true },
         rules: {
@@ -109,7 +118,7 @@ export const oxlintConfigs = {
       }
     }
     return {
-      plugins: ["typescript"],
+      plugins: ["eslint", "typescript"],
       jsPlugins: [pluginSpecifier],
       rules: {
         ...TYPESCRIPT_BOUNDARY_RULES,

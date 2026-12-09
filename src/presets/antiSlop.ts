@@ -241,10 +241,12 @@ const TYPESCRIPT_BOUNDARY_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
       title: "Handle every Promise explicitly (await, return, or attach error handling)",
       intent:
         "Unawaited Promises silently swallow or crash with unhandled rejections and create race conditions across caller/callee lifecycles.",
-      avoid: "Do not blindly slap `void` on a fallible async operation to silence the warning.",
+      avoid:
+        "Do not blindly slap `void` on a fallible async operation or attach an empty `.catch(() => {})` handler to silence the warning.",
       preferred:
-        "Await or return the Promise to the caller, or explicitly attach structured error handling / supervision.",
-      remediationHint: "Await or return the Promise, or explicitly handle its rejection path.",
+        "Await or return the Promise to the caller, or explicitly attach structured error handling / supervision. Inspect the callee signature and implementation (via outbound callees) to verify whether it already handles its own errors before treating a call as fire-and-forget.",
+      remediationHint:
+        "Await or return the Promise, or attach structured error handling after inspecting the callee's error behavior (never blind `void` or empty `.catch(() => {})`).",
       evidence: CALLER_CALLEE_EVIDENCE,
     }),
   }),
@@ -314,6 +316,122 @@ const TYPESCRIPT_BOUNDARY_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
       evidence: CALLER_CALLEE_EVIDENCE,
     }),
   }),
+  defineHandler({
+    id: "ts/ban-ts-comment",
+    match: ["lint/suspicious/noTsIgnore", "typescript/ban-ts-comment"],
+    weight: HIGH_WEIGHT,
+    plan: (diag) => ({
+      title: "Do not suppress TypeScript errors with `@ts-ignore` / `@ts-nocheck` comments",
+      intent:
+        "Type-suppression comments (`@ts-ignore`, `@ts-nocheck`, or unexplained `@ts-expect-error`) hide real type mismatches across call boundaries and allow stale assumptions to rot silently.",
+      avoid: `Do not replace \`@ts-ignore\` with an unexplained \`@ts-expect-error\`, cast with \`as any\` / \`as unknown as T\`, or silence with ${resolveLinterMetadata(diag.activeLinters ?? [diag.linter]).inlineIgnoreComment}.`,
+      preferred:
+        "Fix the underlying type mismatch, narrow or decode the value at the boundary, or update upstream contract types so TypeScript proves soundness without comment suppression.",
+      remediationHint:
+        "Remove the TS suppression comment and resolve the underlying type mismatch or boundary contract.",
+      evidence: BOUNDARY_EVIDENCE,
+    }),
+  }),
+  defineHandler({
+    id: "ts/no-unnecessary-type-parameters",
+    match: ["typescript/no-unnecessary-type-parameters"],
+    weight: HIGH_WEIGHT,
+    plan: () => ({
+      title: "Remove unnecessary type parameters that invent unchecked return or cast contracts",
+      intent:
+        "A type parameter used only once (e.g. `function parse<T>(raw: string): T`) establishes no type relationship and acts as a disguised cast wrapper for callers.",
+      avoid:
+        "Do not keep fake generic wrappers or rewrite them to return `any` or `unknown` across the boundary.",
+      preferred:
+        "Replace the vacuous type parameter with a concrete domain type from callers and nearby types, or connect inputs and outputs through a genuine generic relationship (or runtime schema parameter).",
+      remediationHint:
+        "Replace the unnecessary type parameter with a concrete domain contract or a real input-to-output generic relationship.",
+      evidence: BOUNDARY_EVIDENCE,
+    }),
+  }),
+  defineHandler({
+    id: "ts/no-base-to-string",
+    match: ["typescript/no-base-to-string", "typescript/restrict-template-expressions"],
+    weight: ELEVATED_WEIGHT,
+    plan: () => ({
+      title: "Format structured values explicitly instead of coercing them to `[object Object]`",
+      intent:
+        'Coercing objects without a custom `toString()` via string interpolation or `String(x)` silently produces `"[object Object]"` and loses diagnostic or domain data.',
+      avoid:
+        "Do not silence the diagnostic with blind `String(x)` wrappers, `JSON.stringify(x)` on arbitrary values, or `as string` casts.",
+      preferred:
+        "Format concrete domain fields explicitly (e.g. `order.id`, `error.message`) or route through a dedicated typed formatter helper.",
+      remediationHint:
+        "Extract concrete domain fields or call a typed formatter rather than coercing the object directly to a string.",
+      evidence: BOUNDARY_EVIDENCE,
+    }),
+  }),
+  defineHandler({
+    id: "ts/use-unknown-in-catch",
+    match: ["typescript/use-unknown-in-catch-callback-variable"],
+    weight: ELEVATED_WEIGHT,
+    plan: () => ({
+      title: "Keep caught promise rejections typed as `unknown` and narrow explicitly",
+      intent:
+        "Unannotated `.catch((err) => ...)` and `.catch((err: any) => ...)` callbacks receive an `any` rejection value, disabling typechecking across the entire handler and hiding unexpected thrown shapes.",
+      avoid:
+        "Do not leave the catch callback parameter unannotated/`any` or immediately cast `err as Error`.",
+      preferred:
+        "Annotate the caught rejection as `(err: unknown)` and narrow/decode it explicitly with `err instanceof Error`, `Predicate` guards, or a domain schema.",
+      remediationHint:
+        "Type the catch callback parameter as `unknown` and narrow or decode it before reading properties.",
+      evidence: CALLER_CALLEE_EVIDENCE,
+    }),
+  }),
+  defineHandler({
+    id: "ts/use-error-cause",
+    match: ["lint/style/useErrorCause", "eslint/preserve-caught-error"],
+    weight: ELEVATED_WEIGHT,
+    plan: () => ({
+      title: "Preserve the caught error via `{ cause }` when rethrowing",
+      intent:
+        "Throwing a brand-new `Error` inside a `catch` block without `{ cause: err }` severs stack traces, error codes, and root-cause context for callers.",
+      avoid:
+        "Do not drop the caught error or interpolate `err` into the error message as a substitute for `{ cause }`.",
+      preferred:
+        'Pass `{ cause: err }` to `new Error("...", { cause: err })` or construct a typed domain error / `Schema.TaggedError` carrying `cause`.',
+      remediationHint:
+        "Attach `{ cause: err }` (or a typed domain error cause field) when rethrowing from a `catch` block.",
+      evidence: CALLER_CALLEE_EVIDENCE,
+    }),
+  }),
+  defineHandler({
+    id: "ts/no-await-in-loop",
+    match: ["lint/performance/noAwaitInLoops", "eslint/no-await-in-loop"],
+    weight: MEDIUM_WEIGHT,
+    plan: (diag) => ({
+      title: "Check ordering and side-effect invariants before parallelizing `await` in loops",
+      intent:
+        "Awaiting inside a loop serializes every iteration unnecessarily when operations are independent, though sequential `await` is sometimes required by ordering, rate limits, pagination, or retries.",
+      avoid: `Do not blindly rewrite sequential loops into unbounded \`Promise.all(...)\` when callees mutate shared state, enforce ordering, paginate, retry, or hit rate limits — and do not silence with ${resolveLinterMetadata(diag.activeLinters ?? [diag.linter]).inlineIgnoreComment} without documenting why.`,
+      preferred: `Inspect callee signatures and side effects first; parallelize with \`Promise.all\` / \`Promise.allSettled\` (or bounded concurrency) only when iterations are genuinely independent and safe. If sequential execution is intentional (streams, retries, pagination, rate limits), keep it sequential and document with a \`WHY:\` comment or a scoped exemption in ${resolveLinterMetadata(diag.activeLinters ?? [diag.linter]).exemptionConfig}.`,
+      remediationHint:
+        "Inspect callee side effects first: parallelize independent iterations safely with `Promise.all` / `Promise.allSettled`, or document intentional sequential invariants with a `WHY:` comment.",
+      evidence: CALLER_CALLEE_EVIDENCE,
+    }),
+  }),
+  defineHandler({
+    id: "ts/no-useless-catch",
+    match: ["lint/complexity/noUselessCatch", "eslint/no-useless-catch"],
+    weight: ELEVATED_WEIGHT,
+    plan: () => ({
+      title: "Remove rethrow-only `catch` blocks or handle/wrap errors with context",
+      intent:
+        "A `catch (err) { throw err }` block adds indirection without recovering, logging structured context, or enriching the error.",
+      avoid:
+        "Do not replace a useless rethrow with an empty `catch {}` block or a log-and-swallow fallback.",
+      preferred:
+        "Remove the redundant `try/catch` wrapper so the original error propagates untouched, or handle the failure with genuine recovery or contextual rethrow (`{ cause: err }`).",
+      remediationHint:
+        "Remove the redundant rethrow-only `try/catch`, or recover/rethrow with structured context (`{ cause }`).",
+      evidence: CALLER_CALLEE_EVIDENCE,
+    }),
+  }),
 ]
 
 const ANTI_SLOP_PLUGIN_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
@@ -334,6 +452,28 @@ const ANTI_SLOP_PLUGIN_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
         "Fix the upstream signature so the types align naturally, or parse/convert the value explicitly at the boundary.",
       remediationHint:
         "Remove the double assertion (`as unknown as T`); parse/convert explicitly at the boundary or fix the upstream type.",
+      evidence: BOUNDARY_EVIDENCE,
+    }),
+  }),
+  defineHandler({
+    id: "anti-slop/no-widen-then-assert",
+    match: [
+      "anti-slop/no-widen-then-assert",
+      {
+        category: "plugin",
+        message: "Avoid widening a binding and then asserting it to a narrower type",
+      },
+    ],
+    weight: HIGH_WEIGHT,
+    plan: (diag) => ({
+      title: "Do not widen a binding (`const u: unknown = x`) only to assert it later (`u as T`)",
+      intent:
+        "Widening a local binding to `unknown`, `any`, `object`, or `Record<string, unknown>` and later asserting it to a narrower type splits a double cast across statements and discards TypeScript's type evidence.",
+      avoid: `Do not combine into \`as unknown as T\`, hide the cast inside a generic \`<T>(x: unknown): T\` wrapper, or silence with ${resolveLinterMetadata(diag.activeLinters ?? [diag.linter]).inlineIgnoreComment}.`,
+      preferred:
+        "Keep the concrete upstream type from initialization through use, or decode untrusted boundary input once using a runtime schema before returning/using it.",
+      remediationHint:
+        "Remove the intermediate widening + assertion; preserve the concrete upstream type or validate untrusted data once at the boundary.",
       evidence: BOUNDARY_EVIDENCE,
     }),
   }),
@@ -567,6 +707,7 @@ const CORE_ANTI_SLOP_IDS: ReadonlySet<string> = new Set([
   "anti-slop/no-module-mocking",
   "anti-slop/no-try-catch-in-effect-gen",
   "anti-slop/no-unknown-returns",
+  "anti-slop/no-widen-then-assert",
 ])
 
 const ANTI_SLOP_CORE_HANDLERS: ReadonlyArray<DiagnosticHandler> = ANTI_SLOP_PLUGIN_HANDLERS.filter(
@@ -599,8 +740,8 @@ export const presets = {
     handlers: TYPESCRIPT_BOUNDARY_HANDLERS,
   }),
   /**
-   * Core `anti-slop` preset: includes all {@link presets.typescriptBoundary} handlers plus the 5 core `anti-slop` plugin rules
-   * (`no-chained-type-assertions`, `no-json-parse-assertion`, `no-module-mocking`, `no-try-catch-in-effect-gen`, and exported-only `no-unknown-returns`).
+   * Core `anti-slop` preset: includes all {@link presets.typescriptBoundary} handlers plus the 6 core `anti-slop` plugin rules
+   * (`no-chained-type-assertions`, `no-json-parse-assertion`, `no-module-mocking`, `no-try-catch-in-effect-gen`, exported-only `no-unknown-returns`, and `no-widen-then-assert`).
    */
   antiSlop: (): SplintPreset => ({
     name: "anti-slop",

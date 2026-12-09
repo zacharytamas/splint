@@ -459,6 +459,101 @@ describe("Oxlint support and multi-linter orchestration", () => {
         if (floatingPromise !== "skip") {
           assert.strictEqual(floatingPromise.handlerId, "ts/no-floating-promises")
           assert.strictEqual(floatingPromise.weight, 3)
+          assert.isTrue(floatingPromise.plan.avoid?.includes(".catch(() => {})") === true)
+          assert.isTrue(
+            floatingPromise.plan.preferred?.includes("callee signature and implementation") ===
+              true,
+          )
+          assert.isTrue(
+            floatingPromise.plan.evidence?.some((req) => req._tag === "Callees") === true,
+          )
+        }
+
+        const expectedBoundaryMatches: ReadonlyArray<
+          readonly [string, "biome" | "oxlint", string, number]
+        > = [
+          ["lint/suspicious/noTsIgnore", "biome", "ts/ban-ts-comment", 3],
+          ["typescript/ban-ts-comment", "oxlint", "ts/ban-ts-comment", 3],
+          [
+            "typescript/no-unnecessary-type-parameters",
+            "oxlint",
+            "ts/no-unnecessary-type-parameters",
+            3,
+          ],
+          ["typescript/no-base-to-string", "oxlint", "ts/no-base-to-string", 2],
+          ["typescript/restrict-template-expressions", "oxlint", "ts/no-base-to-string", 2],
+          [
+            "typescript/use-unknown-in-catch-callback-variable",
+            "oxlint",
+            "ts/use-unknown-in-catch",
+            2,
+          ],
+          ["lint/style/useErrorCause", "biome", "ts/use-error-cause", 2],
+          ["eslint/preserve-caught-error", "oxlint", "ts/use-error-cause", 2],
+          ["lint/performance/noAwaitInLoops", "biome", "ts/no-await-in-loop", 1],
+          ["eslint/no-await-in-loop", "oxlint", "ts/no-await-in-loop", 1],
+          ["lint/complexity/noUselessCatch", "biome", "ts/no-useless-catch", 2],
+          ["eslint/no-useless-catch", "oxlint", "ts/no-useless-catch", 2],
+        ]
+        for (const [category, linter, expectedId, expectedWeight] of expectedBoundaryMatches) {
+          const planned = planDiagnostic(oxlintDiagInput({ category, linter }), handlers)
+          assert.notStrictEqual(planned, "skip")
+          if (planned !== "skip") {
+            assert.strictEqual(planned.handlerId, expectedId)
+            assert.strictEqual(planned.weight, expectedWeight)
+          }
+        }
+
+        const biomeTsComment = planDiagnostic(
+          oxlintDiagInput({ category: "lint/suspicious/noTsIgnore", linter: "biome" }),
+          handlers,
+        )
+        const oxlintTsComment = planDiagnostic(
+          oxlintDiagInput({ category: "typescript/ban-ts-comment", linter: "oxlint" }),
+          handlers,
+        )
+        const multiTsComment = planDiagnostic(
+          oxlintDiagInput({
+            category: "lint/suspicious/noTsIgnore",
+            linter: "biome",
+            activeLinters: ["biome", "oxlint"],
+          }),
+          handlers,
+        )
+        assert.notStrictEqual(biomeTsComment, "skip")
+        assert.notStrictEqual(oxlintTsComment, "skip")
+        assert.notStrictEqual(multiTsComment, "skip")
+        if (biomeTsComment !== "skip" && oxlintTsComment !== "skip" && multiTsComment !== "skip") {
+          assert.isTrue(biomeTsComment.plan.avoid?.includes("biome-ignore") === true)
+          assert.isTrue(oxlintTsComment.plan.avoid?.includes("oxlint-disable-next-line") === true)
+          assert.isTrue(
+            multiTsComment.plan.avoid?.includes("inline linter-ignore comments") === true,
+          )
+        }
+
+        const biomeAwaitLoop = planDiagnostic(
+          oxlintDiagInput({ category: "lint/performance/noAwaitInLoops", linter: "biome" }),
+          handlers,
+        )
+        const oxlintAwaitLoop = planDiagnostic(
+          oxlintDiagInput({ category: "eslint/no-await-in-loop", linter: "oxlint" }),
+          handlers,
+        )
+        const multiAwaitLoop = planDiagnostic(
+          oxlintDiagInput({
+            category: "lint/performance/noAwaitInLoops",
+            linter: "biome",
+            activeLinters: ["biome", "oxlint"],
+          }),
+          handlers,
+        )
+        assert.notStrictEqual(biomeAwaitLoop, "skip")
+        assert.notStrictEqual(oxlintAwaitLoop, "skip")
+        assert.notStrictEqual(multiAwaitLoop, "skip")
+        if (biomeAwaitLoop !== "skip" && oxlintAwaitLoop !== "skip" && multiAwaitLoop !== "skip") {
+          assert.isTrue(biomeAwaitLoop.plan.preferred?.includes("biome.json") === true)
+          assert.isTrue(oxlintAwaitLoop.plan.preferred?.includes(".oxlintrc.json") === true)
+          assert.isTrue(multiAwaitLoop.plan.preferred?.includes("linter config") === true)
         }
 
         const fallbackWithHelp = planDiagnostic(

@@ -1,5 +1,5 @@
 {
-  "plugins": ["typescript"],
+  "plugins": ["eslint", "typescript"],
   "options": {
     "typeAware": true
   },
@@ -11,6 +11,10 @@
     "typescript/no-unsafe-function-type": "error",
     "typescript/no-unnecessary-type-constraint": "error",
     "typescript/prefer-as-const": "error",
+    "typescript/ban-ts-comment": "error",
+    "eslint/preserve-caught-error": "error",
+    "eslint/no-await-in-loop": "error",
+    "eslint/no-useless-catch": "error",
     "typescript/no-unsafe-type-assertion": "error",
     "typescript/prefer-reduce-type-parameter": "error",
     "typescript/no-unsafe-return": "error",
@@ -22,6 +26,10 @@
     "typescript/no-misused-promises": "error",
     "typescript/switch-exhaustiveness-check": "error",
     "typescript/only-throw-error": "error",
-    "typescript/prefer-promise-reject-errors": "error"
+    "typescript/prefer-promise-reject-errors": "error",
+    "typescript/no-unnecessary-type-parameters": "error",
+    "typescript/no-base-to-string": "error",
+    "typescript/restrict-template-expressions": "error",
+    "typescript/use-unknown-in-catch-callback-variable": "error"
   }
 }

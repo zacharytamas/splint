@@ -27,6 +27,7 @@
     "./tools/biome/anti-slop/rules/no-unsafe-dictionary-type.grit",
     "./tools/biome/anti-slop/rules/no-json-parse-assertion.grit",
     "./tools/biome/anti-slop/rules/no-try-catch-in-effect-gen.grit",
+    "./tools/biome/anti-slop/rules/no-widen-then-assert.grit",
     "./tools/biome/repo-guards/rules/require-formatted-command-stderr.grit"
   ],
   "overrides": [
@@ -51,19 +52,25 @@
       "preset": "recommended",
       "complexity": {
         "noBannedTypes": "error",
+        "noUselessCatch": "error",
         "noUselessTypeConstraint": "error"
       },
       "nursery": {
         "noMisleadingReturnType": "error",
         "noUnsafeTypeAssertion": "error"
       },
+      "performance": {
+        "noAwaitInLoops": "error"
+      },
       "style": {
         "noNonNullAssertion": "error",
         "useAsConstAssertion": "error",
+        "useErrorCause": "error",
         "useReduceTypeParameter": "error"
       },
       "suspicious": {
-        "noExplicitAny": "error"
+        "noExplicitAny": "error",
+        "noTsIgnore": "error"
       }
     }
   },

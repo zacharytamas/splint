@@ -639,8 +639,10 @@ async function main() {
             )
           : new Set()
 
-      for (const ref of symbolRefs) {
-        const outcome = await resolveSymbolRef(cg, targetDir, ref, trackedFileSet)
+      const symbolOutcomes = await Promise.all(
+        symbolRefs.map((ref) => resolveSymbolRef(cg, targetDir, ref, trackedFileSet)),
+      )
+      for (const outcome of symbolOutcomes) {
         if (outcome.resolved !== null) {
           symbols.push(outcome.resolved)
         } else if (outcome.unresolved !== null) {

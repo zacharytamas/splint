@@ -4,9 +4,11 @@ import {
   type CallExpressionNode,
   type ClassLikeNode,
   type FunctionLikeNode,
+  getTypeArguments,
   isAstNode,
   isCallExpression,
   isClassLike,
+  isConstTypeAnnotation,
   isExportDefaultDeclaration,
   isExportNamedDeclaration,
   isFunctionLike,
@@ -29,24 +31,11 @@ import {
   unwrapParens,
   unwrapParensAndChain,
 } from "./ast.js"
+import { noWidenThenAssertRule } from "./rules/noWidenThenAssert.js"
 
-const isConstTypeAnnotation = (typeNode: AstNode): boolean =>
-  isTSTypeReference(typeNode) &&
-  isIdentifier(typeNode.typeName) &&
-  typeNode.typeName.name === "const"
+export { noWidenThenAssertRule } from "./rules/noWidenThenAssert.js"
 
 const isUnknownTypeAnnotation = (typeNode: AstNode): boolean => typeNode.type === "TSUnknownKeyword"
-
-const getTypeArguments = (ref: AstNode): ReadonlyArray<AstNode> => {
-  if (!isTSTypeReference(ref)) {
-    return []
-  }
-  const inst = ref.typeArguments ?? ref.typeParameters
-  if (inst === null || inst === undefined || !Array.isArray(inst.params)) {
-    return []
-  }
-  return inst.params
-}
 
 const getQualifiedNameParts = (node: AstNode): ReadonlyArray<string> | null => {
   if (isIdentifier(node)) {
@@ -437,6 +426,7 @@ export const antiSlopPlugin: LintPluginModule = {
     "no-module-mocking": noModuleMockingRule,
     "no-try-catch-in-effect-gen": noTryCatchInEffectGenRule,
     "no-unknown-returns": noUnknownReturnsRule,
+    "no-widen-then-assert": noWidenThenAssertRule,
   },
 }
 

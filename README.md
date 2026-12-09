@@ -191,13 +191,13 @@ If no `splint.config.ts` exists in a repo, `splint` defaults to `presets.typescr
 
 ## Bundled Presets & Plugins
 
-`@zacharytamas/splint` ships first-class shareable presets and custom `anti-slop` rule implementations for both **Biome** and **Oxlint**. Both share the same 5 core `anti-slop` rules (`no-chained-type-assertions`, `no-json-parse-assertion`, `no-module-mocking`, `no-try-catch-in-effect-gen`, and exported-only `no-unknown-returns`) and pair with `presets.typescriptBoundary()` or `presets.antiSlop()` in `splint.config.ts` so every emitted rule gets weighted blast-radius scoring, CodeGraph hydration, and a `Rule Guide` entry. See the complete [Rule & Preset Reference](./docs/rules.md) for every rule's Biome/Oxlint ID, weight, and fetched evidence.
+`@zacharytamas/splint` ships first-class shareable presets and custom `anti-slop` rule implementations for both **Biome** and **Oxlint**. Both share the same 6 core `anti-slop` rules (`no-chained-type-assertions`, `no-json-parse-assertion`, `no-module-mocking`, `no-try-catch-in-effect-gen`, exported-only `no-unknown-returns`, and `no-widen-then-assert`) and pair with `presets.typescriptBoundary()` or `presets.antiSlop()` in `splint.config.ts` so every emitted rule gets weighted blast-radius scoring, CodeGraph hydration, and a `Rule Guide` entry. See the complete [Rule & Preset Reference](./docs/rules.md) for every rule's Biome/Oxlint ID, weight, and fetched evidence.
 
 ### Biome (2.6+)
 
 Ships a native Biome 2.6 [`biome-manifest.json`](./biome-manifest.json) so your IDE, `biome check`, and `splint check` share the exact same rules with zero copied `.grit` files.
 
-- **Core `anti-slop` preset** (TypeScript boundary rules + the 5 core GritQL plugins):
+- **Core `anti-slop` preset** (TypeScript boundary rules + the 6 core GritQL plugins):
 
   ```json
   {
@@ -250,7 +250,7 @@ Ships a native Biome 2.6 [`biome-manifest.json`](./biome-manifest.json) so your 
 
 ### Oxlint
 
-Ships shareable Oxlint presets (TypeScript and JSON) plus a JS plugin (using the standard ESLint v9 `{ meta, rules }` plugin format) implementing the 5 core `anti-slop` rules.
+Ships shareable Oxlint presets (TypeScript and JSON) plus a JS plugin (using the standard ESLint v9 `{ meta, rules }` plugin format) implementing the 6 core `anti-slop` rules.
 
 - **TypeScript config (`oxlint.config.ts`):**
 

@@ -18,13 +18,17 @@ import type {
   PropertyDefinitionNode,
   PropertyNode,
   RuleContext,
+  ScopeLike,
+  ScopeVariableLike,
   TryStatementNode,
   TSAsExpressionNode,
   TSQualifiedNameNode,
   TSSatisfiesExpressionNode,
   TSTypeAnnotationNode,
   TSTypeAssertionNode,
+  TSTypeReferenceNode,
   VariableDeclarationNode,
+  VariableDeclaratorNode,
 } from "../src/oxlint/ast.js"
 import { OXLINT_ANTI_SLOP_PLUGIN_SPECIFIER, oxlintConfigs } from "../src/oxlint/configs.js"
 import {
@@ -34,7 +38,12 @@ import {
   noModuleMockingRule,
   noTryCatchInEffectGenRule,
   noUnknownReturnsRule,
+  noWidenThenAssertRule,
 } from "../src/oxlint/plugin.js"
+import {
+  classifyBroadType,
+  isNonNarrowingBroadAssertion,
+} from "../src/oxlint/rules/noWidenThenAssert.js"
 import { presets } from "../src/presets/antiSlop.js"
 import { parseOxlintReportJson } from "../src/services/OxlintService.js"
 import { PACKAGE_ROOT_DIR } from "../src/services/ProcessRunner.js"
@@ -202,7 +211,7 @@ const classDecl = (name: string, members: ReadonlyArray<AstNode>): ClassLikeNode
 })
 
 describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
-  it.effect("exports the 5 core anti-slop rules under the anti-slop plugin namespace", () =>
+  it.effect("exports the 6 core anti-slop rules under the anti-slop plugin namespace", () =>
     Effect.sync(() => {
       assert.strictEqual(antiSlopPlugin.meta.name, "anti-slop")
       assert.deepStrictEqual(Object.keys(antiSlopPlugin.rules).sort(), [
@@ -211,6 +220,7 @@ describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
         "no-module-mocking",
         "no-try-catch-in-effect-gen",
         "no-unknown-returns",
+        "no-widen-then-assert",
       ])
     }),
   )
@@ -423,6 +433,209 @@ describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
       }),
   )
 
+  it.effect("classifies broad types and resolves widened assertions via sourceCode.getScope", () =>
+    Effect.sync(() => {
+      const fooType = typeRef(id("Foo"))
+      const objectType: AstNode = { type: "TSObjectKeyword" }
+      const anyType: AstNode = { type: "TSAnyKeyword" }
+      const stringType: AstNode = { type: "TSStringKeyword" }
+      const parenType = (inner: AstNode): AstNode & { readonly typeAnnotation: AstNode } => ({
+        type: "TSParenthesizedType",
+        typeAnnotation: inner,
+      })
+      const recordType = (key: AstNode, val: AstNode): TSTypeReferenceNode => ({
+        type: "TSTypeReference",
+        typeName: id("Record"),
+        typeArguments: { type: "TSTypeParameterInstantiation", params: [key, val] },
+      })
+      const readonlyType = (inner: AstNode): TSTypeReferenceNode => ({
+        type: "TSTypeReference",
+        typeName: id("Readonly"),
+        typeArguments: { type: "TSTypeParameterInstantiation", params: [inner] },
+      })
+
+      // Broad type classification (including nested parentheses)
+      const recStrUnk = classifyBroadType(
+        parenType(recordType(parenType(stringType), parenType(unknownType))),
+      )
+      const roRecPropKeyUnk = classifyBroadType(
+        readonlyType(parenType(recordType(typeRef(id("PropertyKey")), unknownType))),
+      )
+      const objDesc = classifyBroadType(parenType(objectType))
+      assert.deepStrictEqual(recStrUnk, {
+        kind: "record",
+        readonly: false,
+        keyKind: "string",
+        valueKind: "unknown",
+      })
+      assert.deepStrictEqual(roRecPropKeyUnk, {
+        kind: "record",
+        readonly: true,
+        keyKind: "PropertyKey",
+        valueKind: "unknown",
+      })
+      assert.isNull(classifyBroadType(fooType))
+      assert.isNotNull(recStrUnk)
+      assert.isNotNull(roRecPropKeyUnk)
+      assert.isNotNull(objDesc)
+      if (recStrUnk !== null && roRecPropKeyUnk !== null && objDesc !== null) {
+        assert.isTrue(isNonNarrowingBroadAssertion(recStrUnk, roRecPropKeyUnk))
+        assert.isTrue(isNonNarrowingBroadAssertion(recStrUnk, objDesc))
+        assert.isFalse(isNonNarrowingBroadAssertion(roRecPropKeyUnk, recStrUnk))
+        assert.isFalse(isNonNarrowingBroadAssertion({ kind: "unknown" }, objDesc))
+      }
+
+      // Scope-backed rule checks (same-scope flag, closure skip, ambient skip, non-narrowing skip)
+      const messages: Array<string> = []
+      const scopeByNode = new Map<AstNode, ScopeLike>()
+      const visitor = noWidenThenAssertRule.create({
+        sourceCode: {
+          getScope: (node) => {
+            const found = scopeByNode.get(node)
+            if (found === undefined) {
+              throw new Error("Missing mock scope for node")
+            }
+            return found
+          },
+        },
+        report: ({ message }) => {
+          messages.push(message)
+        },
+      })
+
+      const makeDeclarator = (
+        name: string,
+        ann: AstNode | null,
+        init: AstNode | null,
+      ): VariableDeclaratorNode => {
+        const declaratorId: IdentifierNode =
+          ann !== null ? { type: "Identifier", name, typeAnnotation: returnType(ann) } : id(name)
+        return {
+          type: "VariableDeclarator",
+          id: declaratorId,
+          init,
+        }
+      }
+
+      const fnBody: AstNode = { type: "BlockStatement" }
+      const fnNode: AstNode & { readonly body: AstNode } = {
+        type: "FunctionDeclaration",
+        body: fnBody,
+      }
+      const fnScope: ScopeLike = {
+        type: "function",
+        block: fnNode,
+        upper: null,
+        references: [],
+      }
+
+      const makeVar = (
+        name: string,
+        declarator: VariableDeclaratorNode,
+        opts?: { readonly declare?: boolean; readonly defType?: string },
+      ): ScopeVariableLike => {
+        const parentDecl: VariableDeclarationNode = {
+          type: "VariableDeclaration",
+          declarations: [declarator],
+          declare: opts?.declare,
+        }
+        return {
+          name,
+          scope: fnScope,
+          defs: [
+            {
+              type: opts?.defType ?? "Variable",
+              node: declarator,
+              parent: parentDecl,
+            },
+          ],
+        }
+      }
+
+      const checkWithRef = (
+        castNode: TSAsExpressionNode | TSTypeAssertionNode,
+        ident: IdentifierNode,
+        fromScope: ScopeLike,
+        resolved: ScopeVariableLike | null,
+      ): void => {
+        const scopeWithRef: ScopeLike = {
+          ...fromScope,
+          references: [{ identifier: ident, from: fromScope, resolved }],
+        }
+        scopeByNode.set(castNode, scopeWithRef)
+        if (castNode.type === "TSAsExpression") {
+          visitor.TSAsExpression?.(castNode)
+        } else {
+          visitor.TSTypeAssertion?.(castNode)
+        }
+      }
+
+      const wideVar = makeVar("u", makeDeclarator("u", unknownType, id("raw")))
+      const initWideVar = makeVar(
+        "w",
+        makeDeclarator("w", null, paren(asExpr(id("raw"), unknownType))),
+      )
+      const ambientVar = makeVar("amb", makeDeclarator("amb", unknownType, null), {
+        declare: true,
+      })
+      const paramVar = makeVar("p", makeDeclarator("p", unknownType, null), {
+        defType: "Parameter",
+      })
+      const objVar = makeVar("obj", makeDeclarator("obj", objectType, id("raw")))
+      const anyVar = makeVar("a", makeDeclarator("a", anyType, id("raw")))
+
+      // 1. Same-scope `u as Foo` -> FLAG
+      const id1 = id("u")
+      checkWithRef(asExpr(id1, fooType), id1, fnScope, wideVar)
+      // 2. Same-scope `<Foo>u` -> FLAG
+      const id2 = id("u")
+      checkWithRef(angleCast(fooType, id2), id2, fnScope, wideVar)
+      // 3. Init-widened `((x as unknown))` then `w as Foo` -> FLAG
+      const id3 = id("w")
+      checkWithRef(asExpr(id3, fooType), id3, fnScope, initWideVar)
+      // 4. Parenthesized `((a)) as Foo` -> FLAG
+      const id4 = id("a")
+      checkWithRef(asExpr(paren(paren(id4)), fooType), id4, fnScope, anyVar)
+      // 5. `u as unknown`, `u as const`, `obj as (object)` -> SKIP
+      const id5 = id("u")
+      checkWithRef(asExpr(id5, parenType(unknownType)), id5, fnScope, wideVar)
+      const id6 = id("u")
+      checkWithRef(asExpr(id6, typeRef(id("const"))), id6, fnScope, wideVar)
+      const id7 = id("obj")
+      checkWithRef(asExpr(id7, parenType(objectType)), id7, fnScope, objVar)
+      // 6. Ambient declare & parameter def -> SKIP
+      const id8 = id("amb")
+      checkWithRef(asExpr(id8, fooType), id8, fnScope, ambientVar)
+      const id9 = id("p")
+      checkWithRef(asExpr(id9, fooType), id9, fnScope, paramVar)
+      // 7. Inner closure crossing function boundary -> SKIP
+      const innerFnScope: ScopeLike = {
+        type: "function",
+        block: { type: "ArrowFunctionExpression" },
+        upper: fnScope,
+        references: [],
+      }
+      const id10 = id("u")
+      checkWithRef(asExpr(id10, fooType), id10, innerFnScope, wideVar)
+      // 8. Nested block inside same function -> FLAG
+      const blockScope: ScopeLike = {
+        type: "block",
+        block: { type: "BlockStatement" },
+        upper: fnScope,
+        references: [],
+      }
+      const id11 = id("u")
+      checkWithRef(asExpr(id11, fooType), id11, blockScope, wideVar)
+
+      assert.strictEqual(messages.length, 5)
+      assert.isTrue(
+        messages.every((m) =>
+          m.includes("Avoid widening a binding and then asserting it to a narrower type"),
+        ),
+      )
+    }),
+  )
+
   it.effect("keeps tools/oxlint/*.json presets in exact parity with oxlintConfigs helpers", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
@@ -442,7 +655,22 @@ describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
       assert.deepStrictEqual(boundaryJson, oxlintConfigs.typescriptBoundary())
       assert.deepStrictEqual(typeAwareJson, oxlintConfigs.typeAware())
       assert.deepStrictEqual(antiSlopJson, oxlintConfigs.antiSlop())
+      assert.deepStrictEqual(boundaryJson.plugins, ["eslint", "typescript"])
       assert.deepStrictEqual(antiSlopJson.jsPlugins, [OXLINT_ANTI_SLOP_PLUGIN_SPECIFIER])
+
+      assert.strictEqual(boundaryJson.rules["typescript/ban-ts-comment"], "error")
+      assert.strictEqual(boundaryJson.rules["eslint/preserve-caught-error"], "error")
+      assert.strictEqual(boundaryJson.rules["eslint/no-await-in-loop"], "error")
+      assert.strictEqual(boundaryJson.rules["eslint/no-useless-catch"], "error")
+
+      assert.strictEqual(typeAwareJson.rules["typescript/no-unnecessary-type-parameters"], "error")
+      assert.strictEqual(typeAwareJson.rules["typescript/no-base-to-string"], "error")
+      assert.strictEqual(typeAwareJson.rules["typescript/restrict-template-expressions"], "error")
+      assert.strictEqual(
+        typeAwareJson.rules["typescript/use-unknown-in-catch-callback-variable"],
+        "error",
+      )
+      assert.strictEqual(antiSlopJson.rules["anti-slop/no-widen-then-assert"], "error")
 
       // Verify compile-time assignability to Oxlint's mutable, literal-constrained `OxlintConfig` contract
       interface OxlintDefineConfigContract {
@@ -508,13 +736,21 @@ describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
               filename: "src/cases.ts",
               labels: [{ span: { offset: 708, length: 47, line: 18, column: 3 } }],
             },
+            {
+              message:
+                "Avoid widening a binding and then asserting it to a narrower type. Keep the concrete type from initialization through use, or decode untrusted input once with a runtime schema.",
+              code: "anti-slop(no-widen-then-assert)",
+              severity: "error",
+              filename: "src/cases.ts",
+              labels: [{ span: { offset: 820, length: 8, line: 24, column: 10 } }],
+            },
           ],
           number_of_files: 1,
           number_of_rules: 106,
         })
 
         const parsed = yield* parseOxlintReportJson(realPluginJson, "/repo")
-        assert.strictEqual(parsed.length, 5)
+        assert.strictEqual(parsed.length, 6)
 
         const handlers = resolveHandlers({ presets: [presets.antiSlop()] })
         const matchedIds: Array<string> = []
@@ -551,6 +787,7 @@ describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
           "anti-slop/no-module-mocking",
           "anti-slop/no-try-catch-in-effect-gen",
           "anti-slop/no-unknown-returns",
+          "anti-slop/no-widen-then-assert",
         ])
       }).pipe(Effect.provide(NodeServices.layer)),
   )

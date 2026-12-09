@@ -24,7 +24,8 @@
         "no-try-catch-in-effect-gen": "./tools/biome/anti-slop/rules/no-try-catch-in-effect-gen.grit",
         "no-unknown-returns": "./tools/biome/anti-slop/rules/no-unknown-returns.grit",
         "no-unknown-type-aliases": "./tools/biome/anti-slop/rules/no-unknown-type-aliases.grit",
-        "no-unsafe-dictionary-type": "./tools/biome/anti-slop/rules/no-unsafe-dictionary-type.grit"
+        "no-unsafe-dictionary-type": "./tools/biome/anti-slop/rules/no-unsafe-dictionary-type.grit",
+        "no-widen-then-assert": "./tools/biome/anti-slop/rules/no-widen-then-assert.grit"
       }
     ],
     "presets": {
@@ -33,7 +34,8 @@
         "no-json-parse-assertion",
         "no-module-mocking",
         "no-try-catch-in-effect-gen",
-        "no-unknown-returns"
+        "no-unknown-returns",
+        "no-widen-then-assert"
       ],
       "anti-slop-strict": [
         "no-chained-type-assertions",
@@ -49,7 +51,8 @@
         "no-try-catch-in-effect-gen",
         "no-unknown-returns",
         "no-unknown-type-aliases",
-        "no-unsafe-dictionary-type"
+        "no-unsafe-dictionary-type",
+        "no-widen-then-assert"
       ]
     }
   }
