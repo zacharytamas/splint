@@ -55,6 +55,7 @@ export type EvidenceRequest =
   | {
       readonly _tag: "Callees"
       readonly includeSignatures?: boolean | undefined
+      readonly includeDocstrings?: boolean | undefined
       readonly limit?: number | undefined
     }
   | {
@@ -77,6 +78,12 @@ export type EvidenceRequest =
       readonly limit?: number | undefined
     }
   | { readonly _tag: "ImportCycles"; readonly limit?: number | undefined }
+  | {
+      readonly _tag: "FileImporters"
+      readonly includeTests?: boolean | undefined
+      readonly includeSnippets?: boolean | undefined
+      readonly limit?: number | undefined
+    }
 
 /**
  * Declarative builders for CodeGraph evidence attached to hydrated repair packets.
@@ -118,17 +125,21 @@ export const evidence = {
     limit: options?.limit,
   }),
   /**
-   * Fetch 1-hop outbound callees and helper references invoked by the enclosing symbol.
+   * Fetch 1-hop outbound callees and helper references invoked by the enclosing symbol
+   * (or imported on the diagnostic's line when no enclosing symbol exists).
    *
    * @param options.includeSignatures Include callee type signatures when indexed (default `true`).
+   * @param options.includeDocstrings Include concise callee docblocks (prioritizing `@deprecated` migration notes when present; default `false`).
    * @param options.limit Optional cap on how many callee entries to attach.
    */
   callees: (options?: {
     readonly includeSignatures?: boolean | undefined
+    readonly includeDocstrings?: boolean | undefined
     readonly limit?: number | undefined
   }): EvidenceRequest => ({
     _tag: "Callees",
     includeSignatures: options?.includeSignatures,
+    includeDocstrings: options?.includeDocstrings,
     limit: options?.limit,
   }),
   /**
@@ -186,6 +197,23 @@ export const evidence = {
    */
   importCycles: (options?: { readonly limit?: number | undefined }): EvidenceRequest => ({
     _tag: "ImportCycles",
+    limit: options?.limit,
+  }),
+  /**
+   * Attach files that import the diagnostic's file (works for file-level/barrel/cycle diagnostics where no enclosing function exists).
+   *
+   * @param options.includeTests Include test files in the returned importer list (default `false`; test importers are still summarized compactly).
+   * @param options.includeSnippets Attach short code snippets around each import statement (default `false`).
+   * @param options.limit Maximum number of production importers to attach (and up to `limit` test importers when `includeTests` is `true`; default `10`).
+   */
+  fileImporters: (options?: {
+    readonly includeTests?: boolean | undefined
+    readonly includeSnippets?: boolean | undefined
+    readonly limit?: number | undefined
+  }): EvidenceRequest => ({
+    _tag: "FileImporters",
+    includeTests: options?.includeTests,
+    includeSnippets: options?.includeSnippets,
     limit: options?.limit,
   }),
 } as const

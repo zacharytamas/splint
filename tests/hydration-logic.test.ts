@@ -6,6 +6,7 @@ import {
   callerUsesMember,
   classifyEdgeConfidence,
   createPackageImportsReader,
+  extractCalleeDocstring,
   extractImportCyclesForFile,
   extractRationaleNotes,
   findEnclosingSymbol,
@@ -13,9 +14,11 @@ import {
   isSchemaOrTypeNode,
   mapCalleeRows,
   mapCallerRows,
+  mapFileImporters,
   mapTransitiveCallers,
   mapUnlinkedCallSites,
   type RawCallSiteRow,
+  type RawFileImporter,
   type RawGraphNode,
   type RawImpactGraph,
   resolveImportedPaths,
@@ -1304,6 +1307,355 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
         assert.strictEqual(noCallers.transitiveCallers, undefined)
         assert.strictEqual(noCallers.unlinkedCallSites, undefined)
         assert.strictEqual(noCallers.rationaleNotes?.length, 1)
+      }),
+  )
+
+  it.effect(
+    "extractCalleeDocstring prioritizes @deprecated tags and trims JSDoc syntax cleanly",
+    () =>
+      Effect.sync(() => {
+        assert.isNull(extractCalleeDocstring(null))
+        assert.isNull(extractCalleeDocstring("   "))
+        assert.strictEqual(
+          extractCalleeDocstring(
+            "/**\n * Long summary paragraph explaining legacy behavior.\n * Second line of prose.\n * @deprecated Use parseInvoiceV2 instead.\n */",
+          ),
+          "@deprecated Use parseInvoiceV2 instead.",
+        )
+        assert.strictEqual(
+          extractCalleeDocstring(
+            "/**\n * Legacy invoice formatter.\n * @deprecated\n * Use formatInvoiceV2 instead.\n * Pass options as a second arg.\n * @param id Invoice ID\n */",
+          ),
+          "@deprecated Use formatInvoiceV2 instead. Pass options as a second arg.",
+        )
+        assert.strictEqual(
+          extractCalleeDocstring("/**\n * Formats a currency amount.\n * Returns USD text.\n */"),
+          "Formats a currency amount. Returns USD text.",
+        )
+      }),
+  )
+
+  it.effect(
+    "mapFileImporters separates production and test importers and respects limit/includeSnippets",
+    () =>
+      Effect.sync(() => {
+        const importers: ReadonlyArray<RawFileImporter> = [
+          {
+            filePath: "src/b.ts",
+            importLine: 1,
+            importStatement: 'import { foo } from "./index.js"',
+          },
+          {
+            filePath: "tests/a.test.ts",
+            importLine: 1,
+            importStatement: 'import { foo } from "../src/index.js"',
+          },
+          {
+            filePath: "src/a.ts",
+            importLine: 2,
+            importStatement: 'import { bar } from "./index.js"',
+          },
+        ]
+        const reader = (filePath: string) =>
+          filePath === "src/a.ts"
+            ? ["// header", 'import { bar } from "./index.js"', "export const x = bar()"]
+            : null
+
+        const prodOnly = mapFileImporters({
+          importers,
+          limit: 1,
+          includeSnippets: true,
+          readFileLines: reader,
+        })
+        assert.isDefined(prodOnly)
+        assert.strictEqual(prodOnly.totalProd, 2)
+        assert.strictEqual(prodOnly.totalTest, 1)
+        assert.strictEqual(prodOnly.importers.length, 1)
+        assert.strictEqual(prodOnly.importers[0]?.filePath, "src/a.ts")
+        assert.isTrue(
+          (prodOnly.importers[0]?.snippet ?? "").includes('import { bar } from "./index.js"'),
+        )
+
+        const withTests = mapFileImporters({
+          importers,
+          includeTests: true,
+          limit: 1,
+          readFileLines: reader,
+        })
+        assert.isDefined(withTests)
+        assert.deepStrictEqual(
+          withTests.importers.map((imp) => imp.filePath),
+          ["src/a.ts", "tests/a.test.ts"],
+        )
+      }),
+  )
+
+  it.effect(
+    "hydrates fileImporters and line-scoped import callees with docstrings when enclosingSymbol is null",
+    () =>
+      Effect.sync(() => {
+        const legacyFn = node({
+          id: "fn:legacy",
+          name: "formatInvoice",
+          kind: "function",
+          filePath: "src/legacy.ts",
+          startLine: 5,
+          endLine: 8,
+          signature: "(id: string): string",
+          docstring: "Formats an invoice.\n@deprecated Use formatInvoiceV2 instead.",
+        })
+        const otherFn = node({
+          id: "fn:other",
+          name: "otherHelper",
+          kind: "function",
+          filePath: "src/other.ts",
+          startLine: 1,
+          endLine: 3,
+          signature: "(): void",
+        })
+        const ctx = hydrateLocationContext({
+          filePath: "src/consumer.ts",
+          line: 1,
+          wantCallers: false,
+          wantCallerSnippets: false,
+          wantCallees: true,
+          wantCalleeSignatures: true,
+          wantCalleeDocstrings: true,
+          wantNearbyTypes: false,
+          wantFileImporters: true,
+          fileImporterRows: [
+            {
+              filePath: "src/app.ts",
+              importLine: 3,
+              importStatement: 'import { run } from "./consumer.js"',
+            },
+          ],
+          fileNodes: [
+            node({
+              id: "file:src/consumer.ts",
+              name: "consumer.ts",
+              kind: "file",
+              filePath: "src/consumer.ts",
+              startLine: 1,
+              endLine: 10,
+            }),
+          ],
+          callerRows: [],
+          calleeRows: [
+            { node: legacyFn, edges: [{ kind: "imports", line: 1 }] },
+            { node: otherFn, edges: [{ kind: "imports", line: 4 }] },
+          ],
+          callerCalleesByNodeId: new Map(),
+          baseSchemaNodes: [],
+          importedFiles: new Set(),
+          readFileLines: () => ['import { formatInvoice } from "./legacy.js"'],
+        })
+
+        assert.isNull(ctx.enclosingSymbol)
+        assert.strictEqual(ctx.callees.length, 1)
+        assert.strictEqual(ctx.callees[0]?.symbolName, "formatInvoice")
+        assert.strictEqual(ctx.callees[0]?.docstring, "@deprecated Use formatInvoiceV2 instead.")
+        assert.strictEqual(ctx.fileImporters?.importers.length, 1)
+        assert.strictEqual(ctx.fileImporters?.importers[0]?.filePath, "src/app.ts")
+        assert.strictEqual(ctx.fileImporters?.totalProd, 1)
+      }),
+  )
+
+  it.effect(
+    "narrows top-level import callees by import node span, exact line, and diagnostic column while dropping lineless edges",
+    () =>
+      Effect.sync(() => {
+        const defaultFn = node({
+          id: "fn:default",
+          name: "legacyDefault",
+          kind: "function",
+          filePath: "src/legacy.ts",
+          startLine: 1,
+          endLine: 3,
+          docstring: "@deprecated Use v2Default",
+        })
+        const formatFn = node({
+          id: "fn:format",
+          name: "formatInvoice",
+          kind: "function",
+          filePath: "src/legacy.ts",
+          startLine: 5,
+          endLine: 8,
+          docstring: "@deprecated Use formatInvoiceV2",
+        })
+        const otherFn = node({
+          id: "fn:other",
+          name: "other",
+          kind: "function",
+          filePath: "src/legacy.ts",
+          startLine: 10,
+          endLine: 12,
+          docstring: "@deprecated Use otherV2",
+        })
+        const unrelatedFn = node({
+          id: "fn:unrelated",
+          name: "unrelated",
+          kind: "function",
+          filePath: "src/other.ts",
+          startLine: 1,
+          endLine: 3,
+        })
+
+        const multiLineFileNodes = [
+          node({
+            id: "file:src/consumer.ts",
+            name: "consumer.ts",
+            kind: "file",
+            filePath: "src/consumer.ts",
+            startLine: 1,
+            endLine: 20,
+          }),
+          node({
+            id: "imp:1",
+            name: "./legacy.js",
+            kind: "import",
+            filePath: "src/consumer.ts",
+            startLine: 2,
+            endLine: 5,
+            signature:
+              'import legacyDefault, {\n  formatInvoice,\n  other as o,\n} from "./legacy.js"',
+          }),
+        ]
+
+        const multiLineRows = [
+          {
+            node: defaultFn,
+            edges: [{ kind: "imports", line: 2, column: 7, refName: "legacyDefault" }],
+          },
+          {
+            node: formatFn,
+            edges: [{ kind: "imports", line: 3, column: 2, refName: "formatInvoice" }],
+          },
+          { node: otherFn, edges: [{ kind: "imports", line: 4, column: 11, refName: "o" }] },
+          { node: unrelatedFn, edges: [{ kind: "imports", line: null }] },
+        ]
+
+        // 1. Multi-line import: diagnostic on line 3 narrows to ONLY formatInvoice (and drops lineless unrelatedFn)
+        const line3Ctx = hydrateLocationContext({
+          filePath: "src/consumer.ts",
+          line: 3,
+          columns: [3],
+          wantCallers: false,
+          wantCallerSnippets: false,
+          wantCallees: true,
+          wantCalleeSignatures: true,
+          wantCalleeDocstrings: true,
+          wantNearbyTypes: false,
+          fileNodes: multiLineFileNodes,
+          callerRows: [],
+          calleeRows: multiLineRows,
+          callerCalleesByNodeId: new Map(),
+          baseSchemaNodes: [],
+          importedFiles: new Set(),
+          readFileLines: () => null,
+        })
+        assert.deepStrictEqual(
+          line3Ctx.callees.map((c) => c.symbolName),
+          ["formatInvoice"],
+        )
+
+        // 2. Multi-line import: diagnostic on closing line 5 (`} from "./legacy.js"`) keeps all 3 in-span bindings
+        const line5Ctx = hydrateLocationContext({
+          filePath: "src/consumer.ts",
+          line: 5,
+          columns: [8],
+          wantCallers: false,
+          wantCallerSnippets: false,
+          wantCallees: true,
+          wantCalleeSignatures: true,
+          wantCalleeDocstrings: true,
+          wantNearbyTypes: false,
+          fileNodes: multiLineFileNodes,
+          callerRows: [],
+          calleeRows: multiLineRows,
+          callerCalleesByNodeId: new Map(),
+          baseSchemaNodes: [],
+          importedFiles: new Set(),
+          readFileLines: () => null,
+        })
+        assert.deepStrictEqual(
+          line5Ctx.callees.map((c) => c.symbolName),
+          ["legacyDefault", "formatInvoice", "other"],
+        )
+
+        // 3. Single-line multi-binding import: narrows by diagnostic column (1-indexed) against edge column (0-indexed)
+        const singleLineNodes = [
+          node({
+            id: "file:src/single.ts",
+            name: "single.ts",
+            kind: "file",
+            filePath: "src/single.ts",
+            startLine: 1,
+            endLine: 5,
+          }),
+          node({
+            id: "imp:single",
+            name: "./legacy.js",
+            kind: "import",
+            filePath: "src/single.ts",
+            startLine: 1,
+            endLine: 1,
+            signature: 'import { formatInvoice, other as o } from "./legacy.js"',
+          }),
+        ]
+        const singleLineRows = [
+          {
+            node: formatFn,
+            edges: [{ kind: "imports", line: 1, column: 9, refName: "formatInvoice" }],
+          },
+          { node: otherFn, edges: [{ kind: "imports", line: 1, column: 33, refName: "o" }] },
+        ]
+        const narrowSingle = hydrateLocationContext({
+          filePath: "src/single.ts",
+          line: 1,
+          columns: [10],
+          wantCallers: false,
+          wantCallerSnippets: false,
+          wantCallees: true,
+          wantCalleeSignatures: true,
+          wantCalleeDocstrings: true,
+          wantNearbyTypes: false,
+          fileNodes: singleLineNodes,
+          callerRows: [],
+          calleeRows: singleLineRows,
+          callerCalleesByNodeId: new Map(),
+          baseSchemaNodes: [],
+          importedFiles: new Set(),
+          readFileLines: () => null,
+        })
+        assert.deepStrictEqual(
+          narrowSingle.callees.map((c) => c.symbolName),
+          ["formatInvoice"],
+        )
+
+        // Diagnostic on `import` keyword (column 1) does not match a specific binding -> keeps all bindings on line 1
+        const wholeStmtSingle = hydrateLocationContext({
+          filePath: "src/single.ts",
+          line: 1,
+          columns: [1],
+          wantCallers: false,
+          wantCallerSnippets: false,
+          wantCallees: true,
+          wantCalleeSignatures: true,
+          wantCalleeDocstrings: true,
+          wantNearbyTypes: false,
+          fileNodes: singleLineNodes,
+          callerRows: [],
+          calleeRows: singleLineRows,
+          callerCalleesByNodeId: new Map(),
+          baseSchemaNodes: [],
+          importedFiles: new Set(),
+          readFileLines: () => null,
+        })
+        assert.deepStrictEqual(
+          wholeStmtSingle.callees.map((c) => c.symbolName),
+          ["formatInvoice", "other"],
+        )
       }),
   )
 })

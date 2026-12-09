@@ -434,4 +434,109 @@ describe("handlers, config loading, and git diff parsing", () => {
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   )
+
+  it.effect("matches Biome and Oxlint architecture rules in presets.architecture()", () =>
+    Effect.sync(() => {
+      const archHandlers = presets.architecture().handlers
+      assert.strictEqual(archHandlers.length, 5)
+
+      const cases: ReadonlyArray<{
+        readonly category: string
+        readonly linter: "biome" | "oxlint"
+        readonly expectedId: string
+        readonly expectedTag: string
+      }> = [
+        {
+          category: "lint/suspicious/noImportCycles",
+          linter: "biome",
+          expectedId: "arch/no-import-cycles",
+          expectedTag: "ImportCycles",
+        },
+        {
+          category: "import/no-cycle",
+          linter: "oxlint",
+          expectedId: "arch/no-import-cycles",
+          expectedTag: "FileImporters",
+        },
+        {
+          category: "lint/performance/noBarrelFile",
+          linter: "biome",
+          expectedId: "arch/no-barrel-file",
+          expectedTag: "FileImporters",
+        },
+        {
+          category: "oxc/no-barrel-file",
+          linter: "oxlint",
+          expectedId: "arch/no-barrel-file",
+          expectedTag: "FileImporters",
+        },
+        {
+          category: "lint/suspicious/noDeprecatedImports",
+          linter: "biome",
+          expectedId: "arch/no-deprecated",
+          expectedTag: "Callees",
+        },
+        {
+          category: "typescript/no-deprecated",
+          linter: "oxlint",
+          expectedId: "arch/no-deprecated",
+          expectedTag: "Callees",
+        },
+        {
+          category: "lint/correctness/noPrivateImports",
+          linter: "biome",
+          expectedId: "arch/no-private-imports",
+          expectedTag: "Callees",
+        },
+        {
+          category: "lint/complexity/noExcessiveCognitiveComplexity",
+          linter: "biome",
+          expectedId: "arch/cognitive-complexity",
+          expectedTag: "Callers",
+        },
+        {
+          category: "sonarjs/cognitive-complexity",
+          linter: "oxlint",
+          expectedId: "arch/cognitive-complexity",
+          expectedTag: "Callers",
+        },
+      ]
+
+      for (const tc of cases) {
+        const result = planDiagnostic(
+          sampleDiag({
+            category: tc.category,
+            linter: tc.linter,
+            activeLinters: [tc.linter],
+          }),
+          archHandlers,
+        )
+        assert.notStrictEqual(result, "skip")
+        if (result === "skip") {
+          continue
+        }
+        assert.strictEqual(result.matched, true)
+        assert.strictEqual(result.handlerId, tc.expectedId)
+        assert.isDefined(result.plan.intent)
+        assert.isTrue(
+          (result.plan.evidence ?? []).some((req) => req._tag === tc.expectedTag),
+          `Expected ${tc.expectedId} to request ${tc.expectedTag}`,
+        )
+      }
+
+      // Verify `arch/no-deprecated` explicitly opts into callee docstrings
+      const depPlan = planDiagnostic(
+        sampleDiag({ category: "typescript/no-deprecated", linter: "oxlint" }),
+        archHandlers,
+      )
+      assert.notStrictEqual(depPlan, "skip")
+      if (depPlan !== "skip") {
+        assert.isTrue(
+          (depPlan.plan.evidence ?? []).some(
+            (req) => req._tag === "Callees" && req.includeDocstrings === true,
+          ),
+        )
+      }
+    }),
+  )
 })

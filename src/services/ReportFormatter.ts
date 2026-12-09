@@ -13,6 +13,7 @@ import {
   countBlockingDiagnostics,
   countReportSeverities,
   isBlockingSeverity,
+  isTestFilePath,
   SAME_FILE_CALLER_WEIGHT,
 } from "../scoring.js"
 
@@ -48,7 +49,7 @@ const padLeft = (value: string, width: number): string =>
 const formatRulesShort = (rules: ReadonlyArray<string>): string =>
   rules
     .map((rule) =>
-      rule.replace(/^(?:anti-slop|biome|oxlint|ts|typescript|eslint|lint\/[a-z]+)\//, ""),
+      rule.replace(/^(?:anti-slop|arch|biome|oxlint|ts|typescript|eslint|lint\/[a-z]+)\//, ""),
     )
     .join(", ")
 
@@ -443,6 +444,30 @@ const renderPacketMarkdown = (
     lines.push("")
   }
 
+  if (packet.fileImporters !== undefined) {
+    const { importers, totalProd, totalTest } = packet.fileImporters
+    const prodFileImportersShown = importers.filter((imp) => !isTestFilePath(imp.filePath)).length
+    const testSuffix =
+      totalTest > 0 ? ` (+${totalTest} test file${totalTest === 1 ? "" : "s"})` : ""
+    lines.push(`### File Importers (${totalProd}${testSuffix})`)
+    if (importers.length === 0) {
+      lines.push("- None (0 indexed production importers).")
+    } else {
+      for (const imp of importers) {
+        const loc = imp.importLine !== null ? `:${imp.importLine}` : ""
+        const stmt = imp.importStatement !== null ? ` — \`${imp.importStatement}\`` : ""
+        lines.push(`- \`${imp.filePath}${loc}\`${stmt}`)
+        if (imp.snippet !== undefined && imp.snippet !== null) {
+          lines.push(...renderFencedCode(imp.snippet, "ts", "  "))
+        }
+      }
+      if (totalProd > prodFileImportersShown) {
+        lines.push(`- *Showing ${prodFileImportersShown} of ${totalProd} production importers.*`)
+      }
+    }
+    lines.push("")
+  }
+
   if (packet.sourceSnippet !== null) {
     lines.push("### Offending Source")
     lines.push(...renderFencedCode(packet.sourceSnippet, "ts"))
@@ -510,6 +535,9 @@ const renderPacketMarkdown = (
       lines.push(
         `- \`${callee.symbolName}\` (${callee.kind}, ${rel}) in \`${callee.filePath}:${callee.startLine}\`${sig}`,
       )
+      if (callee.docstring !== undefined && callee.docstring !== null) {
+        lines.push(`  - *Doc:* ${callee.docstring}`)
+      }
     }
     lines.push("")
   }

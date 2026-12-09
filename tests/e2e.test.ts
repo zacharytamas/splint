@@ -1321,4 +1321,230 @@ describe("end-to-end splint analysis", () => {
         }),
       ).pipe(Effect.provide(LiveLayer)),
   )
+
+  it.live(
+    "hydrates presets.architecture() with live fileImporters, importCycles, and @deprecated callee docstrings",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const path = yield* Path.Path
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-arch-" })
+          yield* fs.makeDirectory(path.join(dir, ".git"), { recursive: true })
+          yield* fs.makeDirectory(path.join(dir, "src"), { recursive: true })
+          yield* fs.makeDirectory(path.join(dir, "tests"), { recursive: true })
+          yield* fs.writeFileString(
+            path.join(dir, "package.json"),
+            JSON.stringify({ name: "arch-fixture", type: "module" }, null, 2),
+          )
+          yield* fs.writeFileString(
+            path.join(dir, "biome.json"),
+            JSON.stringify(
+              {
+                root: true,
+                linter: {
+                  enabled: true,
+                  rules: {
+                    recommended: false,
+                    performance: { noBarrelFile: "error" },
+                    suspicious: {
+                      noImportCycles: "error",
+                      noDeprecatedImports: "error",
+                    },
+                  },
+                },
+              },
+              null,
+              2,
+            ),
+          )
+          const indexModuleUrl = new URL("../dist/index.js", import.meta.url).href
+          yield* fs.writeFileString(
+            path.join(dir, "splint.config.mjs"),
+            [
+              `import { defineConfig, presets } from ${JSON.stringify(indexModuleUrl)}`,
+              "export default defineConfig({",
+              "  presets: [presets.architecture()],",
+              "})",
+            ].join("\n"),
+          )
+          yield* fs.writeFileString(
+            path.join(dir, "src", "legacy.ts"),
+            [
+              "/**",
+              " * Legacy default invoice handler.",
+              " * @deprecated Use createInvoiceV2 instead.",
+              " */",
+              "export default function legacyDefault(id: string): string {",
+              '  return "def:" + id',
+              "}",
+              "/**",
+              " * Formats an invoice.",
+              " * @deprecated Use formatInvoiceV2 instead.",
+              " */",
+              "export function formatInvoice(id: string): string {",
+              "  return id",
+              "}",
+              "/**",
+              " * Legacy tax helper.",
+              " * @deprecated Use computeTaxV2 instead.",
+              " */",
+              "export function legacyTax(id: string): string {",
+              '  return "tax:" + id',
+              "}",
+              "export function formatInvoiceV2(id: string): string {",
+              '  return "v2:" + id',
+              "}",
+            ].join("\n"),
+          )
+          yield* fs.writeFileString(
+            path.join(dir, "src", "legacyIdent.ts"),
+            [
+              "/**",
+              " * Legacy identifier default export.",
+              " * @deprecated Use newIdentHelper instead.",
+              " */",
+              "function legacyIdentHelper(id: string): string {",
+              '  return "ident:" + id',
+              "}",
+              "export default legacyIdentHelper",
+            ].join("\n"),
+          )
+          yield* fs.writeFileString(
+            path.join(dir, "src", "index.ts"),
+            [
+              'export { formatInvoice as fi, formatInvoiceV2 } from "./legacy.js"',
+              'export * from "./legacy.js"',
+            ].join("\n"),
+          )
+          yield* fs.writeFileString(
+            path.join(dir, "src", "consumer.ts"),
+            [
+              "import legacyDefault, {",
+              "  formatInvoice,",
+              "} from './legacy.js'",
+              "import legacyIdentHelper from './legacyIdent.js'",
+              "import {",
+              "  fi,",
+              "  formatInvoiceV2,",
+              "  legacyTax,",
+              "} from './index.js'",
+              "export function render(id: string): string {",
+              "  return legacyDefault(id) + formatInvoice(id) + legacyIdentHelper(id) + fi(id) + formatInvoiceV2(id) + legacyTax(id)",
+              "}",
+            ].join("\n"),
+          )
+          yield* fs.writeFileString(
+            path.join(dir, "tests", "consumer.test.ts"),
+            [
+              'import { formatInvoiceV2 } from "../src/index.js"',
+              "export const testRef = formatInvoiceV2('1')",
+            ].join("\n"),
+          )
+          yield* fs.writeFileString(
+            path.join(dir, "src", "cycleA.ts"),
+            [
+              "import *",
+              '  as cycleB from "./cycleB.js"',
+              "export type PingKind = string",
+              "export function pingA(): PingKind { return cycleB.pingB() }",
+            ].join("\n"),
+          )
+          yield* fs.writeFileString(
+            path.join(dir, "src", "cycleB.ts"),
+            [
+              "import {",
+              "  /* type-only */ type PingKind, // inline comment",
+              '} /* between */ from "./cycleA.js"',
+              'import { pingA } from "./cycleA.js"',
+              "export function pingB(): PingKind { return pingA() }",
+            ].join("\n"),
+          )
+
+          const jsonRes = yield* runCliWithStdin(["check", dir, "--format", "json", "--exit-zero"])
+          assert.strictEqual(jsonRes.exitCode, 0)
+          const report = yield* decodeReportJson(jsonRes.stdout)
+
+          // 1. Barrel file (`src/index.ts`) gets File Importers (`src/consumer.ts` with full multi-line statement + 1 test file)
+          const barrelPacket = report.packets.find(
+            (p) => p.filePath === "src/index.ts" && p.rules.includes("arch/no-barrel-file"),
+          )
+          assert.isDefined(barrelPacket)
+          const consumerImporter = barrelPacket.fileImporters?.importers.find(
+            (imp) => imp.filePath === "src/consumer.ts",
+          )
+          assert.isDefined(consumerImporter)
+          assert.isTrue(
+            (consumerImporter.importStatement ?? "").includes("formatInvoiceV2") &&
+              (consumerImporter.importStatement ?? "").includes("./index.js"),
+          )
+          assert.strictEqual(barrelPacket.fileImporters?.totalProd, 1)
+          assert.strictEqual(barrelPacket.fileImporters?.totalTest, 1)
+
+          // 2. Import cycle (`src/cycleA.ts`) gets Circular Imports + File Importers (preferring runtime import over earlier `import type`) + split namespace callee (`cycleB.ts`)
+          const cyclePacket = report.packets.find(
+            (p) => p.filePath === "src/cycleA.ts" && p.rules.includes("arch/no-import-cycles"),
+          )
+          assert.isDefined(cyclePacket)
+          assert.isTrue((cyclePacket.importCycles?.length ?? 0) > 0)
+          const cycleBImporter = (cyclePacket.fileImporters?.importers ?? []).find(
+            (imp) => imp.filePath === "src/cycleB.ts",
+          )
+          assert.isDefined(cycleBImporter)
+          assert.strictEqual(cycleBImporter.importLine, 4)
+          assert.isTrue((cycleBImporter.importStatement ?? "").includes("import { pingA }"))
+          assert.isTrue(
+            cyclePacket.callees.some((c) => c.filePath === "src/cycleB.ts" && c.kind === "file"),
+          )
+
+          // 3. Real CodeGraph import callee hydration: default function, named multi-line, ident default, aliased barrel, and export *
+          const depPackets = report.packets.filter(
+            (p) => p.filePath === "src/consumer.ts" && p.rules.includes("arch/no-deprecated"),
+          )
+          const depCalleeByName = new Map(
+            depPackets.flatMap((p) => p.callees.map((c) => [c.symbolName, c] as const)),
+          )
+          assert.isTrue(
+            (depCalleeByName.get("legacyDefault")?.docstring ?? "").includes(
+              "@deprecated Use createInvoiceV2",
+            ),
+          )
+          assert.isTrue(
+            (depCalleeByName.get("formatInvoice")?.docstring ?? "").includes(
+              "@deprecated Use formatInvoiceV2",
+            ),
+          )
+          assert.isTrue(
+            (depCalleeByName.get("legacyIdentHelper")?.docstring ?? "").includes(
+              "@deprecated Use newIdentHelper",
+            ),
+          )
+          assert.isTrue(
+            (depCalleeByName.get("legacyTax")?.docstring ?? "").includes(
+              "@deprecated Use computeTaxV2",
+            ),
+          )
+          // Multi-line import diagnostic on `formatInvoice` (line 2) narrows to ONLY `formatInvoice` (not `legacyDefault`)
+          const formatInvoicePacket = depPackets.find((p) => p.startLine === 2)
+          assert.isDefined(formatInvoicePacket)
+          assert.deepStrictEqual(
+            formatInvoicePacket.callees.map((c) => c.symbolName),
+            ["formatInvoice"],
+          )
+
+          // 4. Agent Markdown renders File Importers and callee *Doc:* lines cleanly
+          const mdRes = yield* runCliWithStdin([
+            "check",
+            dir,
+            "--format",
+            "agent-md",
+            "--exit-zero",
+          ])
+          assert.strictEqual(mdRes.exitCode, 0)
+          assert.isTrue(mdRes.stdout.includes("### File Importers (1 (+1 test file))"))
+          assert.isTrue(mdRes.stdout.includes("*Doc:* @deprecated Use formatInvoiceV2 instead."))
+          assert.isTrue(mdRes.stdout.includes("*Doc:* @deprecated Use createInvoiceV2 instead."))
+        }),
+      ).pipe(Effect.provide(LiveLayer)),
+  )
 })

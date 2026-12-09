@@ -1,0 +1,25 @@
+{
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "complexity": {
+        "noExcessiveCognitiveComplexity": {
+          "level": "error",
+          "options": {
+            "maxAllowedComplexity": 20
+          }
+        }
+      },
+      "correctness": {
+        "noPrivateImports": "error"
+      },
+      "performance": {
+        "noBarrelFile": "error"
+      },
+      "suspicious": {
+        "noDeprecatedImports": "error",
+        "noImportCycles": "error"
+      }
+    }
+  }
+}

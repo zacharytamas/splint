@@ -15,7 +15,30 @@ import {
   TransitiveCallerEdge,
   UnlinkedReference,
 } from "./domain.js"
+import { extractCalleeDocstring } from "./hydration/docstrings.js"
+import {
+  DEFAULT_FILE_IMPORTER_LIMIT,
+  type FileLineReader,
+  mapFileImporters,
+  type RawFileImporter,
+  RawFileImporterSchema,
+  type RawFileImportersGroup,
+  RawFileImportersGroupSchema,
+  readCallerSnippet,
+} from "./hydration/fileImporters.js"
 import { isTestFilePath } from "./scoring.js"
+
+export {
+  DEFAULT_FILE_IMPORTER_LIMIT,
+  extractCalleeDocstring,
+  type FileLineReader,
+  mapFileImporters,
+  type RawFileImporter,
+  RawFileImporterSchema,
+  type RawFileImportersGroup,
+  RawFileImportersGroupSchema,
+  readCallerSnippet,
+}
 
 export const MAX_CALLER_SNIPPETS = 6
 
@@ -64,6 +87,7 @@ export const RawGraphNodeSchema = Schema.Struct({
   startLine: Schema.Int,
   endLine: Schema.Int,
   signature: Schema.optional(Schema.NullOr(Schema.String)),
+  docstring: Schema.optional(Schema.NullOr(Schema.String)),
   isExported: Schema.optional(Schema.Boolean),
 })
 export type RawGraphNode = (typeof RawGraphNodeSchema)["Type"]
@@ -71,6 +95,8 @@ export type RawGraphNode = (typeof RawGraphNodeSchema)["Type"]
 export const RawCallEdgeSchema = Schema.Struct({
   kind: Schema.String,
   line: Schema.optional(Schema.NullOr(Schema.Int)),
+  column: Schema.optional(Schema.NullOr(Schema.Int)),
+  refName: Schema.optional(Schema.NullOr(Schema.String)),
   provenance: Schema.optional(Schema.NullOr(Schema.String)),
   resolvedBy: Schema.optional(Schema.NullOr(Schema.String)),
   confidence: Schema.optional(Schema.NullOr(Schema.Finite)),
@@ -119,7 +145,6 @@ export const RawUnlinkedGroupSchema = Schema.Struct({
 })
 export type RawUnlinkedGroup = (typeof RawUnlinkedGroupSchema)["Type"]
 
-export type FileLineReader = (relPath: string) => ReadonlyArray<string> | null
 export interface PackageImportsEntry {
   readonly packageDirRel: string
   readonly imports: ReadonlyMap<string, ReadonlyArray<string>>
@@ -515,26 +540,6 @@ export const callerUsesMember = (
   return false
 }
 
-export const readCallerSnippet = (
-  relPath: string,
-  targetLine: number,
-  readFileLines: FileLineReader,
-): string | null => {
-  const lines = readFileLines(relPath)
-  if (lines === null || targetLine < 1 || targetLine > lines.length) {
-    return null
-  }
-  const from = Math.max(1, targetLine - 1)
-  const to = Math.min(lines.length, targetLine + 2)
-  const width = String(to).length
-  const out: Array<string> = []
-  for (let i = from; i <= to; i += 1) {
-    const marker = i === targetLine ? ">" : " "
-    out.push(`${marker} ${String(i).padStart(width, " ")} | ${lines[i - 1] ?? ""}`)
-  }
-  return out.join("\n")
-}
-
 export interface MappedCallersResult {
   readonly callers: ReadonlyArray<CallerEdge>
   readonly topProdCallerNodeIds: ReadonlyArray<string>
@@ -712,16 +717,89 @@ export const mapCallerRows = (params: {
   }
 }
 
+const edgeMatchesDiagnosticColumn = (
+  edge: RawCallEdge,
+  columns: ReadonlyArray<number>,
+  fallbackName: string,
+): boolean => {
+  if (edge.column === undefined || edge.column === null || edge.column <= 0) {
+    return false
+  }
+  const startCol = edge.column + 1
+  const tokenLen = Math.max(1, (edge.refName ?? fallbackName).length)
+  const endCol = startCol + tokenLen - 1
+  return columns.some((col) => col >= startCol && col <= endCol)
+}
+
+export const filterTopLevelCalleeRows = (params: {
+  readonly rows: ReadonlyArray<RawCallSiteRow>
+  readonly fileNodes: ReadonlyArray<RawGraphNode>
+  readonly line: number
+  readonly columns?: ReadonlyArray<number> | undefined
+}): ReadonlyArray<RawCallSiteRow> => {
+  const importNode = params.fileNodes.find(
+    (node) =>
+      node.kind === "import" && node.startLine <= params.line && params.line <= node.endLine,
+  )
+  const spanStart = importNode?.startLine ?? params.line
+  const spanEnd = importNode?.endLine ?? params.line
+
+  const inSpan: Array<RawCallSiteRow> = []
+  for (const row of params.rows) {
+    const matchedEdges = row.edges.filter(
+      (edge) =>
+        edge.line !== undefined &&
+        edge.line !== null &&
+        edge.line >= spanStart &&
+        edge.line <= spanEnd,
+    )
+    if (matchedEdges.length > 0) {
+      inSpan.push({ node: row.node, edges: matchedEdges })
+    }
+  }
+  if (inSpan.length <= 1) {
+    return inSpan
+  }
+
+  const exactLineRows = inSpan
+    .map((row) => ({
+      node: row.node,
+      edges: row.edges.filter((edge) => edge.line === params.line),
+    }))
+    .filter((row) => row.edges.length > 0)
+  if (exactLineRows.length === 0) {
+    return inSpan
+  }
+
+  const positiveCols = (params.columns ?? []).filter((col) => col > 0)
+  if (exactLineRows.length > 1 && positiveCols.length > 0) {
+    const byColumn = exactLineRows
+      .map((row) => ({
+        node: row.node,
+        edges: row.edges.filter((edge) =>
+          edgeMatchesDiagnosticColumn(edge, positiveCols, row.node.name),
+        ),
+      }))
+      .filter((row) => row.edges.length > 0)
+    if (byColumn.length > 0) {
+      return byColumn
+    }
+  }
+
+  return exactLineRows
+}
+
 export const mapCalleeRows = (params: {
   readonly rows: ReadonlyArray<RawCallSiteRow>
-  readonly selfId: string
+  readonly selfId: string | null
   readonly limit?: number | undefined
   readonly includeSignatures?: boolean | undefined
+  readonly includeDocstrings?: boolean | undefined
   readonly scopeToLine: number | null
 }): ReadonlyArray<CalleeEdge> => {
   const out: Array<CalleeEdge> = []
   for (const row of params.rows) {
-    if (row.node.id === params.selfId) {
+    if (params.selfId !== null && row.node.id === params.selfId) {
       continue
     }
     const rels = Array.from(new Set(row.edges.map((e) => e.kind)))
@@ -742,6 +820,11 @@ export const mapCalleeRows = (params: {
       }
     }
 
+    const docstring =
+      params.includeDocstrings === true
+        ? (extractCalleeDocstring(row.node.docstring) ?? undefined)
+        : undefined
+
     out.push(
       new CalleeEdge({
         symbolName: row.node.name,
@@ -751,6 +834,7 @@ export const mapCalleeRows = (params: {
         callLines,
         relationships,
         signature: params.includeSignatures === false ? null : (row.node.signature ?? null),
+        docstring,
       }),
     )
   }
@@ -1771,11 +1855,13 @@ const nonEmpty = <A>(items: ReadonlyArray<A> | undefined): Array<A> | undefined 
 export const hydrateLocationContext = (params: {
   readonly filePath: string
   readonly line: number
+  readonly columns?: ReadonlyArray<number> | undefined
   readonly wantCallers: boolean
   readonly wantCallerSnippets: boolean
   readonly callerLimit?: number | undefined
   readonly wantCallees: boolean
   readonly wantCalleeSignatures: boolean
+  readonly wantCalleeDocstrings?: boolean | undefined
   readonly calleeLimit?: number | undefined
   readonly wantNearbyTypes: boolean
   readonly nearbyTypeScopes?: ReadonlyArray<SchemaProximity> | undefined
@@ -1783,9 +1869,14 @@ export const hydrateLocationContext = (params: {
   readonly wantTransitiveCallers?: boolean | undefined
   readonly wantImportCycles?: boolean | undefined
   readonly importCycleLimit?: number | undefined
+  readonly wantFileImporters?: boolean | undefined
+  readonly wantFileImporterTests?: boolean | undefined
+  readonly wantFileImporterSnippets?: boolean | undefined
+  readonly fileImporterLimit?: number | undefined
   readonly impactGraph?: RawImpactGraph | undefined
   readonly unlinkedGroup?: RawUnlinkedGroup | undefined
   readonly allImportCycles?: ReadonlyArray<ReadonlyArray<string>> | undefined
+  readonly fileImporterRows?: ReadonlyArray<RawFileImporter> | undefined
   readonly fileNodes: ReadonlyArray<RawGraphNode>
   readonly callerRows: ReadonlyArray<RawCallSiteRow>
   readonly calleeRows: ReadonlyArray<RawCallSiteRow>
@@ -1831,15 +1922,33 @@ export const hydrateLocationContext = (params: {
   }
 
   let callees: ReadonlyArray<CalleeEdge> = []
-  if (params.wantCallees && enclosingSymbol !== null) {
-    const scopeToLine = PASSIVE_TYPE_KINDS.has(enclosingSymbol.kind) ? params.line : null
-    callees = mapCalleeRows({
-      rows: params.calleeRows,
-      selfId: enclosingSymbol.id,
-      limit: params.calleeLimit,
-      includeSignatures: params.wantCalleeSignatures,
-      scopeToLine,
-    })
+  if (params.wantCallees) {
+    if (enclosingSymbol !== null) {
+      const scopeToLine = PASSIVE_TYPE_KINDS.has(enclosingSymbol.kind) ? params.line : null
+      callees = mapCalleeRows({
+        rows: params.calleeRows,
+        selfId: enclosingSymbol.id,
+        limit: params.calleeLimit,
+        includeSignatures: params.wantCalleeSignatures,
+        includeDocstrings: params.wantCalleeDocstrings,
+        scopeToLine,
+      })
+    } else if (params.calleeRows.length > 0) {
+      const matchedRows = filterTopLevelCalleeRows({
+        rows: params.calleeRows,
+        fileNodes: params.fileNodes,
+        line: params.line,
+        columns: params.columns,
+      })
+      callees = mapCalleeRows({
+        rows: matchedRows,
+        selfId: null,
+        limit: params.calleeLimit,
+        includeSignatures: params.wantCalleeSignatures,
+        includeDocstrings: params.wantCalleeDocstrings,
+        scopeToLine: null,
+      })
+    }
   }
 
   let nearbyTypes: ReadonlyArray<SchemaCandidate> = []
@@ -1905,6 +2014,15 @@ export const hydrateLocationContext = (params: {
         params.importCycleLimit,
       )
     : []
+  const mappedFileImporters = params.wantFileImporters
+    ? mapFileImporters({
+        importers: params.fileImporterRows,
+        includeTests: params.wantFileImporterTests,
+        includeSnippets: params.wantFileImporterSnippets,
+        limit: params.fileImporterLimit,
+        readFileLines: params.readFileLines,
+      })
+    : undefined
 
   return new SymbolContext({
     enclosingSymbol,
@@ -1921,5 +2039,6 @@ export const hydrateLocationContext = (params: {
     totalUnlinkedCallSites: unlinked?.totalUnlinkedCallSites,
     rationaleNotes: nonEmpty(rationaleNotes),
     importCycles: nonEmpty(importCycles),
+    fileImporters: mappedFileImporters,
   })
 }

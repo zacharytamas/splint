@@ -116,7 +116,7 @@ export default defineConfig({
   // linters: ["biome", { name: "oxlint", typeAware: true }],
 
   // Optional built-in presets (all match both Biome and Oxlint rule IDs):
-  //   presets.typescriptBoundary() | presets.antiSlop() | presets.antiSlopStrict()
+  //   presets.typescriptBoundary() | presets.antiSlop() | presets.antiSlopStrict() | presets.architecture()
   presets: [presets.typescriptBoundary()],
 
   // Optional path globs/prefixes excluded from splint output
@@ -172,16 +172,17 @@ export default defineConfig({
 
 ### Built-in `evidence.*` Primitives
 
-| Primitive                                                                           | What it fetches in the batched CodeGraph pass                                                                                                        |
-| ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `evidence.enclosingSymbol()`                                                        | Enclosing function/method/class name, signature, visibility, and numbered source snippet                                                             |
-| `evidence.callers({ includeTests?, includeSnippets?, includeTransitive?, limit? })` | 1-hop production callers with call-site snippets and confidence tags, test-caller summary, unscored 2-hop callers, and unlinked (dynamic) call sites |
-| `evidence.callees({ includeSignatures?, limit? })`                                  | 1-hop outbound callees/helpers and their signatures                                                                                                  |
-| `evidence.nearbyTypes({ scopes?, limit? })`                                         | Candidate types/schemas prioritized by `caller-type`, `same-file`, and `imported`                                                                    |
-| `evidence.symbol(filePath, symbolName)`                                             | Signature, docstring, and source of a canonical target helper (deduplicated across packets)                                                          |
-| `evidence.moduleExports(filePath)`                                                  | Exported API surface of an approved module (deduplicated)                                                                                            |
-| `evidence.exampleImporters(specifier, { limit? })`                                  | Live non-test in-repo examples already importing `specifier` (deduplicated)                                                                          |
-| `evidence.importCycles({ limit? })`                                                 | Circular import chains through the diagnostic's file, shortest first (default limit `3`)                                                             |
+| Primitive                                                                           | What it fetches in the batched CodeGraph pass                                                                                                          |
+| ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `evidence.enclosingSymbol()`                                                        | Enclosing function/method/class name, signature, visibility, and numbered source snippet                                                               |
+| `evidence.callers({ includeTests?, includeSnippets?, includeTransitive?, limit? })` | 1-hop production callers with call-site snippets and confidence tags, test-caller summary, unscored 2-hop callers, and unlinked (dynamic) call sites   |
+| `evidence.callees({ includeSignatures?, includeDocstrings?, limit? })`              | 1-hop outbound callees/helpers, signatures, and optional `@deprecated`/JSDoc summaries (also resolves imported symbols on top-level import lines)      |
+| `evidence.nearbyTypes({ scopes?, limit? })`                                         | Candidate types/schemas prioritized by `caller-type`, `same-file`, and `imported`                                                                      |
+| `evidence.symbol(filePath, symbolName)`                                             | Signature, docstring, and source of a canonical target helper (deduplicated across packets)                                                            |
+| `evidence.moduleExports(filePath)`                                                  | Exported API surface of an approved module (deduplicated)                                                                                              |
+| `evidence.exampleImporters(specifier, { limit? })`                                  | Live non-test in-repo examples already importing `specifier` (deduplicated)                                                                            |
+| `evidence.importCycles({ limit? })`                                                 | Circular import chains through the diagnostic's file, shortest first (default limit `3`)                                                               |
+| `evidence.fileImporters({ includeTests?, includeSnippets?, limit? })`               | Files that import the diagnostic's file (with import lines/statements), ideal for barrel-file and cycle diagnostics where no enclosing function exists |
 
 Every packet also carries **Design Rationale & References** extracted from comments around the enclosing symbol and the file header: `WHY:`, `NOTE:`, `IMPORTANT:`, `RATIONALE:`, `HACK:`, `INVARIANT:` tags plus `ADR-NNNN` / `RFC-NNNN` references (comment lines only, max 6 per packet).
 
@@ -218,6 +219,14 @@ Ships a native Biome 2.6 [`biome-manifest.json`](./biome-manifest.json) so your 
   ```json
   {
     "extends": ["@zacharytamas/splint/configs/typescript-boundary"]
+  }
+  ```
+
+- **Composable cross-file architecture preset** (`noImportCycles`, `noBarrelFile`, `noDeprecatedImports`, `noPrivateImports`, `noExcessiveCognitiveComplexity`; pairs with `presets.architecture()`):
+
+  ```json
+  {
+    "extends": ["@zacharytamas/splint/configs/anti-slop", "@zacharytamas/splint/configs/architecture"]
   }
   ```
 
@@ -259,8 +268,8 @@ Ships shareable Oxlint presets (TypeScript and JSON) plus a JS plugin (using the
   import { oxlintConfigs } from "@zacharytamas/splint/oxlint/configs"
 
   export default defineConfig({
-    // Also available: oxlintConfigs.typescriptBoundary(), oxlintConfigs.typeAware()
-    // Pass `{ typeAware: true }` to include `oxlint-tsgolint` type-aware boundary rules
+    // Also available: oxlintConfigs.typescriptBoundary(), oxlintConfigs.typeAware(), oxlintConfigs.architecture()
+    // Pass `{ typeAware: true }` to include `oxlint-tsgolint` type-aware boundary/deprecation rules
     extends: [oxlintConfigs.antiSlop()],
   })
   ```
@@ -273,7 +282,7 @@ Ships shareable Oxlint presets (TypeScript and JSON) plus a JS plugin (using the
   }
   ```
 
-  Other JSON presets: `typescript-boundary.json` (native syntax rules) and `type-aware.json` (native + `oxlint-tsgolint` type-aware boundary rules).
+  Other JSON presets: `typescript-boundary.json` (native syntax rules), `type-aware.json` (native + `oxlint-tsgolint` type-aware boundary rules), and `architecture.json` (`import/no-cycle`, `oxc/no-barrel-file`).
 
 - **Use the JS plugin directly in Oxlint (`jsPlugins`):**
 

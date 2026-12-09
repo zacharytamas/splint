@@ -30,6 +30,7 @@ import {
   resolveHandlers,
   type SplintConfig,
 } from "./handlers.js"
+import { DEFAULT_FILE_IMPORTER_LIMIT } from "./hydration/fileImporters.js"
 import { buildSplintReport, extractLineSnippet } from "./scoring.js"
 import {
   type BatchHydrationRequest,
@@ -127,18 +128,24 @@ export const buildBatchRequest = (
       readonly key: string
       readonly filePath: string
       readonly line: number
+      readonly columns: Set<number>
       wantCallers: boolean
       wantTransitiveCallers: boolean
       wantCallerSnippets: boolean
       callerLimit: { unlimited: boolean; limit: number | undefined }
       wantCallees: boolean
       wantCalleeSignatures: boolean
+      wantCalleeDocstrings: boolean
       calleeLimit: { unlimited: boolean; limit: number | undefined }
       wantNearbyTypes: boolean
       nearbyTypeScopes: Set<SchemaProximity>
       nearbyTypeLimit: { unlimited: boolean; limit: number | undefined }
       wantImportCycles: boolean
       importCycleLimit: number
+      wantFileImporters: boolean
+      wantFileImporterTests: boolean
+      wantFileImporterSnippets: boolean
+      fileImporterLimit: number
     }
   >()
 
@@ -164,20 +171,29 @@ export const buildBatchRequest = (
         key: locKey,
         filePath: diag.filePath,
         line: diag.line,
+        columns: new Set<number>(),
         wantCallers: false,
         wantTransitiveCallers: false,
         wantCallerSnippets: false,
         callerLimit: { unlimited: false, limit: undefined },
         wantCallees: false,
         wantCalleeSignatures: false,
+        wantCalleeDocstrings: false,
         calleeLimit: { unlimited: false, limit: undefined },
         wantNearbyTypes: false,
         nearbyTypeScopes: new Set<SchemaProximity>(),
         nearbyTypeLimit: { unlimited: false, limit: undefined },
         wantImportCycles: false,
         importCycleLimit: 0,
+        wantFileImporters: false,
+        wantFileImporterTests: false,
+        wantFileImporterSnippets: false,
+        fileImporterLimit: 0,
       }
       locPlans.set(locKey, locPlan)
+    }
+    if (diag.column > 0) {
+      locPlan.columns.add(diag.column)
     }
 
     const diagRefKeys: Array<string> = []
@@ -205,6 +221,9 @@ export const buildBatchRequest = (
           if (req.includeSignatures !== false) {
             locPlan.wantCalleeSignatures = true
           }
+          if (req.includeDocstrings === true) {
+            locPlan.wantCalleeDocstrings = true
+          }
           mergeOptionalLimit(locPlan.calleeLimit, req.limit)
           break
         case "NearbyTypes":
@@ -219,6 +238,19 @@ export const buildBatchRequest = (
           locPlan.importCycleLimit = Math.max(
             locPlan.importCycleLimit,
             req.limit ?? DEFAULT_IMPORT_CYCLE_LIMIT,
+          )
+          break
+        case "FileImporters":
+          locPlan.wantFileImporters = true
+          if (req.includeTests === true) {
+            locPlan.wantFileImporterTests = true
+          }
+          if (req.includeSnippets === true) {
+            locPlan.wantFileImporterSnippets = true
+          }
+          locPlan.fileImporterLimit = Math.max(
+            locPlan.fileImporterLimit,
+            req.limit ?? DEFAULT_FILE_IMPORTER_LIMIT,
           )
           break
         case "Symbol": {
@@ -269,11 +301,13 @@ export const buildBatchRequest = (
     key: plan.key,
     filePath: plan.filePath,
     line: plan.line,
+    columns: plan.columns.size > 0 ? Array.from(plan.columns).sort((a, b) => a - b) : undefined,
     wantCallers: plan.wantCallers,
     wantCallerSnippets: plan.wantCallerSnippets,
     callerLimit: plan.callerLimit.unlimited ? undefined : plan.callerLimit.limit,
     wantCallees: plan.wantCallees,
     wantCalleeSignatures: plan.wantCalleeSignatures,
+    wantCalleeDocstrings: plan.wantCalleeDocstrings,
     calleeLimit: plan.calleeLimit.unlimited ? undefined : plan.calleeLimit.limit,
     wantNearbyTypes: plan.wantNearbyTypes,
     nearbyTypeScopes:
@@ -282,6 +316,10 @@ export const buildBatchRequest = (
     wantTransitiveCallers: plan.wantTransitiveCallers,
     wantImportCycles: plan.wantImportCycles,
     importCycleLimit: plan.wantImportCycles ? plan.importCycleLimit : undefined,
+    wantFileImporters: plan.wantFileImporters,
+    wantFileImporterTests: plan.wantFileImporterTests,
+    wantFileImporterSnippets: plan.wantFileImporterSnippets,
+    fileImporterLimit: plan.wantFileImporters ? plan.fileImporterLimit : undefined,
   }))
 
   const finalizedExampleRefs: Array<ExampleImportersRefRequest> = Array.from(

@@ -84,8 +84,10 @@ const UNLINKED_NAME_STOP_SET = new Set([
   "once",
 ])
 
-function toRawNode(node) {
-  return {
+const MAX_IMPORT_STATEMENT_LENGTH = 160
+
+function toRawNode(node, includeDocstring = false) {
+  const raw = {
     id: node.id,
     name: node.name,
     qualifiedName: node.qualifiedName,
@@ -96,19 +98,109 @@ function toRawNode(node) {
     signature: node.signature ?? null,
     isExported: node.isExported === true,
   }
+  if (includeDocstring) {
+    raw.docstring = node.docstring ?? null
+  }
+  return raw
 }
 
-function toRawCallSiteRow(row) {
+function toRawCallSiteRow(row, includeDocstring = false) {
   return {
-    node: toRawNode(row.node),
+    node: toRawNode(row.node, includeDocstring),
     edges: row.edges.map((e) => ({
       kind: e.kind,
       line: Number.isInteger(e.line) ? e.line : null,
+      column: Number.isInteger(e.column) ? e.column : null,
+      refName: e.metadata?.refName != null ? String(e.metadata.refName) : null,
       provenance: e.provenance ?? null,
       resolvedBy: e.metadata?.resolvedBy ?? null,
       confidence: Number.isFinite(e.metadata?.confidence) ? e.metadata.confidence : null,
     })),
   }
+}
+
+function formatImportStatementText(raw) {
+  if (!raw) {
+    return null
+  }
+  const collapsed = raw.replace(/\s+/g, " ").trim()
+  if (collapsed.length === 0) {
+    return null
+  }
+  return collapsed.length > MAX_IMPORT_STATEMENT_LENGTH
+    ? `${collapsed.slice(0, MAX_IMPORT_STATEMENT_LENGTH - 1)}…`
+    : collapsed
+}
+
+function stripCommentsPreservingStrings(source) {
+  let out = ""
+  let i = 0
+  let quote = null
+  while (i < source.length) {
+    const ch = source[i]
+    const next = source[i + 1]
+    if (quote !== null) {
+      out += ch
+      if (ch === "\\" && next !== undefined) {
+        out += next
+        i += 2
+        continue
+      }
+      if (ch === quote) {
+        quote = null
+      }
+      i += 1
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      out += ch
+      i += 1
+      continue
+    }
+    if (ch === "/" && next === "/") {
+      while (i < source.length && source[i] !== "\n") {
+        i += 1
+      }
+      continue
+    }
+    if (ch === "/" && next === "*") {
+      i += 2
+      while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) {
+        i += 1
+      }
+      i += 2
+      out += " "
+      continue
+    }
+    out += ch
+    i += 1
+  }
+  return out
+}
+
+const INLINE_TYPE_SPECIFIER_RE =
+  /^type\s+(?:(?:["'][^"']*["']|[A-Za-z_$][A-Za-z0-9_$]*)\s+as\s+(?:["'][^"']*["']|[A-Za-z_$][A-Za-z0-9_$]*)|(?!as\b)(?:["'][^"']*["']|[A-Za-z_$][A-Za-z0-9_$]*))$/
+
+function isTypeOnlyImportStatement(rawStatement) {
+  if (!rawStatement) {
+    return false
+  }
+  const collapsed = stripCommentsPreservingStrings(rawStatement).replace(/\s+/g, " ").trim()
+  if (/^(?:import|export)\s+type\b/.test(collapsed)) {
+    return true
+  }
+  const namedMatch = /^(?:import|export)\s*\{([^}]*)\}\s*from\b/.exec(collapsed)
+  if (namedMatch !== null) {
+    const specifiers = namedMatch[1]
+      .split(",")
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0)
+    if (specifiers.length > 0 && specifiers.every((spec) => INLINE_TYPE_SPECIFIER_RE.test(spec))) {
+      return true
+    }
+  }
+  return false
 }
 
 function extractMemberNameFromLine(lineText) {
@@ -352,7 +444,18 @@ async function main() {
 
   const require = createRequire(import.meta.url)
   const sdk = require(sdkEntryPath)
-  const { CodeGraph, setLogger, silentLogger } = sdk
+  const { CodeGraph, detectLanguage, setLogger, silentLogger } = sdk
+  let createImportReader = null
+  try {
+    const modImporters = require(
+      path.join(path.dirname(sdkEntryPath), "resolution", "module-importers.js"),
+    )
+    if (modImporters?.createImportReader) {
+      createImportReader = modImporters.createImportReader
+    }
+  } catch {
+    createImportReader = null
+  }
   if (setLogger && silentLogger) {
     setLogger(silentLogger)
   }
@@ -438,6 +541,7 @@ async function main() {
     const impactBySymbolId = []
     const unlinkedBySymbolName = []
     let circularDependencies = []
+    const fileImportersByFile = []
     const symbols = []
     const moduleExports = []
     const exampleImporters = []
@@ -496,17 +600,34 @@ async function main() {
 
         const fetchedCallers = new Map()
         const fetchedCallees = new Map()
+        const fetchedCalleesHasDocstrings = new Set()
         const fetchedImpact = new Map()
         const fetchedUnlinked = new Map()
+        const fileNodesWantingImportCallees = new Set()
+        const fileNodesWantingDocstrings = new Set()
         const ensureCallers = (symbolId) => {
           if (!fetchedCallers.has(symbolId)) {
-            fetchedCallers.set(symbolId, cg.getCallSites(symbolId, "callers").map(toRawCallSiteRow))
+            fetchedCallers.set(
+              symbolId,
+              cg.getCallSites(symbolId, "callers").map((row) => toRawCallSiteRow(row, false)),
+            )
           }
           return fetchedCallers.get(symbolId)
         }
-        const ensureCallees = (symbolId) => {
-          if (!fetchedCallees.has(symbolId)) {
-            fetchedCallees.set(symbolId, cg.getCallSites(symbolId, "callees").map(toRawCallSiteRow))
+        const ensureCallees = (symbolId, includeDocstring = false) => {
+          if (
+            !fetchedCallees.has(symbolId) ||
+            (includeDocstring && !fetchedCalleesHasDocstrings.has(symbolId))
+          ) {
+            fetchedCallees.set(
+              symbolId,
+              cg
+                .getCallSites(symbolId, "callees")
+                .map((row) => toRawCallSiteRow(row, includeDocstring)),
+            )
+            if (includeDocstring) {
+              fetchedCalleesHasDocstrings.add(symbolId)
+            }
           }
           return fetchedCallees.get(symbolId)
         }
@@ -530,6 +651,15 @@ async function main() {
           const fileNodes = nodesByFile.get(plan.filePath) ?? []
           const enclosingNode = findEnclosingNode(fileNodes, plan.line)
           if (enclosingNode === null) {
+            if (plan.wantCallees) {
+              const fileNode = fileNodes.find((n) => n.kind === "file")
+              if (fileNode !== undefined) {
+                fileNodesWantingImportCallees.add(fileNode.id)
+                if (plan.wantCalleeDocstrings === true) {
+                  fileNodesWantingDocstrings.add(fileNode.id)
+                }
+              }
+            }
             continue
           }
           const symId = enclosingNode.id
@@ -616,7 +746,270 @@ async function main() {
           }
 
           if (plan.wantCallees) {
-            ensureCallees(symId)
+            ensureCallees(symId, plan.wantCalleeDocstrings === true)
+          }
+        }
+
+        if (fileNodesWantingImportCallees.size > 0) {
+          const importReader = createImportReader !== null ? createImportReader(targetDir) : null
+          const importMappingsCache = new Map()
+          const getImportMappings = (filePath) => {
+            if (importMappingsCache.has(filePath)) {
+              return importMappingsCache.get(filePath)
+            }
+            let mappings = []
+            if (importReader !== null && detectLanguage) {
+              const lang = detectLanguage(filePath)
+              if (lang) {
+                mappings = importReader.mappings(filePath, lang)
+              }
+            }
+            importMappingsCache.set(filePath, mappings)
+            return mappings
+          }
+          const isDefaultImportEdge = (sourceFilePath, coveringImportNode, edge) => {
+            const refName = edge.metadata?.refName != null ? String(edge.metadata.refName) : null
+            if (refName === null) {
+              return false
+            }
+            const specifier = coveringImportNode?.name ?? null
+            return getImportMappings(sourceFilePath).some(
+              (m) =>
+                m.isDefault === true &&
+                m.localName === refName &&
+                (specifier === null || m.source === specifier),
+            )
+          }
+          const defaultExportCache = new Map()
+          const resolveDefaultExportNode = (targetFileNode) => {
+            if (defaultExportCache.has(targetFileNode.filePath)) {
+              return defaultExportCache.get(targetFileNode.filePath)
+            }
+            const targetNodes = cg
+              .getNodesInFile(targetFileNode.filePath)
+              .filter((n) => n.kind !== "file" && n.kind !== "import")
+            let resolved = null
+            for (const candidate of targetNodes) {
+              const startLineText = readWorkerFileLine(targetFileNode.filePath, candidate.startLine)
+              if (startLineText !== undefined && /^\s*export\s+default\b/.test(startLineText)) {
+                resolved = candidate
+                break
+              }
+            }
+            if (resolved === null && importReader !== null && detectLanguage) {
+              const lang = detectLanguage(targetFileNode.filePath)
+              if (lang) {
+                const exportedMap = importReader.exportedAs(targetFileNode.filePath, lang)
+                for (const [localName, exportNames] of exportedMap) {
+                  if (exportNames.includes("default")) {
+                    const match = targetNodes.find((n) => n.name === localName)
+                    if (match !== undefined) {
+                      resolved = match
+                      break
+                    }
+                  }
+                }
+              }
+            }
+            const finalNode = resolved ?? targetFileNode
+            defaultExportCache.set(targetFileNode.filePath, finalNode)
+            return finalNode
+          }
+
+          const fileNodeInfoById = new Map()
+          for (const [filePath, nodes] of nodesByFile) {
+            const fNode = nodes.find((n) => n.kind === "file")
+            if (fNode !== undefined) {
+              fileNodeInfoById.set(fNode.id, {
+                filePath,
+                importNodes: nodes.filter((n) => n.kind === "import"),
+              })
+            }
+          }
+
+          const outgoingImportEdges = cg.getOutgoingEdgesFrom(
+            Array.from(fileNodesWantingImportCallees),
+            ["imports"],
+          )
+          const uniqueTargetIds = Array.from(new Set(outgoingImportEdges.map((e) => e.target)))
+          const targetsById =
+            uniqueTargetIds.length > 0 ? cg.getNodesByIds(uniqueTargetIds) : new Map()
+
+          const statementsWithBindingEdges = new Set()
+          const findCoveringImportNode = (sourceInfo, line) =>
+            Number.isInteger(line)
+              ? sourceInfo.importNodes.find((n) => n.startLine <= line && line <= n.endLine)
+              : undefined
+
+          for (const edge of outgoingImportEdges) {
+            const sourceInfo = fileNodeInfoById.get(edge.source)
+            const targetNode = targetsById.get(edge.target)
+            if (
+              sourceInfo === undefined ||
+              targetNode === undefined ||
+              targetNode.kind === "import" ||
+              targetNode.filePath === sourceInfo.filePath
+            ) {
+              continue
+            }
+            const isBindingEdge =
+              targetNode.kind !== "file" || (Number.isInteger(edge.column) && edge.column > 0)
+            if (isBindingEdge && Number.isInteger(edge.line)) {
+              const covering = findCoveringImportNode(sourceInfo, edge.line)
+              const stmtKey = `${edge.source}\u0000${covering !== undefined ? covering.startLine : edge.line}`
+              statementsWithBindingEdges.add(stmtKey)
+            }
+          }
+
+          const edgesByFileAndTarget = new Map()
+          for (const edge of outgoingImportEdges) {
+            const sourceInfo = fileNodeInfoById.get(edge.source)
+            const targetNode = targetsById.get(edge.target)
+            if (
+              sourceInfo === undefined ||
+              targetNode === undefined ||
+              targetNode.kind === "import" ||
+              targetNode.filePath === sourceInfo.filePath
+            ) {
+              continue
+            }
+            const covering = findCoveringImportNode(sourceInfo, edge.line)
+            let effectiveTarget = targetNode
+            if (targetNode.kind === "file") {
+              const hasBindingColumn = Number.isInteger(edge.column) && edge.column > 0
+              if (!hasBindingColumn) {
+                const stmtKey = `${edge.source}\u0000${covering !== undefined ? covering.startLine : (edge.line ?? -1)}`
+                if (statementsWithBindingEdges.has(stmtKey)) {
+                  continue
+                }
+              } else if (isDefaultImportEdge(sourceInfo.filePath, covering, edge)) {
+                effectiveTarget = resolveDefaultExportNode(targetNode)
+              }
+            }
+            let byTarget = edgesByFileAndTarget.get(edge.source)
+            if (byTarget === undefined) {
+              byTarget = new Map()
+              edgesByFileAndTarget.set(edge.source, byTarget)
+            }
+            let entry = byTarget.get(effectiveTarget.id)
+            if (entry === undefined) {
+              entry = { node: effectiveTarget, edges: [] }
+              byTarget.set(effectiveTarget.id, entry)
+            }
+            entry.edges.push(edge)
+          }
+          for (const [fileNodeId, byTarget] of edgesByFileAndTarget) {
+            if (!fetchedCallees.has(fileNodeId)) {
+              const includeDocstring = fileNodesWantingDocstrings.has(fileNodeId)
+              fetchedCallees.set(
+                fileNodeId,
+                Array.from(byTarget.values(), (row) => toRawCallSiteRow(row, includeDocstring)),
+              )
+            }
+          }
+        }
+
+        const filesWantingImporters = Array.from(
+          new Set(locationPlans.filter((p) => p.wantFileImporters === true).map((p) => p.filePath)),
+        )
+        if (filesWantingImporters.length > 0) {
+          const targetFileNodes = cg.getFileNodes(filesWantingImporters)
+          const targetPathById = new Map(targetFileNodes.map((n) => [n.id, n.filePath]))
+          const incomingImportEdges =
+            targetFileNodes.length > 0
+              ? cg.getIncomingEdgesTo(
+                  targetFileNodes.map((n) => n.id),
+                  ["imports"],
+                )
+              : []
+          const sourceIds = Array.from(new Set(incomingImportEdges.map((e) => e.source)))
+          const sourceNodesById = sourceIds.length > 0 ? cg.getNodesByIds(sourceIds) : new Map()
+          const importerPairsByTarget = new Map()
+          const linesByTargetAndSource = new Map()
+          const allImporterSourcePaths = new Set()
+
+          for (const edge of incomingImportEdges) {
+            const targetPath = targetPathById.get(edge.target)
+            const sourceNode = sourceNodesById.get(edge.source)
+            if (targetPath === undefined || sourceNode === undefined) {
+              continue
+            }
+            if (sourceNode.filePath === targetPath) {
+              continue
+            }
+            let sources = importerPairsByTarget.get(targetPath)
+            if (sources === undefined) {
+              sources = new Set()
+              importerPairsByTarget.set(targetPath, sources)
+            }
+            sources.add(sourceNode.filePath)
+            allImporterSourcePaths.add(sourceNode.filePath)
+            if (Number.isInteger(edge.line)) {
+              const pairKey = `${targetPath}\u0000${sourceNode.filePath}`
+              let lines = linesByTargetAndSource.get(pairKey)
+              if (lines === undefined) {
+                lines = new Set()
+                linesByTargetAndSource.set(pairKey, lines)
+              }
+              lines.add(edge.line)
+            }
+          }
+
+          const missingImporterSources = Array.from(allImporterSourcePaths).filter(
+            (filePath) => !nodesByFile.has(filePath),
+          )
+          const extraNodesByFile = new Map()
+          if (missingImporterSources.length > 0) {
+            for (const node of cg.getNodesInFiles(missingImporterSources)) {
+              if (node.kind !== "import") {
+                continue
+              }
+              const list = extraNodesByFile.get(node.filePath)
+              if (list !== undefined) {
+                list.push(node)
+              } else {
+                extraNodesByFile.set(node.filePath, [node])
+              }
+            }
+          }
+
+          for (const targetFilePath of filesWantingImporters) {
+            const sources = Array.from(importerPairsByTarget.get(targetFilePath) ?? []).sort()
+            const importers = sources.map((sourceFilePath) => {
+              const candidateLines = Array.from(
+                linesByTargetAndSource.get(`${targetFilePath}\u0000${sourceFilePath}`) ?? [],
+              ).sort((a, b) => a - b)
+              const sourceNodes =
+                nodesByFile.get(sourceFilePath) ?? extraNodesByFile.get(sourceFilePath) ?? []
+              let chosenLine = null
+              let chosenStatement = null
+              for (const line of candidateLines) {
+                const coveringImportNode = sourceNodes.find(
+                  (n) => n.kind === "import" && n.startLine <= line && line <= n.endLine,
+                )
+                const rawStatement =
+                  coveringImportNode?.signature != null
+                    ? coveringImportNode.signature
+                    : readWorkerFileLine(sourceFilePath, line)
+                const statement = formatImportStatementText(rawStatement)
+                const stmtLine = coveringImportNode?.startLine ?? line
+                if (chosenLine === null) {
+                  chosenLine = stmtLine
+                  chosenStatement = statement
+                }
+                if (!isTypeOnlyImportStatement(rawStatement)) {
+                  chosenLine = stmtLine
+                  chosenStatement = statement
+                  break
+                }
+              }
+              return {
+                filePath: sourceFilePath,
+                importLine: chosenLine,
+                importStatement: chosenStatement,
+              }
+            })
+            fileImportersByFile.push({ filePath: targetFilePath, importers })
           }
         }
 
@@ -678,6 +1071,7 @@ async function main() {
         impactBySymbolId,
         unlinkedBySymbolName,
         circularDependencies,
+        fileImportersByFile,
         sharedEvidence: {
           symbols,
           moduleExports,
