@@ -714,6 +714,106 @@ const ANTI_SLOP_CORE_HANDLERS: ReadonlyArray<DiagnosticHandler> = ANTI_SLOP_PLUG
   (handler) => CORE_ANTI_SLOP_IDS.has(handler.id),
 )
 
+const ARCHITECTURE_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
+  defineHandler({
+    id: "arch/no-import-cycles",
+    match: ["lint/suspicious/noImportCycles", "import/no-cycle"],
+    weight: HIGH_WEIGHT,
+    plan: (diag) => ({
+      title: "Break circular module imports at the right architectural edge",
+      intent:
+        "Circular imports couple modules into a single initialization unit and can cause load-order `ReferenceError` / `undefined` failures when values are evaluated at module load time.",
+      avoid: `Do not mask a runtime cycle with lazy \`import()\`, duplicate shared helpers across both files, or silence with ${resolveLinterMetadata(diag.activeLinters ?? [diag.linter]).inlineIgnoreComment}.`,
+      preferred:
+        "Inspect the shortest cycle chain and file importers first: (1) convert type-only imports along the cycle to `import type`, (2) stop importing a folder's own barrel `index.ts` from a sibling module, or (3) extract shared types/helpers into a leaf module that both sides import.",
+      remediationHint:
+        "Break the cycle cleanly via `import type`, direct sibling imports, or extracting shared code into a leaf module.",
+      evidence: [
+        evidence.enclosingSymbol(),
+        evidence.importCycles({ limit: 5 }),
+        evidence.fileImporters({ limit: 8 }),
+        evidence.callees({ includeSignatures: true }),
+      ],
+    }),
+  }),
+  defineHandler({
+    id: "arch/no-barrel-file",
+    match: ["lint/performance/noBarrelFile", "oxc/no-barrel-file"],
+    weight: ELEVATED_WEIGHT,
+    plan: (diag) => ({
+      title: "Eliminate internal barrel files by importing declaring modules directly",
+      intent:
+        "Internal barrel `index.ts` re-export files inflate module load graphs, slow tests/dev servers, and frequently introduce circular dependencies between sibling files.",
+      avoid: `Do not disguise a barrel by re-binding imports as \`export const Foo = ImportedFoo\`, copying implementations into the barrel, or silencing with ${resolveLinterMetadata(diag.activeLinters ?? [diag.linter]).inlineIgnoreComment}.`,
+      preferred: `Update the listed file importers to import directly from each symbol's declaring module and remove the internal barrel. If this file is a package's intentional public entry point, exempt it in ${resolveLinterMetadata(diag.activeLinters ?? [diag.linter]).exemptionConfig} instead of contorting the exports.`,
+      remediationHint:
+        "Rewire file importers to import directly from declaring modules, or exempt if this file is a package's public entry point.",
+      evidence: [
+        evidence.enclosingSymbol(),
+        evidence.fileImporters({ limit: 12 }),
+        evidence.callees({ includeSignatures: true }),
+      ],
+    }),
+  }),
+  defineHandler({
+    id: "arch/no-deprecated",
+    match: ["lint/suspicious/noDeprecatedImports", "typescript/no-deprecated"],
+    weight: ELEVATED_WEIGHT,
+    plan: (diag) => ({
+      title: "Migrate away from deprecated symbols using their documented replacement",
+      intent:
+        "Continuing to import or call `@deprecated` APIs spreads obsolete contracts across callers and blocks cleanup of legacy implementations.",
+      avoid: `Do not wrap the deprecated API in a local alias or suppress with ${resolveLinterMetadata(diag.activeLinters ?? [diag.linter]).inlineIgnoreComment}.`,
+      preferred:
+        "Check the `@deprecated` docblock on the outbound callee for the recommended replacement API, update this site to the replacement contract, and verify inbound callers if the signature changes.",
+      remediationHint:
+        "Replace usage of the deprecated symbol with the documented replacement API shown in its callee docblock.",
+      evidence: [
+        evidence.enclosingSymbol(),
+        evidence.callees({ includeSignatures: true, includeDocstrings: true }),
+        evidence.callers({ includeTests: false, includeSnippets: true }),
+      ],
+    }),
+  }),
+  defineHandler({
+    id: "arch/no-private-imports",
+    match: ["lint/correctness/noPrivateImports"],
+    weight: ELEVATED_WEIGHT,
+    plan: (diag) => ({
+      title:
+        "Respect module encapsulation boundaries instead of importing `@private` / `@package` internals",
+      intent:
+        "Importing symbols marked `@private` or `@package` couples consumers to unstabilized internals that can change or break without notice.",
+      avoid: `Do not copy-paste the internal symbol into the caller or silence with ${resolveLinterMetadata(diag.activeLinters ?? [diag.linter]).inlineIgnoreComment}.`,
+      preferred:
+        "Import through the owning module's public entry point or approved contract API; if the capability is genuinely needed across packages, promote a minimal typed public API intentionally.",
+      remediationHint:
+        "Import from the module's public API instead of reaching into `@private` / `@package` internals.",
+      evidence: [
+        evidence.enclosingSymbol(),
+        evidence.callees({ includeSignatures: true, includeDocstrings: true }),
+        evidence.fileImporters({ limit: 6 }),
+      ],
+    }),
+  }),
+  defineHandler({
+    id: "arch/cognitive-complexity",
+    match: ["lint/complexity/noExcessiveCognitiveComplexity", "sonarjs/cognitive-complexity"],
+    weight: ELEVATED_WEIGHT,
+    plan: (diag) => ({
+      title: "Reduce cognitive complexity by flattening control flow before extracting helpers",
+      intent:
+        "Deeply nested branching and multi-level control flow make functions error-prone to modify and expensive to review, especially in high-fan-in symbols.",
+      avoid: `Do not mechanically slice a loop or branch into an arbitrary helper named \`processPart2\` just to duck one point under the limit, raise the linter threshold, or silence with ${resolveLinterMetadata(diag.activeLinters ?? [diag.linter]).inlineIgnoreComment}.`,
+      preferred:
+        "Flatten nesting first using guard clauses, early returns, `continue` in loops, lookup tables, or named boolean predicates. Only extract a helper when it represents a cohesive domain concept with a clear name and typed contract.",
+      remediationHint:
+        "Flatten nesting with early returns, lookup tables, or named predicates first; only extract cohesive domain helpers.",
+      evidence: CALLER_CALLEE_EVIDENCE,
+    }),
+  }),
+]
+
 /**
  * Built-in Splint handler presets for `splint.config.ts`.
  *
@@ -754,5 +854,14 @@ export const presets = {
   antiSlopStrict: (): SplintPreset => ({
     name: "anti-slop-strict",
     handlers: [...TYPESCRIPT_BOUNDARY_HANDLERS, ...ANTI_SLOP_PLUGIN_HANDLERS],
+  }),
+  /**
+   * Cross-file module architecture & maintainability preset (`no-import-cycles`, `no-barrel-file`, `no-deprecated`, `no-private-imports`, and `cognitive-complexity`).
+   *
+   * Composable alongside {@link presets.typescriptBoundary} or {@link presets.antiSlop}, and pairs with `@zacharytamas/splint/configs/architecture` (Biome) and `oxlintConfigs.architecture()` (Oxlint).
+   */
+  architecture: (): SplintPreset => ({
+    name: "architecture",
+    handlers: ARCHITECTURE_HANDLERS,
   }),
 } as const

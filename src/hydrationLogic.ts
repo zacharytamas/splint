@@ -6,6 +6,7 @@ import {
   CallerEdge,
   DEFAULT_NEARBY_TYPE_SCOPES,
   type EdgeConfidence,
+  FileImporterEdge,
   ImportCycle,
   RationaleNote,
   SchemaCandidate,
@@ -64,6 +65,7 @@ export const RawGraphNodeSchema = Schema.Struct({
   startLine: Schema.Int,
   endLine: Schema.Int,
   signature: Schema.optional(Schema.NullOr(Schema.String)),
+  docstring: Schema.optional(Schema.NullOr(Schema.String)),
   isExported: Schema.optional(Schema.Boolean),
 })
 export type RawGraphNode = (typeof RawGraphNodeSchema)["Type"]
@@ -118,6 +120,19 @@ export const RawUnlinkedGroupSchema = Schema.Struct({
   refs: Schema.Array(RawUnlinkedRefSchema),
 })
 export type RawUnlinkedGroup = (typeof RawUnlinkedGroupSchema)["Type"]
+
+export const RawFileImporterSchema = Schema.Struct({
+  filePath: Schema.String,
+  importLine: Schema.NullOr(Schema.Int),
+  importStatement: Schema.NullOr(Schema.String),
+})
+export type RawFileImporter = (typeof RawFileImporterSchema)["Type"]
+
+export const RawFileImportersGroupSchema = Schema.Struct({
+  filePath: Schema.String,
+  importers: Schema.Array(RawFileImporterSchema),
+})
+export type RawFileImportersGroup = (typeof RawFileImportersGroupSchema)["Type"]
 
 export type FileLineReader = (relPath: string) => ReadonlyArray<string> | null
 export interface PackageImportsEntry {
@@ -712,11 +727,96 @@ export const mapCallerRows = (params: {
   }
 }
 
+const MAX_CALLEE_DOCSTRING_LENGTH = 240
+const DEFAULT_FILE_IMPORTER_LIMIT = 10
+const MAX_FILE_IMPORTER_SNIPPETS = 6
+
+export const extractCalleeDocstring = (raw: string | null | undefined): string | null => {
+  if (raw === undefined || raw === null) {
+    return null
+  }
+  const cleanedLines = raw
+    .split(/\r?\n/)
+    .map((line) =>
+      line
+        .replace(/^\s*\/\*\*?|\*\/\s*$/g, "")
+        .replace(/^\s*\*\s?/, "")
+        .trim(),
+    )
+    .filter((line) => line.length > 0)
+  if (cleanedLines.length === 0) {
+    return null
+  }
+  const deprecatedLines = cleanedLines.filter((line) => /@deprecated\b/i.test(line))
+  const selected = deprecatedLines.length > 0 ? deprecatedLines : cleanedLines.slice(0, 2)
+  const joined = selected.join(" ")
+  return joined.length > MAX_CALLEE_DOCSTRING_LENGTH
+    ? `${joined.slice(0, MAX_CALLEE_DOCSTRING_LENGTH - 1)}…`
+    : joined
+}
+
+export const mapFileImporters = (params: {
+  readonly importers: ReadonlyArray<RawFileImporter> | undefined
+  readonly includeTests?: boolean | undefined
+  readonly includeSnippets?: boolean | undefined
+  readonly limit?: number | undefined
+  readonly readFileLines: FileLineReader
+}): {
+  readonly fileImporters: ReadonlyArray<FileImporterEdge>
+  readonly totalFileImporters: number
+  readonly totalTestFileImporters: number
+} => {
+  const entries = params.importers ?? []
+  if (entries.length === 0) {
+    return { fileImporters: [], totalFileImporters: 0, totalTestFileImporters: 0 }
+  }
+  const prod: Array<RawFileImporter> = []
+  const tests: Array<RawFileImporter> = []
+  for (const entry of entries) {
+    if (isTestFilePath(entry.filePath)) {
+      tests.push(entry)
+    } else {
+      prod.push(entry)
+    }
+  }
+  const sortEntries = (a: RawFileImporter, b: RawFileImporter): number =>
+    a.filePath.localeCompare(b.filePath) || (a.importLine ?? 0) - (b.importLine ?? 0)
+  prod.sort(sortEntries)
+  tests.sort(sortEntries)
+
+  const effectiveLimit =
+    params.limit !== undefined && params.limit > 0 ? params.limit : DEFAULT_FILE_IMPORTER_LIMIT
+  const combined = params.includeTests === true ? [...prod, ...tests] : prod
+  const limited = combined.slice(0, effectiveLimit)
+
+  const mapped = limited.map((entry, idx) => {
+    const snippet =
+      params.includeSnippets === true &&
+      idx < MAX_FILE_IMPORTER_SNIPPETS &&
+      entry.importLine !== null
+        ? readCallerSnippet(entry.filePath, entry.importLine, params.readFileLines)
+        : undefined
+    return new FileImporterEdge({
+      filePath: entry.filePath,
+      importLine: entry.importLine,
+      importStatement: entry.importStatement,
+      ...(snippet !== undefined ? { snippet } : {}),
+    })
+  })
+
+  return {
+    fileImporters: mapped,
+    totalFileImporters: prod.length,
+    totalTestFileImporters: tests.length,
+  }
+}
+
 export const mapCalleeRows = (params: {
   readonly rows: ReadonlyArray<RawCallSiteRow>
   readonly selfId: string
   readonly limit?: number | undefined
   readonly includeSignatures?: boolean | undefined
+  readonly includeDocstrings?: boolean | undefined
   readonly scopeToLine: number | null
 }): ReadonlyArray<CalleeEdge> => {
   const out: Array<CalleeEdge> = []
@@ -742,6 +842,9 @@ export const mapCalleeRows = (params: {
       }
     }
 
+    const docstring =
+      params.includeDocstrings === true ? extractCalleeDocstring(row.node.docstring) : undefined
+
     out.push(
       new CalleeEdge({
         symbolName: row.node.name,
@@ -751,6 +854,7 @@ export const mapCalleeRows = (params: {
         callLines,
         relationships,
         signature: params.includeSignatures === false ? null : (row.node.signature ?? null),
+        ...(docstring !== undefined && docstring !== null ? { docstring } : {}),
       }),
     )
   }
@@ -1776,6 +1880,7 @@ export const hydrateLocationContext = (params: {
   readonly callerLimit?: number | undefined
   readonly wantCallees: boolean
   readonly wantCalleeSignatures: boolean
+  readonly wantCalleeDocstrings?: boolean | undefined
   readonly calleeLimit?: number | undefined
   readonly wantNearbyTypes: boolean
   readonly nearbyTypeScopes?: ReadonlyArray<SchemaProximity> | undefined
@@ -1783,9 +1888,14 @@ export const hydrateLocationContext = (params: {
   readonly wantTransitiveCallers?: boolean | undefined
   readonly wantImportCycles?: boolean | undefined
   readonly importCycleLimit?: number | undefined
+  readonly wantFileImporters?: boolean | undefined
+  readonly wantFileImporterTests?: boolean | undefined
+  readonly wantFileImporterSnippets?: boolean | undefined
+  readonly fileImporterLimit?: number | undefined
   readonly impactGraph?: RawImpactGraph | undefined
   readonly unlinkedGroup?: RawUnlinkedGroup | undefined
   readonly allImportCycles?: ReadonlyArray<ReadonlyArray<string>> | undefined
+  readonly fileImporterRows?: ReadonlyArray<RawFileImporter> | undefined
   readonly fileNodes: ReadonlyArray<RawGraphNode>
   readonly callerRows: ReadonlyArray<RawCallSiteRow>
   readonly calleeRows: ReadonlyArray<RawCallSiteRow>
@@ -1831,15 +1941,27 @@ export const hydrateLocationContext = (params: {
   }
 
   let callees: ReadonlyArray<CalleeEdge> = []
-  if (params.wantCallees && enclosingSymbol !== null) {
-    const scopeToLine = PASSIVE_TYPE_KINDS.has(enclosingSymbol.kind) ? params.line : null
-    callees = mapCalleeRows({
-      rows: params.calleeRows,
-      selfId: enclosingSymbol.id,
-      limit: params.calleeLimit,
-      includeSignatures: params.wantCalleeSignatures,
-      scopeToLine,
-    })
+  if (params.wantCallees) {
+    if (enclosingSymbol !== null) {
+      const scopeToLine = PASSIVE_TYPE_KINDS.has(enclosingSymbol.kind) ? params.line : null
+      callees = mapCalleeRows({
+        rows: params.calleeRows,
+        selfId: enclosingSymbol.id,
+        limit: params.calleeLimit,
+        includeSignatures: params.wantCalleeSignatures,
+        includeDocstrings: params.wantCalleeDocstrings,
+        scopeToLine,
+      })
+    } else if (params.calleeRows.length > 0) {
+      callees = mapCalleeRows({
+        rows: params.calleeRows,
+        selfId: "",
+        limit: params.calleeLimit,
+        includeSignatures: params.wantCalleeSignatures,
+        includeDocstrings: params.wantCalleeDocstrings,
+        scopeToLine: params.line,
+      })
+    }
   }
 
   let nearbyTypes: ReadonlyArray<SchemaCandidate> = []
@@ -1905,6 +2027,15 @@ export const hydrateLocationContext = (params: {
         params.importCycleLimit,
       )
     : []
+  const mappedFileImporters = params.wantFileImporters
+    ? mapFileImporters({
+        importers: params.fileImporterRows,
+        includeTests: params.wantFileImporterTests,
+        includeSnippets: params.wantFileImporterSnippets,
+        limit: params.fileImporterLimit,
+        readFileLines: params.readFileLines,
+      })
+    : undefined
 
   return new SymbolContext({
     enclosingSymbol,
@@ -1921,5 +2052,15 @@ export const hydrateLocationContext = (params: {
     totalUnlinkedCallSites: unlinked?.totalUnlinkedCallSites,
     rationaleNotes: nonEmpty(rationaleNotes),
     importCycles: nonEmpty(importCycles),
+    ...(mappedFileImporters !== undefined &&
+    (mappedFileImporters.fileImporters.length > 0 ||
+      mappedFileImporters.totalFileImporters > 0 ||
+      mappedFileImporters.totalTestFileImporters > 0)
+      ? {
+          fileImporters: [...mappedFileImporters.fileImporters],
+          totalFileImporters: mappedFileImporters.totalFileImporters,
+          totalTestFileImporters: mappedFileImporters.totalTestFileImporters,
+        }
+      : {}),
   })
 }

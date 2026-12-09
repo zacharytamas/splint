@@ -1,6 +1,7 @@
 import {
-  type CalleeEdge,
+  CalleeEdge,
   type CallerEdge,
+  type FileImporterEdge,
   formatSymbolDisplayName,
   type HydratedDiagnostic,
   type ImportCycle,
@@ -39,6 +40,9 @@ interface SymbolAccumulator {
   totalUnlinkedCallSites: number
   readonly rationaleByKey: Map<string, RationaleNote>
   readonly importCyclesByKey: Map<string, ImportCycle>
+  readonly fileImportersByKey: Map<string, FileImporterEdge>
+  totalFileImporters: number
+  totalTestFileImporters: number
   readonly referenceKeys: Set<string>
   readonly checklist: Set<string>
   readonly diagnostics: Array<HydratedDiagnostic>
@@ -259,6 +263,9 @@ export const buildSplintReport = (params: {
         totalUnlinkedCallSites: 0,
         rationaleByKey: new Map<string, RationaleNote>(),
         importCyclesByKey: new Map<string, ImportCycle>(),
+        fileImportersByKey: new Map<string, FileImporterEdge>(),
+        totalFileImporters: 0,
+        totalTestFileImporters: 0,
         referenceKeys: new Set<string>(),
         checklist: new Set<string>(),
         diagnostics: [],
@@ -311,8 +318,22 @@ export const buildSplintReport = (params: {
 
     for (const callee of item.context.callees) {
       const calleeKey = `${callee.filePath}:${callee.startLine}:${callee.symbolName}`
-      if (!acc.calleesByKey.has(calleeKey)) {
+      const existing = acc.calleesByKey.get(calleeKey)
+      if (existing === undefined) {
         acc.calleesByKey.set(calleeKey, callee)
+      } else if (
+        (existing.docstring === undefined || existing.docstring === null) &&
+        callee.docstring !== undefined &&
+        callee.docstring !== null
+      ) {
+        acc.calleesByKey.set(
+          calleeKey,
+          new CalleeEdge({
+            ...existing,
+            signature: existing.signature ?? callee.signature,
+            docstring: callee.docstring,
+          }),
+        )
       }
     }
 
@@ -344,6 +365,12 @@ export const buildSplintReport = (params: {
     )
     addUnique(acc.rationaleByKey, ctx.rationaleNotes, (n) => `${n.kind}:${n.tag}:${n.line}`)
     addUnique(acc.importCyclesByKey, ctx.importCycles, (c) => c.files.join("\u0000"))
+    addUnique(acc.fileImportersByKey, ctx.fileImporters, (imp) => imp.filePath)
+    acc.totalFileImporters = Math.max(acc.totalFileImporters, ctx.totalFileImporters ?? 0)
+    acc.totalTestFileImporters = Math.max(
+      acc.totalTestFileImporters,
+      ctx.totalTestFileImporters ?? 0,
+    )
   }
 
   const unsorted = Array.from(buckets.values()).map((acc) => {
@@ -369,6 +396,9 @@ export const buildSplintReport = (params: {
     const unlinkedCallSites = Array.from(acc.unlinkedByKey.values())
     const rationaleNotes = Array.from(acc.rationaleByKey.values())
     const importCycles = Array.from(acc.importCyclesByKey.values())
+    const fileImporters = Array.from(acc.fileImportersByKey.values()).sort((a, b) =>
+      a.filePath.localeCompare(b.filePath),
+    )
     const sortedDiagnostics = [...acc.diagnostics].sort((a, b) => {
       if (a.diagnostic.line !== b.diagnostic.line) {
         return a.diagnostic.line - b.diagnostic.line
@@ -434,6 +464,13 @@ export const buildSplintReport = (params: {
           : undefined,
       rationaleNotes: rationaleNotes.length > 0 ? rationaleNotes : undefined,
       importCycles: importCycles.length > 0 ? importCycles : undefined,
+      fileImporters: fileImporters.length > 0 ? fileImporters : undefined,
+      totalFileImporters:
+        acc.totalFileImporters > 0 || fileImporters.length > 0
+          ? Math.max(acc.totalFileImporters, fileImporters.length)
+          : undefined,
+      totalTestFileImporters:
+        acc.totalTestFileImporters > 0 ? acc.totalTestFileImporters : undefined,
     }
   })
 

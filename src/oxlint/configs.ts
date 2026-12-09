@@ -1,5 +1,5 @@
 /** Built-in Oxlint plugin names enabled by Splint's Oxlint presets. */
-export type OxlintBuiltinPlugin = "eslint" | "typescript"
+export type OxlintBuiltinPlugin = "eslint" | "import" | "oxc" | "typescript"
 
 /**
  * Shareable Oxlint configuration object compatible with `defineConfig({ extends: [...] })` in `oxlint.config.ts`.
@@ -58,6 +58,16 @@ const ANTI_SLOP_CORE_RULES: Readonly<Record<string, "error">> = {
   "anti-slop/no-try-catch-in-effect-gen": "error",
   "anti-slop/no-unknown-returns": "error",
   "anti-slop/no-widen-then-assert": "error",
+}
+
+const ARCHITECTURE_RULES: Readonly<Record<string, "error">> = {
+  "import/no-cycle": "error",
+  "oxc/no-barrel-file": "error",
+}
+
+const ARCHITECTURE_TYPE_AWARE_RULES: Readonly<Record<string, "error">> = {
+  ...ARCHITECTURE_RULES,
+  "typescript/no-deprecated": "error",
 }
 
 /** Package export specifier for Splint's Oxlint JS plugin implementing the 6 core `anti-slop` rules. */
@@ -124,6 +134,25 @@ export const oxlintConfigs = {
         ...TYPESCRIPT_BOUNDARY_RULES,
         ...ANTI_SLOP_CORE_RULES,
       },
+    }
+  },
+  /**
+   * Module-architecture preset (`import/no-cycle`, `oxc/no-barrel-file`, plus `typescript/no-deprecated` when `typeAware: true`).
+   * Pairs with `presets.architecture()` in `splint.config.ts`.
+   *
+   * @param options.typeAware Set to `true` to also enable `typescript/no-deprecated` via `oxlint-tsgolint` (default `false`).
+   */
+  architecture: (options?: { readonly typeAware?: boolean | undefined }): OxlintConfigPreset => {
+    if (options?.typeAware === true) {
+      return {
+        plugins: ["import", "oxc", "typescript"],
+        options: { typeAware: true },
+        rules: { ...ARCHITECTURE_TYPE_AWARE_RULES },
+      }
+    }
+    return {
+      plugins: ["import", "oxc"],
+      rules: { ...ARCHITECTURE_RULES },
     }
   },
 } as const

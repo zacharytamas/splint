@@ -1321,4 +1321,144 @@ describe("end-to-end splint analysis", () => {
         }),
       ).pipe(Effect.provide(LiveLayer)),
   )
+
+  it.live(
+    "hydrates presets.architecture() with live fileImporters, importCycles, and @deprecated callee docstrings",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const path = yield* Path.Path
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-arch-" })
+          yield* fs.makeDirectory(path.join(dir, ".git"), { recursive: true })
+          yield* fs.makeDirectory(path.join(dir, "src"), { recursive: true })
+          yield* fs.makeDirectory(path.join(dir, "tests"), { recursive: true })
+          yield* fs.writeFileString(
+            path.join(dir, "package.json"),
+            JSON.stringify({ name: "arch-fixture", type: "module" }, null, 2),
+          )
+          yield* fs.writeFileString(
+            path.join(dir, "biome.json"),
+            JSON.stringify(
+              {
+                root: true,
+                linter: {
+                  enabled: true,
+                  rules: {
+                    recommended: false,
+                    performance: { noBarrelFile: "error" },
+                    suspicious: {
+                      noImportCycles: "error",
+                      noDeprecatedImports: "error",
+                    },
+                  },
+                },
+              },
+              null,
+              2,
+            ),
+          )
+          const indexModuleUrl = new URL("../dist/index.js", import.meta.url).href
+          yield* fs.writeFileString(
+            path.join(dir, "splint.config.mjs"),
+            [
+              `import { defineConfig, presets } from ${JSON.stringify(indexModuleUrl)}`,
+              "export default defineConfig({",
+              "  presets: [presets.architecture()],",
+              "})",
+            ].join("\n"),
+          )
+          yield* fs.writeFileString(
+            path.join(dir, "src", "legacy.ts"),
+            [
+              "/**",
+              " * Formats an invoice.",
+              " * @deprecated Use formatInvoiceV2 instead.",
+              " */",
+              "export function formatInvoice(id: string): string {",
+              "  return id",
+              "}",
+              "export function formatInvoiceV2(id: string): string {",
+              '  return "v2:" + id',
+              "}",
+            ].join("\n"),
+          )
+          yield* fs.writeFileString(
+            path.join(dir, "src", "index.ts"),
+            'export { formatInvoice, formatInvoiceV2 } from "./legacy.js"\n',
+          )
+          yield* fs.writeFileString(
+            path.join(dir, "src", "consumer.ts"),
+            [
+              'import { formatInvoice } from "./legacy.js"',
+              'import { formatInvoiceV2 } from "./index.js"',
+              "export function render(id: string): string {",
+              "  return formatInvoice(id) + formatInvoiceV2(id)",
+              "}",
+            ].join("\n"),
+          )
+          yield* fs.writeFileString(
+            path.join(dir, "tests", "consumer.test.ts"),
+            [
+              'import { formatInvoiceV2 } from "../src/index.js"',
+              "export const testRef = formatInvoiceV2('1')",
+            ].join("\n"),
+          )
+          yield* fs.writeFileString(
+            path.join(dir, "src", "cycleA.ts"),
+            'import { pingB } from "./cycleB.js"\nexport function pingA(): string { return pingB() }\n',
+          )
+          yield* fs.writeFileString(
+            path.join(dir, "src", "cycleB.ts"),
+            'import { pingA } from "./cycleA.js"\nexport function pingB(): string { return pingA() }\n',
+          )
+
+          const jsonRes = yield* runCliWithStdin(["check", dir, "--format", "json", "--exit-zero"])
+          assert.strictEqual(jsonRes.exitCode, 0)
+          const report = yield* decodeReportJson(jsonRes.stdout)
+
+          // 1. Barrel file (`src/index.ts`) gets File Importers (`src/consumer.ts` + 1 test file)
+          const barrelPacket = report.packets.find(
+            (p) => p.filePath === "src/index.ts" && p.rules.includes("arch/no-barrel-file"),
+          )
+          assert.isDefined(barrelPacket)
+          assert.isTrue(
+            (barrelPacket.fileImporters ?? []).some((imp) => imp.filePath === "src/consumer.ts"),
+          )
+          assert.strictEqual(barrelPacket.totalFileImporters, 1)
+          assert.strictEqual(barrelPacket.totalTestFileImporters, 1)
+
+          // 2. Import cycle (`src/cycleA.ts`) gets Circular Imports + File Importers
+          const cyclePacket = report.packets.find(
+            (p) => p.filePath === "src/cycleA.ts" && p.rules.includes("arch/no-import-cycles"),
+          )
+          assert.isDefined(cyclePacket)
+          assert.isTrue((cyclePacket.importCycles?.length ?? 0) > 0)
+          assert.isTrue(
+            (cyclePacket.fileImporters ?? []).some((imp) => imp.filePath === "src/cycleB.ts"),
+          )
+
+          // 3. Top-level deprecated import (`src/consumer.ts:1`) gets `formatInvoice` callee + `@deprecated` docblock
+          const depPacket = report.packets.find(
+            (p) => p.filePath === "src/consumer.ts" && p.rules.includes("arch/no-deprecated"),
+          )
+          assert.isDefined(depPacket)
+          const depCallee = depPacket.callees.find((c) => c.symbolName === "formatInvoice")
+          assert.isDefined(depCallee)
+          assert.isTrue((depCallee.docstring ?? "").includes("@deprecated Use formatInvoiceV2"))
+
+          // 4. Agent Markdown renders File Importers and callee *Doc:* lines cleanly
+          const mdRes = yield* runCliWithStdin([
+            "check",
+            dir,
+            "--format",
+            "agent-md",
+            "--exit-zero",
+          ])
+          assert.strictEqual(mdRes.exitCode, 0)
+          assert.isTrue(mdRes.stdout.includes("### File Importers (1 (+1 test file))"))
+          assert.isTrue(mdRes.stdout.includes("*Doc:* @deprecated Use formatInvoiceV2 instead."))
+        }),
+      ).pipe(Effect.provide(LiveLayer)),
+  )
 })

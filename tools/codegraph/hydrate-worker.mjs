@@ -94,6 +94,7 @@ function toRawNode(node) {
     startLine: node.startLine,
     endLine: node.endLine,
     signature: node.signature ?? null,
+    docstring: node.docstring ?? null,
     isExported: node.isExported === true,
   }
 }
@@ -438,6 +439,7 @@ async function main() {
     const impactBySymbolId = []
     const unlinkedBySymbolName = []
     let circularDependencies = []
+    const fileImportersByFile = []
     const symbols = []
     const moduleExports = []
     const exampleImporters = []
@@ -498,6 +500,7 @@ async function main() {
         const fetchedCallees = new Map()
         const fetchedImpact = new Map()
         const fetchedUnlinked = new Map()
+        const fileNodesWantingImportCallees = new Set()
         const ensureCallers = (symbolId) => {
           if (!fetchedCallers.has(symbolId)) {
             fetchedCallers.set(symbolId, cg.getCallSites(symbolId, "callers").map(toRawCallSiteRow))
@@ -530,6 +533,12 @@ async function main() {
           const fileNodes = nodesByFile.get(plan.filePath) ?? []
           const enclosingNode = findEnclosingNode(fileNodes, plan.line)
           if (enclosingNode === null) {
+            if (plan.wantCallees) {
+              const fileNode = fileNodes.find((n) => n.kind === "file")
+              if (fileNode !== undefined) {
+                fileNodesWantingImportCallees.add(fileNode.id)
+              }
+            }
             continue
           }
           const symId = enclosingNode.id
@@ -620,6 +629,112 @@ async function main() {
           }
         }
 
+        if (fileNodesWantingImportCallees.size > 0) {
+          const outgoingImportEdges = cg.getOutgoingEdgesFrom(
+            Array.from(fileNodesWantingImportCallees),
+            ["imports"],
+          )
+          const uniqueTargetIds = Array.from(new Set(outgoingImportEdges.map((e) => e.target)))
+          const targetsById =
+            uniqueTargetIds.length > 0 ? cg.getNodesByIds(uniqueTargetIds) : new Map()
+          const edgesByFileAndTarget = new Map()
+          for (const edge of outgoingImportEdges) {
+            const targetNode = targetsById.get(edge.target)
+            if (targetNode === undefined || targetNode.kind === "file") {
+              continue
+            }
+            let byTarget = edgesByFileAndTarget.get(edge.source)
+            if (byTarget === undefined) {
+              byTarget = new Map()
+              edgesByFileAndTarget.set(edge.source, byTarget)
+            }
+            let entry = byTarget.get(targetNode.id)
+            if (entry === undefined) {
+              entry = { node: targetNode, edges: [] }
+              byTarget.set(targetNode.id, entry)
+            }
+            entry.edges.push(edge)
+          }
+          for (const [fileNodeId, byTarget] of edgesByFileAndTarget) {
+            if (!fetchedCallees.has(fileNodeId)) {
+              fetchedCallees.set(fileNodeId, Array.from(byTarget.values()).map(toRawCallSiteRow))
+            }
+          }
+        }
+
+        const filesWantingImporters = Array.from(
+          new Set(locationPlans.filter((p) => p.wantFileImporters === true).map((p) => p.filePath)),
+        )
+        if (filesWantingImporters.length > 0) {
+          const wantedSet = new Set(filesWantingImporters)
+          const importerPairsByTarget = new Map()
+          for (const pair of cg.getFileImportPairs()) {
+            if (!wantedSet.has(pair.target) || pair.source === pair.target) {
+              continue
+            }
+            let sources = importerPairsByTarget.get(pair.target)
+            if (sources === undefined) {
+              sources = new Set()
+              importerPairsByTarget.set(pair.target, sources)
+            }
+            sources.add(pair.source)
+          }
+
+          const targetFileNodes = cg.getFileNodes(filesWantingImporters)
+          const targetPathById = new Map(targetFileNodes.map((n) => [n.id, n.filePath]))
+          const incomingImportEdges =
+            targetFileNodes.length > 0
+              ? cg.getIncomingEdgesTo(
+                  targetFileNodes.map((n) => n.id),
+                  ["imports"],
+                )
+              : []
+          const sourceIds = Array.from(new Set(incomingImportEdges.map((e) => e.source)))
+          const sourceNodesById = sourceIds.length > 0 ? cg.getNodesByIds(sourceIds) : new Map()
+          const lineByTargetAndSource = new Map()
+          for (const edge of incomingImportEdges) {
+            const targetPath = targetPathById.get(edge.target)
+            const sourceNode = sourceNodesById.get(edge.source)
+            if (targetPath === undefined || sourceNode === undefined) {
+              continue
+            }
+            if (sourceNode.filePath === targetPath) {
+              continue
+            }
+            let sources = importerPairsByTarget.get(targetPath)
+            if (sources === undefined) {
+              sources = new Set()
+              importerPairsByTarget.set(targetPath, sources)
+            }
+            sources.add(sourceNode.filePath)
+            if (Number.isInteger(edge.line)) {
+              const pairKey = `${targetPath}\u0000${sourceNode.filePath}`
+              const prev = lineByTargetAndSource.get(pairKey)
+              if (prev === undefined || edge.line < prev) {
+                lineByTargetAndSource.set(pairKey, edge.line)
+              }
+            }
+          }
+
+          for (const targetFilePath of filesWantingImporters) {
+            const sources = Array.from(importerPairsByTarget.get(targetFilePath) ?? []).sort()
+            const importers = sources.map((sourceFilePath) => {
+              const importLine =
+                lineByTargetAndSource.get(`${targetFilePath}\u0000${sourceFilePath}`) ?? null
+              const rawLine =
+                importLine !== null ? readWorkerFileLine(sourceFilePath, importLine) : undefined
+              const importStatement =
+                rawLine !== undefined && rawLine.trim().length > 0 ? rawLine.trim() : null
+              return {
+                filePath: sourceFilePath,
+                importLine,
+                importStatement,
+              }
+            })
+            fileImportersByFile.push({ filePath: targetFilePath, importers })
+          }
+        }
+
         for (const [symbolId, rows] of fetchedCallers) {
           callersBySymbolId.push({ symbolId, rows })
         }
@@ -678,6 +793,7 @@ async function main() {
         impactBySymbolId,
         unlinkedBySymbolName,
         circularDependencies,
+        fileImportersByFile,
         sharedEvidence: {
           symbols,
           moduleExports,

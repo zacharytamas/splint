@@ -9,10 +9,11 @@ Every built-in Splint handler preset matches **both Biome and Oxlint rule IDs** 
 | `presets.typescriptBoundary()` _(default)_ | `@zacharytamas/splint/configs/typescript-boundary` | `oxlintConfigs.typescriptBoundary()` or `oxlintConfigs.typeAware()` | 25 TypeScript boundary handlers                 |
 | `presets.antiSlop()`                       | `@zacharytamas/splint/configs/anti-slop`           | `oxlintConfigs.antiSlop()` (or `{ typeAware: true }`)               | `typescriptBoundary` + 6 core `anti-slop` rules |
 | `presets.antiSlopStrict()`                 | `@zacharytamas/splint/configs/anti-slop-strict`    | _(Biome GritQL only for the 9 strict rules)_                        | `antiSlop` + 9 strict syntax heuristics         |
+| `presets.architecture()` _(composable)_    | `@zacharytamas/splint/configs/architecture`        | `oxlintConfigs.architecture()` (or `{ typeAware: true }`)           | 5 cross-file module architecture handlers       |
 
 ### Why Biome & Oxlint Import Specifiers Differ
 
-- **Biome 2.6+** resolves `"extends": ["@zacharytamas/splint/configs/anti-slop"]` and `"plugins": ["@zacharytamas/splint/presets/anti-slop"]` natively through [`biome-manifest.json`](../biome-manifest.json) (exported as `./biome` in `package.json`). Direct JSON paths are also exported as `@zacharytamas/splint/biome/anti-slop`, `@zacharytamas/splint/biome/anti-slop-strict`, and `@zacharytamas/splint/biome/typescript-boundary`.
+- **Biome 2.6+** resolves `"extends": ["@zacharytamas/splint/configs/anti-slop"]` and `"plugins": ["@zacharytamas/splint/presets/anti-slop"]` natively through [`biome-manifest.json`](../biome-manifest.json) (exported as `./biome` in `package.json`). Direct JSON paths are also exported as `@zacharytamas/splint/biome/anti-slop`, `@zacharytamas/splint/biome/anti-slop-strict`, `@zacharytamas/splint/biome/architecture`, and `@zacharytamas/splint/biome/typescript-boundary`.
 - **Oxlint TypeScript config (`oxlint.config.ts`)** imports typed builders directly from `@zacharytamas/splint/oxlint/configs` (`oxlintConfigs.antiSlop()`, etc.) and loads the JS plugin via `@zacharytamas/splint/oxlint/plugin`.
 - **Oxlint JSON config (`.oxlintrc.json`)** resolves `"extends"` entries as file paths relative to `.oxlintrc.json` rather than Node `package.json` `"exports"`, so JSON configs reference `./node_modules/@zacharytamas/splint/tools/oxlint/anti-slop.json` (while `jsPlugins` resolves `@zacharytamas/splint/oxlint/plugin` via Node module resolution).
 
@@ -82,3 +83,17 @@ Optional stricter syntax heuristics for codebases that want maximum boundary dis
 | `anti-slop/no-unknown-type-aliases`            | `@zacharytamas/splint/no-unknown-type-aliases`            |      1 | Enclosing, Callers, Callees                            | Type aliases hiding `unknown` (`type Payload = unknown`)                     |
 | `anti-slop/no-conditional-empty-object-spread` | `@zacharytamas/splint/no-conditional-empty-object-spread` |      1 | Enclosing                                              | `...(cond ? { k } : {})` conditional spreads                                 |
 | `anti-slop/no-shape-in-symbol-names`           | `@zacharytamas/splint/no-shape-in-symbol-names`           |    0.5 | Enclosing, Callers                                     | Generic `*Shape` structural placeholder names                                |
+
+---
+
+## `presets.architecture()` (5 Cross-File Architecture Handlers)
+
+Composable alongside `presets.typescriptBoundary()` or `presets.antiSlop()` (`presets: [presets.antiSlop(), presets.architecture()]`):
+
+| Handler ID                  | Biome Category                                   | Oxlint Rule(s)                                            | Oxlint Type-Aware? | Weight | Evidence Fetched                                           |
+| --------------------------- | ------------------------------------------------ | --------------------------------------------------------- | ------------------ | -----: | ---------------------------------------------------------- |
+| `arch/no-import-cycles`     | `lint/suspicious/noImportCycles`                 | `import/no-cycle`                                         | No                 |      3 | Enclosing, ImportCycles, FileImporters, Callees            |
+| `arch/no-barrel-file`       | `lint/performance/noBarrelFile`                  | `oxc/no-barrel-file`                                      | No                 |      2 | Enclosing, FileImporters, Callees                          |
+| `arch/no-deprecated`        | `lint/suspicious/noDeprecatedImports`            | `typescript/no-deprecated`                                | Yes                |      2 | Enclosing, Callees (with `@deprecated` docblocks), Callers |
+| `arch/no-private-imports`   | `lint/correctness/noPrivateImports`              | —                                                         | —                  |      2 | Enclosing, Callees (with docblocks), FileImporters         |
+| `arch/cognitive-complexity` | `lint/complexity/noExcessiveCognitiveComplexity` | _(matches `sonarjs/cognitive-complexity` when installed)_ | No                 |      2 | Enclosing, Callers, Callees                                |

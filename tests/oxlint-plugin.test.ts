@@ -651,12 +651,24 @@ describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
       const antiSlopJson = yield* decodePresetFile(
         yield* fs.readFileString(path.join(oxlintDir, "anti-slop.json")),
       )
+      const architectureJson = yield* decodePresetFile(
+        yield* fs.readFileString(path.join(oxlintDir, "architecture.json")),
+      )
 
       assert.deepStrictEqual(boundaryJson, oxlintConfigs.typescriptBoundary())
       assert.deepStrictEqual(typeAwareJson, oxlintConfigs.typeAware())
       assert.deepStrictEqual(antiSlopJson, oxlintConfigs.antiSlop())
+      assert.deepStrictEqual(architectureJson, oxlintConfigs.architecture())
       assert.deepStrictEqual(boundaryJson.plugins, ["eslint", "typescript"])
       assert.deepStrictEqual(antiSlopJson.jsPlugins, [OXLINT_ANTI_SLOP_PLUGIN_SPECIFIER])
+      assert.deepStrictEqual(architectureJson.plugins, ["import", "oxc"])
+      assert.strictEqual(architectureJson.rules["import/no-cycle"], "error")
+      assert.strictEqual(architectureJson.rules["oxc/no-barrel-file"], "error")
+
+      const archTypeAware = oxlintConfigs.architecture({ typeAware: true })
+      assert.deepStrictEqual(archTypeAware.plugins, ["import", "oxc", "typescript"])
+      assert.strictEqual(archTypeAware.options?.typeAware, true)
+      assert.strictEqual(archTypeAware.rules["typescript/no-deprecated"], "error")
 
       assert.strictEqual(boundaryJson.rules["typescript/ban-ts-comment"], "error")
       assert.strictEqual(boundaryJson.rules["eslint/preserve-caught-error"], "error")
@@ -674,7 +686,7 @@ describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
 
       // Verify compile-time assignability to Oxlint's mutable, literal-constrained `OxlintConfig` contract
       interface OxlintDefineConfigContract {
-        plugins?: Array<"eslint" | "typescript" | "unicorn">
+        plugins?: Array<"eslint" | "import" | "oxc" | "typescript" | "unicorn">
         jsPlugins?: Array<string | { name: string; specifier: string }>
         options?: { typeAware?: boolean }
         rules?: Record<string, "error" | "warn" | "off">
@@ -685,9 +697,11 @@ describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
           oxlintConfigs.typescriptBoundary(),
           oxlintConfigs.typeAware(),
           oxlintConfigs.antiSlop(),
+          oxlintConfigs.architecture(),
+          oxlintConfigs.architecture({ typeAware: true }),
         ],
       }
-      assert.strictEqual(configExample.extends?.length, 3)
+      assert.strictEqual(configExample.extends?.length, 5)
     }).pipe(Effect.provide(NodeServices.layer)),
   )
 

@@ -48,7 +48,7 @@ const padLeft = (value: string, width: number): string =>
 const formatRulesShort = (rules: ReadonlyArray<string>): string =>
   rules
     .map((rule) =>
-      rule.replace(/^(?:anti-slop|biome|oxlint|ts|typescript|eslint|lint\/[a-z]+)\//, ""),
+      rule.replace(/^(?:anti-slop|arch|biome|oxlint|ts|typescript|eslint|lint\/[a-z]+)\//, ""),
     )
     .join(", ")
 
@@ -443,6 +443,35 @@ const renderPacketMarkdown = (
     lines.push("")
   }
 
+  const fileImporters = packet.fileImporters ?? []
+  const totalFileImporters = packet.totalFileImporters ?? fileImporters.length
+  const totalTestFileImporters = packet.totalTestFileImporters ?? 0
+  if (fileImporters.length > 0 || totalTestFileImporters > 0) {
+    const testSuffix =
+      totalTestFileImporters > 0
+        ? ` (+${totalTestFileImporters} test file${totalTestFileImporters === 1 ? "" : "s"})`
+        : ""
+    lines.push(`### File Importers (${totalFileImporters}${testSuffix})`)
+    if (fileImporters.length === 0) {
+      lines.push("- None (0 indexed production importers).")
+    } else {
+      for (const imp of fileImporters) {
+        const loc = imp.importLine !== null ? `:${imp.importLine}` : ""
+        const stmt = imp.importStatement !== null ? ` — \`${imp.importStatement}\`` : ""
+        lines.push(`- \`${imp.filePath}${loc}\`${stmt}`)
+        if (imp.snippet !== undefined && imp.snippet !== null) {
+          lines.push(...renderFencedCode(imp.snippet, "ts", "  "))
+        }
+      }
+      if (totalFileImporters > fileImporters.length) {
+        lines.push(
+          `- *Showing ${fileImporters.length} of ${totalFileImporters} production importers.*`,
+        )
+      }
+    }
+    lines.push("")
+  }
+
   if (packet.sourceSnippet !== null) {
     lines.push("### Offending Source")
     lines.push(...renderFencedCode(packet.sourceSnippet, "ts"))
@@ -510,6 +539,9 @@ const renderPacketMarkdown = (
       lines.push(
         `- \`${callee.symbolName}\` (${callee.kind}, ${rel}) in \`${callee.filePath}:${callee.startLine}\`${sig}`,
       )
+      if (callee.docstring !== undefined && callee.docstring !== null) {
+        lines.push(`  - *Doc:* ${callee.docstring}`)
+      }
     }
     lines.push("")
   }

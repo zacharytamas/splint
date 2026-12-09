@@ -120,6 +120,16 @@ export class ImportCycle extends Schema.Class<ImportCycle, { readonly brand: uni
   files: Schema.Array(Schema.String),
 }) {}
 
+export class FileImporterEdge extends Schema.Class<
+  FileImporterEdge,
+  { readonly brand: unique symbol }
+>("splint/domain/FileImporterEdge")({
+  filePath: Schema.String,
+  importLine: Schema.NullOr(Schema.Int),
+  importStatement: Schema.NullOr(Schema.String),
+  snippet: Schema.optional(Schema.NullOr(Schema.String)),
+}) {}
+
 export class CalleeEdge extends Schema.Class<CalleeEdge, { readonly brand: unique symbol }>(
   "splint/domain/CalleeEdge",
 )({
@@ -130,6 +140,7 @@ export class CalleeEdge extends Schema.Class<CalleeEdge, { readonly brand: uniqu
   callLines: Schema.Array(Schema.Int),
   relationships: Schema.Array(Schema.String),
   signature: Schema.NullOr(Schema.String),
+  docstring: Schema.optional(Schema.NullOr(Schema.String)),
 }) {}
 
 export const SchemaProximity = Schema.Literals([
@@ -267,6 +278,9 @@ export class SymbolContext extends Schema.Class<SymbolContext, { readonly brand:
   totalUnlinkedCallSites: Schema.optional(Schema.Int),
   rationaleNotes: Schema.optional(Schema.Array(RationaleNote)),
   importCycles: Schema.optional(Schema.Array(ImportCycle)),
+  fileImporters: Schema.optional(Schema.Array(FileImporterEdge)),
+  totalFileImporters: Schema.optional(Schema.Int),
+  totalTestFileImporters: Schema.optional(Schema.Int),
 }) {}
 
 export class RuleGuideEntry extends Schema.Class<RuleGuideEntry, { readonly brand: unique symbol }>(
@@ -329,6 +343,9 @@ export class RankedSymbolPacket extends Schema.Class<
   unlinkedCallSiteCount: Schema.optional(Schema.Int),
   rationaleNotes: Schema.optional(Schema.Array(RationaleNote)),
   importCycles: Schema.optional(Schema.Array(ImportCycle)),
+  fileImporters: Schema.optional(Schema.Array(FileImporterEdge)),
+  totalFileImporters: Schema.optional(Schema.Int),
+  totalTestFileImporters: Schema.optional(Schema.Int),
 }) {}
 
 export class IndexSummary extends Schema.Class<IndexSummary, { readonly brand: unique symbol }>(

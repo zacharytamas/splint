@@ -16,6 +16,7 @@ import {
   hydrateLocationContext,
   isSchemaOrTypeNode,
   RawCallSiteRowSchema,
+  RawFileImportersGroupSchema,
   type RawGraphNode,
   RawGraphNodeSchema,
   RawImpactGraphSchema,
@@ -55,6 +56,7 @@ const WorkerResponseSchema = Schema.Struct({
   impactBySymbolId: Schema.Array(RawImpactGraphSchema),
   unlinkedBySymbolName: Schema.Array(RawUnlinkedGroupSchema),
   circularDependencies: Schema.Array(Schema.Array(Schema.String)),
+  fileImportersByFile: Schema.optional(Schema.Array(RawFileImportersGroupSchema)),
   sharedEvidence: SharedEvidence,
 })
 
@@ -81,6 +83,7 @@ export interface LocationHydrationPlan {
   readonly callerLimit?: number | undefined
   readonly wantCallees: boolean
   readonly wantCalleeSignatures?: boolean | undefined
+  readonly wantCalleeDocstrings?: boolean | undefined
   readonly calleeLimit?: number | undefined
   readonly wantNearbyTypes: boolean
   readonly nearbyTypeScopes?: ReadonlyArray<SchemaProximity> | undefined
@@ -88,6 +91,10 @@ export interface LocationHydrationPlan {
   readonly wantTransitiveCallers?: boolean | undefined
   readonly wantImportCycles?: boolean | undefined
   readonly importCycleLimit?: number | undefined
+  readonly wantFileImporters?: boolean | undefined
+  readonly wantFileImporterTests?: boolean | undefined
+  readonly wantFileImporterSnippets?: boolean | undefined
+  readonly fileImporterLimit?: number | undefined
 }
 
 export interface SymbolRefRequest {
@@ -308,6 +315,11 @@ export class CodeGraphService extends Context.Service<
           const unlinkedByName = new Map(
             decoded.unlinkedBySymbolName.map((entry) => [entry.symbolName, entry] as const),
           )
+          const fileImportersByFile = new Map(
+            (decoded.fileImportersByFile ?? []).map(
+              (entry) => [entry.filePath, entry.importers] as const,
+            ),
+          )
 
           const knownFileStems = new Map<string, string>()
           for (const trackedPath of decoded.trackedFiles) {
@@ -335,6 +347,8 @@ export class CodeGraphService extends Context.Service<
               readFileLines(plan.filePath),
             )
             const symId = enclosing?.id ?? null
+            const fileNodeId =
+              symId === null ? (fileNodes.find((n) => n.kind === "file")?.id ?? null) : null
             const unlinkedLookupName = resolveUnlinkedLookupName(enclosing)
             const context = hydrateLocationContext({
               filePath: plan.filePath,
@@ -344,6 +358,7 @@ export class CodeGraphService extends Context.Service<
               callerLimit: plan.callerLimit,
               wantCallees: plan.wantCallees,
               wantCalleeSignatures: plan.wantCalleeSignatures !== false,
+              wantCalleeDocstrings: plan.wantCalleeDocstrings === true,
               calleeLimit: plan.calleeLimit,
               wantNearbyTypes: plan.wantNearbyTypes,
               nearbyTypeScopes: plan.nearbyTypeScopes,
@@ -351,13 +366,23 @@ export class CodeGraphService extends Context.Service<
               wantTransitiveCallers: plan.wantTransitiveCallers,
               wantImportCycles: plan.wantImportCycles,
               importCycleLimit: plan.importCycleLimit,
+              wantFileImporters: plan.wantFileImporters,
+              wantFileImporterTests: plan.wantFileImporterTests,
+              wantFileImporterSnippets: plan.wantFileImporterSnippets,
+              fileImporterLimit: plan.fileImporterLimit,
               impactGraph: symId !== null ? impactBySym.get(symId) : undefined,
               unlinkedGroup:
                 unlinkedLookupName !== null ? unlinkedByName.get(unlinkedLookupName) : undefined,
               allImportCycles: decoded.circularDependencies,
+              fileImporterRows: fileImportersByFile.get(plan.filePath),
               fileNodes,
               callerRows: symId !== null ? (callersBySym.get(symId) ?? []) : [],
-              calleeRows: symId !== null ? (calleesBySym.get(symId) ?? []) : [],
+              calleeRows:
+                symId !== null
+                  ? (calleesBySym.get(symId) ?? [])
+                  : fileNodeId !== null
+                    ? (calleesBySym.get(fileNodeId) ?? [])
+                    : [],
               callerCalleesByNodeId: calleesBySym,
               baseSchemaNodes,
               importedFiles: importedByFile.get(plan.filePath) ?? new Set<string>(),
@@ -420,14 +445,24 @@ export const MockCodeGraphLayer = (fixture: MockCodeGraphFixture): Layer.Layer<C
                   ? allCallers.slice(0, plan.callerLimit)
                   : allCallers
               const allCallees = plan.wantCallees ? [...matched.callees] : []
-              const mappedCallees =
-                plan.wantCalleeSignatures === false
-                  ? allCallees.map((c) => new CalleeEdge({ ...c, signature: null }))
-                  : allCallees
+              const mappedCallees = allCallees.map(
+                (c) =>
+                  new CalleeEdge({
+                    ...c,
+                    signature: plan.wantCalleeSignatures === false ? null : c.signature,
+                    docstring: plan.wantCalleeDocstrings === true ? c.docstring : undefined,
+                  }),
+              )
               const cappedCallees =
                 plan.calleeLimit !== undefined && plan.calleeLimit > 0
                   ? mappedCallees.slice(0, plan.calleeLimit)
                   : mappedCallees
+              const allFileImporters =
+                plan.wantFileImporters === true ? [...(matched.fileImporters ?? [])] : []
+              const cappedFileImporters =
+                plan.fileImporterLimit !== undefined && plan.fileImporterLimit > 0
+                  ? allFileImporters.slice(0, plan.fileImporterLimit)
+                  : allFileImporters
               contexts.set(
                 plan.key,
                 new SymbolContext({
@@ -451,6 +486,17 @@ export const MockCodeGraphLayer = (fixture: MockCodeGraphFixture): Layer.Layer<C
                     : {}),
                   rationaleNotes: matched.rationaleNotes,
                   importCycles: plan.wantImportCycles === true ? matched.importCycles : undefined,
+                  ...(plan.wantFileImporters === true &&
+                  (cappedFileImporters.length > 0 ||
+                    (matched.totalFileImporters ?? 0) > 0 ||
+                    (matched.totalTestFileImporters ?? 0) > 0)
+                    ? {
+                        fileImporters: cappedFileImporters,
+                        totalFileImporters:
+                          matched.totalFileImporters ?? cappedFileImporters.length,
+                        totalTestFileImporters: matched.totalTestFileImporters ?? 0,
+                      }
+                    : {}),
                 }),
               )
             } else {
