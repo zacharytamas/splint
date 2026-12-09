@@ -994,9 +994,63 @@ const addAllowedBinding = (map: Map<string, Set<string>>, stem: string, binding:
   }
 }
 
+const WILDCARD_ALL = "*"
+const WILDCARD_NAMED_ONLY = "*-no-default"
+const isWildcardBinding = (binding: string): boolean =>
+  binding === WILDCARD_ALL || binding === WILDCARD_NAMED_ONLY
+
 const LOCAL_NAMED_EXPORT_DECL_RE =
   /\bexport\s+(?:declare\s+)?(?:async\s+)?(?:function|class|const|let|var|enum|interface|type|namespace)\s+([A-Za-z_$][A-Za-z0-9_$]*)\b/g
 const LOCAL_EXPORT_LIST_RE = /\bexport\s+(?:type\s+)?\{([^}]*)\}(?!\s*from\b)/g
+const LOCAL_EXPORT_DEFAULT_IDENT_RE =
+  /\bexport\s+default\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:;|$|\n)/g
+const LOCAL_RELATIVE_IMPORT_RE = /\bimport\s+(?:type\s+)?([^;]*?)\s+from\s*["'](\.[^"']+)["']/g
+
+const parseLocalRelativeImports = (
+  cleanedSource: string,
+  baseDir: string,
+): ReadonlyMap<string, { readonly nextStem: string; readonly binding: string }> => {
+  const localImports = new Map<string, { readonly nextStem: string; readonly binding: string }>()
+  for (const match of cleanedSource.matchAll(LOCAL_RELATIVE_IMPORT_RE)) {
+    const clause = match[1]?.trim()
+    const nextSpec = match[2]
+    if (clause === undefined || clause.length === 0 || nextSpec === undefined) {
+      continue
+    }
+    const nextStem = stripScriptExtension(normalizeRelativeJoin(baseDir, nextSpec))
+    const braceMatch = /\{([^}]*)\}/.exec(clause)
+    if (braceMatch !== null) {
+      const body = braceMatch[1] ?? ""
+      for (const rawEntry of body.split(",")) {
+        const specMatch = REEXPORT_SPECIFIER_RE.exec(rawEntry)
+        const importedName = specMatch?.[1]
+        if (importedName === undefined) {
+          continue
+        }
+        const localName = specMatch?.[2] ?? importedName
+        localImports.set(localName, { nextStem, binding: importedName })
+      }
+      const beforeBrace = clause.slice(0, braceMatch.index).replace(/,\s*$/, "").trim()
+      if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(beforeBrace)) {
+        localImports.set(beforeBrace, { nextStem, binding: "default" })
+      }
+      continue
+    }
+    const starMatch = /\*\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)$/.exec(clause)
+    if (starMatch?.[1] !== undefined) {
+      localImports.set(starMatch[1], { nextStem, binding: WILDCARD_ALL })
+      const beforeStar = clause.slice(0, starMatch.index).replace(/,\s*$/, "").trim()
+      if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(beforeStar)) {
+        localImports.set(beforeStar, { nextStem, binding: "default" })
+      }
+      continue
+    }
+    if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(clause)) {
+      localImports.set(clause, { nextStem, binding: "default" })
+    }
+  }
+  return localImports
+}
 
 const resolveRelativeImportTargetBindings = (params: {
   readonly importerFilePath: string
@@ -1039,12 +1093,25 @@ const resolveRelativeImportTargetBindings = (params: {
       .replace(/\/\*[\s\S]*?\*\//g, " ")
       .replace(/\/\/.*$/gm, " ")
     const baseDir = dirnamePosix(resolved.filePath)
+    const localImports = parseLocalRelativeImports(cleaned, baseDir)
 
     const explicitExports = new Set<string>()
     for (const match of cleaned.matchAll(LOCAL_NAMED_EXPORT_DECL_RE)) {
       const name = match[1]
       if (name !== undefined) {
         explicitExports.add(name)
+      }
+    }
+    for (const match of cleaned.matchAll(LOCAL_EXPORT_DEFAULT_IDENT_RE)) {
+      const localName = match[1]
+      if (
+        localName !== undefined &&
+        (current.binding === "default" || current.binding === WILDCARD_ALL)
+      ) {
+        const imported = localImports.get(localName)
+        if (imported !== undefined) {
+          enqueue(imported.nextStem, imported.binding, current.depth + 1)
+        }
       }
     }
     for (const match of cleaned.matchAll(LOCAL_EXPORT_LIST_RE)) {
@@ -1058,8 +1125,17 @@ const resolveRelativeImportTargetBindings = (params: {
         if (originalName !== undefined) {
           const exportedName = specMatch?.[2] ?? originalName
           explicitExports.add(exportedName)
-          if (current.binding === "*" || exportedName === current.binding) {
-            addAllowedBinding(allowedBindingsByStem, current.stem, originalName)
+          const matchesRequested =
+            exportedName === current.binding ||
+            current.binding === WILDCARD_ALL ||
+            (current.binding === WILDCARD_NAMED_ONLY && exportedName !== "default")
+          if (matchesRequested) {
+            const imported = localImports.get(originalName)
+            if (imported !== undefined) {
+              enqueue(imported.nextStem, imported.binding, current.depth + 1)
+            } else {
+              addAllowedBinding(allowedBindingsByStem, current.stem, originalName)
+            }
           }
         }
       }
@@ -1078,8 +1154,8 @@ const resolveRelativeImportTargetBindings = (params: {
       if (clause.startsWith("*")) {
         if (starAlias !== undefined) {
           explicitExports.add(starAlias)
-          if (current.binding === starAlias) {
-            enqueue(nextStem, "*", current.depth + 1)
+          if (current.binding === starAlias || isWildcardBinding(current.binding)) {
+            enqueue(nextStem, WILDCARD_ALL, current.depth + 1)
           }
         } else {
           starReexportStems.push(nextStem)
@@ -1097,7 +1173,11 @@ const resolveRelativeImportTargetBindings = (params: {
         }
         const exportedName = specMatch?.[2] ?? originalName
         explicitExports.add(exportedName)
-        if (current.binding === "*" || exportedName === current.binding) {
+        const matchesRequested =
+          exportedName === current.binding ||
+          current.binding === WILDCARD_ALL ||
+          (current.binding === WILDCARD_NAMED_ONLY && exportedName !== "default")
+        if (matchesRequested) {
           enqueue(nextStem, originalName, current.depth + 1)
         }
       }
@@ -1105,10 +1185,13 @@ const resolveRelativeImportTargetBindings = (params: {
 
     if (
       current.binding !== "default" &&
-      (current.binding === "*" || !explicitExports.has(current.binding))
+      (isWildcardBinding(current.binding) || !explicitExports.has(current.binding))
     ) {
+      const forwardedBinding = isWildcardBinding(current.binding)
+        ? WILDCARD_NAMED_ONLY
+        : current.binding
       for (const nextStem of starReexportStems) {
-        enqueue(nextStem, current.binding, current.depth + 1)
+        enqueue(nextStem, forwardedBinding, current.depth + 1)
       }
     }
   }
@@ -1157,9 +1240,10 @@ const filterLinelessRowsForStatement = (params: {
     const wantsDefaultOrNamespace =
       params.allowDefaultFallback && DEFAULT_OR_NAMESPACE_IMPORT_RE.test(params.spanText)
     if (wantsDefaultOrNamespace) {
-      requestedBindings.add("default")
       if (/\*\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*/.test(params.spanText)) {
-        requestedBindings.add("*")
+        requestedBindings.add(WILDCARD_ALL)
+      } else {
+        requestedBindings.add("default")
       }
     }
     if (requestedBindings.size === 0) {
@@ -1183,7 +1267,14 @@ const filterLinelessRowsForStatement = (params: {
       if (allowedNames === undefined) {
         continue
       }
-      if (allowedNames.has("*") || allowedNames.has(row.node.name)) {
+      if (allowedNames.has(WILDCARD_ALL) || allowedNames.has(row.node.name)) {
+        namedMatches.push(row)
+        continue
+      }
+      if (
+        allowedNames.has(WILDCARD_NAMED_ONLY) &&
+        isDefaultExportedSymbol(row, params.readFileLines) !== true
+      ) {
         namedMatches.push(row)
         continue
       }

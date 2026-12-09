@@ -2047,6 +2047,107 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
           ["legacyImpl"],
         )
         assert.strictEqual(localAliasCtx.callees[0]?.docstring, "@deprecated Use modernImpl.")
+
+        // 13. Import-then-export barrel (`import { original as local } from "./a.js"; export { local as legacy }`)
+        // follows the imported binding to its original module declaration.
+        const importThenExportOrigin = node({
+          id: "fn:originalTarget",
+          name: "original",
+          kind: "function",
+          filePath: "src/origin.ts",
+          startLine: 1,
+          endLine: 3,
+          docstring: "@deprecated Use v3.",
+        })
+        const importThenExportFiles = new Map<string, ReadonlyArray<string>>([
+          ["src/consumer.ts", ['import { legacy } from "./barrel.js"']],
+          [
+            "src/barrel.ts",
+            ['import { original as local } from "./origin.js"', "export { local as legacy }"],
+          ],
+        ])
+        const importThenExportCtx = hydrateLocationContext({
+          filePath: "src/consumer.ts",
+          line: 1,
+          wantCallers: false,
+          wantCallerSnippets: false,
+          wantCallees: true,
+          wantCalleeSignatures: true,
+          wantCalleeDocstrings: true,
+          wantNearbyTypes: false,
+          fileNodes: [],
+          callerRows: [],
+          calleeRows: [{ node: importThenExportOrigin, edges: [{ kind: "imports" }] }],
+          callerCalleesByNodeId: new Map(),
+          baseSchemaNodes: [],
+          importedFiles: new Set(),
+          readFileLines: (fp) => importThenExportFiles.get(fp) ?? null,
+        })
+        assert.deepStrictEqual(
+          importThenExportCtx.callees.map((c) => c.symbolName),
+          ["original"],
+        )
+
+        // 14. Namespace import through a star re-export barrel excludes default exports from
+        // the re-exported module per ESM semantics.
+        const starTargetDefault = node({
+          id: "fn:starDefault",
+          name: "starDefault",
+          kind: "function",
+          filePath: "src/star-mod.ts",
+          startLine: 1,
+          endLine: 3,
+          docstring: "@deprecated Default not re-exported by export *.",
+        })
+        const starTargetNamed = node({
+          id: "fn:starNamed",
+          name: "starNamed",
+          kind: "function",
+          filePath: "src/star-mod.ts",
+          startLine: 4,
+          endLine: 6,
+          docstring: "@deprecated Use starNamedV2.",
+        })
+        const starNsFiles = new Map<string, ReadonlyArray<string>>([
+          [
+            "src/consumer.ts",
+            ['import * as ns from "./star-barrel.js"', 'import def from "./star-mod.js"'],
+          ],
+          ["src/star-barrel.ts", ['export * from "./star-mod.js"']],
+          [
+            "src/star-mod.ts",
+            [
+              "export default function starDefault(): void {}",
+              "",
+              "",
+              "export function starNamed(): void {}",
+            ],
+          ],
+        ])
+        const starNsCtx = hydrateLocationContext({
+          filePath: "src/consumer.ts",
+          line: 1,
+          wantCallers: false,
+          wantCallerSnippets: false,
+          wantCallees: true,
+          wantCalleeSignatures: true,
+          wantCalleeDocstrings: true,
+          wantNearbyTypes: false,
+          fileNodes: [],
+          callerRows: [],
+          calleeRows: [
+            { node: starTargetDefault, edges: [{ kind: "imports" }] },
+            { node: starTargetNamed, edges: [{ kind: "imports" }] },
+          ],
+          callerCalleesByNodeId: new Map(),
+          baseSchemaNodes: [],
+          importedFiles: new Set(),
+          readFileLines: (fp) => starNsFiles.get(fp) ?? null,
+        })
+        assert.deepStrictEqual(
+          starNsCtx.callees.map((c) => c.symbolName),
+          ["starNamed"],
+        )
       }),
   )
 })
