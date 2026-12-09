@@ -380,3 +380,18 @@ void AmbientNsShadow
 
 declare var ambientVarUnknown: unknown
 export const ambientVarCast = ambientVarUnknown as Foo
+
+export function paramDefaultShadowInInnerFn(value: string): void {
+  const u: unknown = value
+  void u
+  function inner(u: Foo, v = u as Foo) {
+    return v
+  }
+  const obj = {
+    method(u: Foo, v = u as Foo) {
+      return v
+    },
+  }
+  void inner
+  void obj
+}
