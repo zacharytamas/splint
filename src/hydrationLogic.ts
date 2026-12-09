@@ -951,8 +951,10 @@ export const findImportStatementSpan = (
 }
 
 const MAX_REEXPORT_CHAIN_DEPTH = 4
-const REEXPORT_RELATIVE_SPECIFIER_RE =
-  /\bexport\s+(?:type\s+)?(?:\*(?:\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*)?|\{[^}]*\})\s+from\s*["'](\.[^"']+)["']/g
+const REEXPORT_CLAUSE_RE =
+  /\bexport\s+(?:type\s+)?(\*(?:\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*))?|\{([^}]*)\})\s+from\s*["'](\.[^"']+)["']/g
+const REEXPORT_SPECIFIER_RE =
+  /^\s*(?:type\s+)?([A-Za-z_$][A-Za-z0-9_$]*)(?:\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*))?\s*$/
 const REEXPORT_CANDIDATE_SUFFIXES = [
   ".ts",
   ".tsx",
@@ -981,26 +983,50 @@ const readFileForStem = (
   return null
 }
 
-const resolveRelativeImportTargetStems = (
-  importerFilePath: string,
-  specifier: string,
-  readFileLines: FileLineReader,
-): ReadonlySet<string> => {
+const addAllowedBinding = (map: Map<string, Set<string>>, stem: string, binding: string): void => {
+  for (const key of [stem, `${stem}/index`]) {
+    let set = map.get(key)
+    if (set === undefined) {
+      set = new Set()
+      map.set(key, set)
+    }
+    set.add(binding)
+  }
+}
+
+const resolveRelativeImportTargetBindings = (params: {
+  readonly importerFilePath: string
+  readonly specifier: string
+  readonly requestedBindings: ReadonlySet<string>
+  readonly readFileLines: FileLineReader
+}): ReadonlyMap<string, ReadonlySet<string>> => {
   const initialStem = stripScriptExtension(
-    normalizeRelativeJoin(dirnamePosix(importerFilePath), specifier),
+    normalizeRelativeJoin(dirnamePosix(params.importerFilePath), params.specifier),
   )
-  const allowedStems = new Set<string>([initialStem, `${initialStem}/index`])
-  const visitedStems = new Set<string>([initialStem])
-  const queue: Array<{ readonly stem: string; readonly depth: number }> = [
-    { stem: initialStem, depth: 0 },
-  ]
+  const allowedBindingsByStem = new Map<string, Set<string>>()
+  const visited = new Set<string>()
+  const queue: Array<{ readonly stem: string; readonly binding: string; readonly depth: number }> =
+    []
+
+  const enqueue = (stem: string, binding: string, depth: number): void => {
+    addAllowedBinding(allowedBindingsByStem, stem, binding)
+    const visitKey = `${stem}\u0000${binding}`
+    if (!visited.has(visitKey)) {
+      visited.add(visitKey)
+      queue.push({ stem, binding, depth })
+    }
+  }
+
+  for (const binding of params.requestedBindings) {
+    enqueue(initialStem, binding, 0)
+  }
 
   while (queue.length > 0) {
     const current = queue.shift()
     if (current === undefined || current.depth >= MAX_REEXPORT_CHAIN_DEPTH) {
       continue
     }
-    const resolved = readFileForStem(current.stem, readFileLines)
+    const resolved = readFileForStem(current.stem, params.readFileLines)
     if (resolved === null) {
       continue
     }
@@ -1009,22 +1035,43 @@ const resolveRelativeImportTargetStems = (
       .replace(/\/\*[\s\S]*?\*\//g, " ")
       .replace(/\/\/.*$/gm, " ")
     const baseDir = dirnamePosix(resolved.filePath)
-    for (const match of cleaned.matchAll(REEXPORT_RELATIVE_SPECIFIER_RE)) {
-      const nextSpec = match[1]
-      if (nextSpec === undefined) {
+    for (const match of cleaned.matchAll(REEXPORT_CLAUSE_RE)) {
+      const clause = match[1]
+      const starAlias = match[2]
+      const namedBody = match[3]
+      const nextSpec = match[4]
+      if (clause === undefined || nextSpec === undefined) {
         continue
       }
       const nextStem = stripScriptExtension(normalizeRelativeJoin(baseDir, nextSpec))
-      allowedStems.add(nextStem)
-      allowedStems.add(`${nextStem}/index`)
-      if (!visitedStems.has(nextStem)) {
-        visitedStems.add(nextStem)
-        queue.push({ stem: nextStem, depth: current.depth + 1 })
+      if (clause.startsWith("*")) {
+        if (starAlias !== undefined) {
+          if (current.binding === starAlias) {
+            enqueue(nextStem, "*", current.depth + 1)
+          }
+        } else if (current.binding !== "default") {
+          enqueue(nextStem, current.binding, current.depth + 1)
+        }
+        continue
+      }
+      if (namedBody === undefined) {
+        continue
+      }
+      for (const rawEntry of namedBody.split(",")) {
+        const specMatch = REEXPORT_SPECIFIER_RE.exec(rawEntry)
+        const originalName = specMatch?.[1]
+        if (originalName === undefined) {
+          continue
+        }
+        const exportedName = specMatch?.[2] ?? originalName
+        if (current.binding === "*" || exportedName === current.binding) {
+          enqueue(nextStem, originalName, current.depth + 1)
+        }
       }
     }
   }
 
-  return allowedStems
+  return allowedBindingsByStem
 }
 
 const DEFAULT_OR_NAMESPACE_IMPORT_RE =
@@ -1064,38 +1111,54 @@ const filterLinelessRowsForStatement = (params: {
 
   const specifier = IMPORT_SPECIFIER_CAPTURE_RE.exec(params.spanText)?.[1] ?? null
   if (specifier?.startsWith(".")) {
-    const allowedTargetStems = resolveRelativeImportTargetStems(
-      params.importerFilePath,
-      specifier,
-      params.readFileLines,
-    )
-    const moduleRows = params.rows.filter((row) =>
-      allowedTargetStems.has(stripScriptExtension(row.node.filePath.replaceAll("\\", "/"))),
-    )
-    if (moduleRows.length === 0) {
-      return []
-    }
-    const named = moduleRows.filter((row) => params.identifiers.has(row.node.name))
-    if (!params.allowDefaultFallback || !DEFAULT_OR_NAMESPACE_IMPORT_RE.test(params.spanText)) {
-      return named
-    }
-
-    const namedIds = new Set(named.map((row) => row.node.id))
-    const remaining = moduleRows.filter((row) => !namedIds.has(row.node.id))
-    const defaultMatches: Array<RawCallSiteRow> = []
-    const unknownSourceRows: Array<RawCallSiteRow> = []
-    for (const row of remaining) {
-      const isDefault = isDefaultExportedSymbol(row, params.readFileLines)
-      if (isDefault === true) {
-        defaultMatches.push(row)
-      } else if (isDefault === null) {
-        unknownSourceRows.push(row)
+    const requestedBindings = new Set<string>(params.identifiers)
+    const wantsDefaultOrNamespace =
+      params.allowDefaultFallback && DEFAULT_OR_NAMESPACE_IMPORT_RE.test(params.spanText)
+    if (wantsDefaultOrNamespace) {
+      requestedBindings.add("default")
+      if (/^\s*import\s+(?:type\s+)?\*\s+as\b/.test(params.spanText)) {
+        requestedBindings.add("*")
       }
     }
-    if (defaultMatches.length > 0) {
-      return [...named, ...defaultMatches]
+    if (requestedBindings.size === 0) {
+      return []
     }
-    return [...named, ...unknownSourceRows]
+
+    const allowedBindingsByStem = resolveRelativeImportTargetBindings({
+      importerFilePath: params.importerFilePath,
+      specifier,
+      requestedBindings,
+      readFileLines: params.readFileLines,
+    })
+
+    const namedMatches: Array<RawCallSiteRow> = []
+    const defaultMatches: Array<RawCallSiteRow> = []
+    const unknownDefaultMatches: Array<RawCallSiteRow> = []
+
+    for (const row of params.rows) {
+      const targetStem = stripScriptExtension(row.node.filePath.replaceAll("\\", "/"))
+      const allowedNames = allowedBindingsByStem.get(targetStem)
+      if (allowedNames === undefined) {
+        continue
+      }
+      if (allowedNames.has("*") || allowedNames.has(row.node.name)) {
+        namedMatches.push(row)
+        continue
+      }
+      if (allowedNames.has("default")) {
+        const isDefault = isDefaultExportedSymbol(row, params.readFileLines)
+        if (isDefault === true) {
+          defaultMatches.push(row)
+        } else if (isDefault === null) {
+          unknownDefaultMatches.push(row)
+        }
+      }
+    }
+
+    if (defaultMatches.length > 0) {
+      return [...namedMatches, ...defaultMatches]
+    }
+    return [...namedMatches, ...unknownDefaultMatches]
   }
 
   const byName = params.rows.filter((row) => params.identifiers.has(row.node.name))

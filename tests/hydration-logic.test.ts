@@ -1834,8 +1834,17 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
           docstring: "@deprecated Wrong module.",
         })
         const barrelFiles = new Map<string, ReadonlyArray<string>>([
-          ["src/consumer.ts", ['import { legacy } from "./index.js"']],
-          ["src/index.ts", ['export { legacy } from "./legacy.js"']],
+          [
+            "src/consumer.ts",
+            [
+              'import { legacy } from "./index.js"',
+              'import { legacy as otherLegacy } from "./unrelated.js"',
+            ],
+          ],
+          [
+            "src/index.ts",
+            ['export { legacy } from "./legacy.js"', 'export { other } from "./unrelated.js"'],
+          ],
         ])
         const barrelReexportCtx = hydrateLocationContext({
           filePath: "src/consumer.ts",
@@ -1864,6 +1873,43 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
         assert.strictEqual(
           barrelReexportCtx.callees[0]?.docstring,
           "@deprecated Use modern instead.",
+        )
+
+        // 9. Aliased re-export (`export { legacyImpl as legacy } from "./legacy.js"`) carries
+        // the binding name through the barrel to the original declaration symbol.
+        const barrelAliasedOrigin = node({
+          id: "fn:legacyImpl",
+          name: "legacyImpl",
+          kind: "function",
+          filePath: "src/legacy.ts",
+          startLine: 1,
+          endLine: 3,
+          docstring: "@deprecated Use modernImpl instead.",
+        })
+        const aliasedBarrelFiles = new Map<string, ReadonlyArray<string>>([
+          ["src/consumer.ts", ['import { legacy } from "./index.js"']],
+          ["src/index.ts", ['export { legacyImpl as legacy } from "./legacy.js"']],
+        ])
+        const aliasedBarrelCtx = hydrateLocationContext({
+          filePath: "src/consumer.ts",
+          line: 1,
+          wantCallers: false,
+          wantCallerSnippets: false,
+          wantCallees: true,
+          wantCalleeSignatures: true,
+          wantCalleeDocstrings: true,
+          wantNearbyTypes: false,
+          fileNodes: [],
+          callerRows: [],
+          calleeRows: [{ node: barrelAliasedOrigin, edges: [{ kind: "imports" }] }],
+          callerCalleesByNodeId: new Map(),
+          baseSchemaNodes: [],
+          importedFiles: new Set(),
+          readFileLines: (fp) => aliasedBarrelFiles.get(fp) ?? null,
+        })
+        assert.deepStrictEqual(
+          aliasedBarrelCtx.callees.map((c) => c.symbolName),
+          ["legacyImpl"],
         )
       }),
   )
