@@ -2189,6 +2189,61 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
           dualNsCtx.callees.map((c) => c.symbolName),
           ["dualExport"],
         )
+
+        // 16. Wildcard re-export barrel line (`export * from "./api.js"`) resolves the target
+        // module's named exports for lineless edges while excluding default-only exports.
+        const barrelWildcardNamed = node({
+          id: "fn:apiNamed",
+          name: "apiNamed",
+          kind: "function",
+          filePath: "src/api.ts",
+          startLine: 1,
+          endLine: 1,
+          docstring: "@deprecated Use apiV2.",
+        })
+        const barrelWildcardDefault = node({
+          id: "fn:apiDefault",
+          name: "apiDefault",
+          kind: "function",
+          filePath: "src/api.ts",
+          startLine: 2,
+          endLine: 2,
+        })
+        const barrelWildcardFiles = new Map<string, ReadonlyArray<string>>([
+          ["src/index.ts", ['export * from "./api.js"']],
+          [
+            "src/api.ts",
+            [
+              "export function apiNamed(): void {}",
+              "export default function apiDefault(): void {}",
+            ],
+          ],
+        ])
+        const barrelWildcardCtx = hydrateLocationContext({
+          filePath: "src/index.ts",
+          line: 1,
+          wantCallers: false,
+          wantCallerSnippets: false,
+          wantCallees: true,
+          wantCalleeSignatures: true,
+          wantCalleeDocstrings: true,
+          wantNearbyTypes: false,
+          fileNodes: [],
+          callerRows: [],
+          calleeRows: [
+            { node: barrelWildcardNamed, edges: [{ kind: "imports" }] },
+            { node: barrelWildcardDefault, edges: [{ kind: "imports" }] },
+            { node: unrelatedLegacy, edges: [{ kind: "imports" }] },
+          ],
+          callerCalleesByNodeId: new Map(),
+          baseSchemaNodes: [],
+          importedFiles: new Set(),
+          readFileLines: (fp) => barrelWildcardFiles.get(fp) ?? null,
+        })
+        assert.deepStrictEqual(
+          barrelWildcardCtx.callees.map((c) => c.symbolName),
+          ["apiNamed"],
+        )
       }),
   )
 })

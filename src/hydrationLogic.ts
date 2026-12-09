@@ -1276,6 +1276,13 @@ const filterLinelessRowsForStatement = (params: {
         requestedBindings.add("default")
       }
     }
+    if (/^\s*export\s+(?:type\s+)?\*\s+from\b/.test(params.spanText)) {
+      requestedBindings.add(WILDCARD_NAMED_ONLY)
+    } else if (
+      /^\s*export\s+(?:type\s+)?\*\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*\s+from\b/.test(params.spanText)
+    ) {
+      requestedBindings.add(WILDCARD_ALL)
+    }
     if (requestedBindings.size === 0) {
       return []
     }
