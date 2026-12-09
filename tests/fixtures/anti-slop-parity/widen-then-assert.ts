@@ -469,3 +469,17 @@ export function switchDiscriminantNotWidenedByCase(u: string | number): void {
       void u
   }
 }
+
+export function hoistedVarShadowInStaticBlock(value: string): void {
+  const u: unknown = value
+  void u
+  class C {
+    static {
+      void (u as string | undefined)
+      {
+        var u: string | undefined
+      }
+    }
+  }
+  void C
+}

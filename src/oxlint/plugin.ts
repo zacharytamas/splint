@@ -749,6 +749,61 @@ export const noWidenThenAssertRule: LintRuleModule = {
       }
     }
 
+    const VAR_BOUNDARY_NODE_TYPES = new Set([
+      "FunctionDeclaration",
+      "FunctionExpression",
+      "ArrowFunctionExpression",
+      "StaticBlock",
+      "TSModuleBlock",
+    ])
+    const WALK_SKIP_KEYS = new Set(["parent", "loc", "range", "start", "end", "type"])
+
+    const preRegisterHoistedVars = (root: AstNode): void => {
+      const visit = (value: unknown, isRoot: boolean): void => {
+        if (Array.isArray(value)) {
+          for (const item of value) {
+            visit(item, false)
+          }
+          return
+        }
+        if (!isAstNode(value)) {
+          return
+        }
+        if (!isRoot && VAR_BOUNDARY_NODE_TYPES.has(value.type)) {
+          return
+        }
+        if (isVariableDeclaration(value) && value.kind === "var") {
+          const isAmbient = value.declare === true
+          for (const decl of value.declarations) {
+            if (isIdentifier(decl.id)) {
+              const kind = isAmbient ? null : getDeclaratorBroadKind(decl)
+              if (kind !== null || !hasVarBinding(decl.id.name)) {
+                setVarBinding(decl.id.name, kind)
+              }
+            } else {
+              const names: Array<string> = []
+              collectBindingNames(decl.id, names)
+              for (const name of names) {
+                if (!hasVarBinding(name)) {
+                  setVarBinding(name, null)
+                }
+              }
+            }
+          }
+          return
+        }
+        for (const [key, child] of Object.entries(value)) {
+          if (WALK_SKIP_KEYS.has(key)) {
+            continue
+          }
+          if (child !== null && child !== undefined) {
+            visit(child, false)
+          }
+        }
+      }
+      visit(root, true)
+    }
+
     const preRegisterBody = (node: AstNode): void => {
       if (Predicate.hasProperty(node, "body") && Array.isArray(node.body)) {
         for (const stmt of node.body) {
@@ -761,6 +816,7 @@ export const noWidenThenAssertRule: LintRuleModule = {
       Program: (node) => {
         pushScope(true)
         preRegisterBody(node)
+        preRegisterHoistedVars(node)
       },
       "Program:exit": popScope,
       FunctionDeclaration: (node) => {
@@ -768,11 +824,18 @@ export const noWidenThenAssertRule: LintRuleModule = {
           setBinding(node.id.name, null)
         }
         pushScope(true)
+        preRegisterHoistedVars(node)
       },
       "FunctionDeclaration:exit": popScope,
-      FunctionExpression: () => pushScope(true),
+      FunctionExpression: (node) => {
+        pushScope(true)
+        preRegisterHoistedVars(node)
+      },
       "FunctionExpression:exit": popScope,
-      ArrowFunctionExpression: () => pushScope(true),
+      ArrowFunctionExpression: (node) => {
+        pushScope(true)
+        preRegisterHoistedVars(node)
+      },
       "ArrowFunctionExpression:exit": popScope,
       ClassDeclaration: (node) => {
         if (isIdentifier(node.id)) {
@@ -860,11 +923,13 @@ export const noWidenThenAssertRule: LintRuleModule = {
       StaticBlock: (node) => {
         pushScope(false, true)
         preRegisterBody(node)
+        preRegisterHoistedVars(node)
       },
       "StaticBlock:exit": popScope,
       TSModuleBlock: (node) => {
         pushScope(false, true)
         preRegisterBody(node)
+        preRegisterHoistedVars(node)
       },
       "TSModuleBlock:exit": popScope,
       CatchClause: (node) => {

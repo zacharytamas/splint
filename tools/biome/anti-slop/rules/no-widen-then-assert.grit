@@ -267,6 +267,28 @@ or {
     JsStaticInitializationBlockClassMember(
       statements=some block_shadow_stmt($ident)
     ),
+    or {
+      JsStaticInitializationBlockClassMember(),
+      TsModuleBlock()
+    } as $inner_var_shadow_scope where {
+      $inner_var_shadow_scope <: contains JsVariableDeclaration(
+        declarators=some shadows_ident($ident)
+      ) as $inner_var_shadow where {
+        $inner_var_shadow <: r"^\s*var\b[\s\S]*",
+        not $inner_var_shadow <: within or {
+          JsFunctionBody(),
+          JsParameters(),
+          JsFormalParameter(),
+          JsConstructorParameters(),
+          JsArrowFunctionExpression(),
+          JsStaticInitializationBlockClassMember(),
+          TsModuleBlock()
+        } as $nested_inner_var_boundary where {
+          $nested_inner_var_boundary <: within $inner_var_shadow_scope,
+          not $nested_inner_var_boundary <: $inner_var_shadow_scope
+        }
+      }
+    },
     TsModuleBlock(
       items=some or {
         block_shadow_stmt($ident),
