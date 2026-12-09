@@ -1812,6 +1812,59 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
           aliasDisambigCtx.callees.map((c) => c.symbolName),
           ["parse"],
         )
+
+        // 8. Lineless import through a re-export barrel follows the re-export chain to the
+        // original declaration file without matching unrelated modules.
+        const barrelOriginLegacy = node({
+          id: "fn:barrelLegacy",
+          name: "legacy",
+          kind: "function",
+          filePath: "src/legacy.ts",
+          startLine: 1,
+          endLine: 3,
+          docstring: "@deprecated Use modern instead.",
+        })
+        const unrelatedLegacy = node({
+          id: "fn:unrelatedLegacy",
+          name: "legacy",
+          kind: "function",
+          filePath: "src/unrelated.ts",
+          startLine: 1,
+          endLine: 3,
+          docstring: "@deprecated Wrong module.",
+        })
+        const barrelFiles = new Map<string, ReadonlyArray<string>>([
+          ["src/consumer.ts", ['import { legacy } from "./index.js"']],
+          ["src/index.ts", ['export { legacy } from "./legacy.js"']],
+        ])
+        const barrelReexportCtx = hydrateLocationContext({
+          filePath: "src/consumer.ts",
+          line: 1,
+          wantCallers: false,
+          wantCallerSnippets: false,
+          wantCallees: true,
+          wantCalleeSignatures: true,
+          wantCalleeDocstrings: true,
+          wantNearbyTypes: false,
+          fileNodes: [],
+          callerRows: [],
+          calleeRows: [
+            { node: barrelOriginLegacy, edges: [{ kind: "imports" }] },
+            { node: unrelatedLegacy, edges: [{ kind: "imports" }] },
+          ],
+          callerCalleesByNodeId: new Map(),
+          baseSchemaNodes: [],
+          importedFiles: new Set(),
+          readFileLines: (fp) => barrelFiles.get(fp) ?? null,
+        })
+        assert.deepStrictEqual(
+          barrelReexportCtx.callees.map((c) => c.filePath),
+          ["src/legacy.ts"],
+        )
+        assert.strictEqual(
+          barrelReexportCtx.callees[0]?.docstring,
+          "@deprecated Use modern instead.",
+        )
       }),
   )
 })

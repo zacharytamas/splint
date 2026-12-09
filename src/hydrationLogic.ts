@@ -950,16 +950,81 @@ export const findImportStatementSpan = (
   return { startLine: line, endLine: line }
 }
 
-const matchesRelativeImportSpecifier = (
+const MAX_REEXPORT_CHAIN_DEPTH = 4
+const REEXPORT_RELATIVE_SPECIFIER_RE =
+  /\bexport\s+(?:type\s+)?(?:\*(?:\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*)?|\{[^}]*\})\s+from\s*["'](\.[^"']+)["']/g
+const REEXPORT_CANDIDATE_SUFFIXES = [
+  ".ts",
+  ".tsx",
+  ".mts",
+  ".cts",
+  ".js",
+  ".jsx",
+  ".mjs",
+  ".cjs",
+  "/index.ts",
+  "/index.tsx",
+  "/index.js",
+] as const
+
+const readFileForStem = (
+  stem: string,
+  readFileLines: FileLineReader,
+): { readonly filePath: string; readonly lines: ReadonlyArray<string> } | null => {
+  for (const suffix of REEXPORT_CANDIDATE_SUFFIXES) {
+    const candidate = `${stem}${suffix}`
+    const lines = readFileLines(candidate)
+    if (lines !== null) {
+      return { filePath: candidate, lines }
+    }
+  }
+  return null
+}
+
+const resolveRelativeImportTargetStems = (
   importerFilePath: string,
   specifier: string,
-  targetFilePath: string,
-): boolean => {
-  const normalizedTarget = targetFilePath.replaceAll("\\", "/")
-  const targetStem = stripScriptExtension(normalizedTarget)
-  const joined = normalizeRelativeJoin(dirnamePosix(importerFilePath), specifier)
-  const specStem = stripScriptExtension(joined)
-  return targetStem === specStem || targetStem === `${specStem}/index`
+  readFileLines: FileLineReader,
+): ReadonlySet<string> => {
+  const initialStem = stripScriptExtension(
+    normalizeRelativeJoin(dirnamePosix(importerFilePath), specifier),
+  )
+  const allowedStems = new Set<string>([initialStem, `${initialStem}/index`])
+  const visitedStems = new Set<string>([initialStem])
+  const queue: Array<{ readonly stem: string; readonly depth: number }> = [
+    { stem: initialStem, depth: 0 },
+  ]
+
+  while (queue.length > 0) {
+    const current = queue.shift()
+    if (current === undefined || current.depth >= MAX_REEXPORT_CHAIN_DEPTH) {
+      continue
+    }
+    const resolved = readFileForStem(current.stem, readFileLines)
+    if (resolved === null) {
+      continue
+    }
+    const cleaned = resolved.lines
+      .join("\n")
+      .replace(/\/\*[\s\S]*?\*\//g, " ")
+      .replace(/\/\/.*$/gm, " ")
+    const baseDir = dirnamePosix(resolved.filePath)
+    for (const match of cleaned.matchAll(REEXPORT_RELATIVE_SPECIFIER_RE)) {
+      const nextSpec = match[1]
+      if (nextSpec === undefined) {
+        continue
+      }
+      const nextStem = stripScriptExtension(normalizeRelativeJoin(baseDir, nextSpec))
+      allowedStems.add(nextStem)
+      allowedStems.add(`${nextStem}/index`)
+      if (!visitedStems.has(nextStem)) {
+        visitedStems.add(nextStem)
+        queue.push({ stem: nextStem, depth: current.depth + 1 })
+      }
+    }
+  }
+
+  return allowedStems
 }
 
 const DEFAULT_OR_NAMESPACE_IMPORT_RE =
@@ -999,8 +1064,13 @@ const filterLinelessRowsForStatement = (params: {
 
   const specifier = IMPORT_SPECIFIER_CAPTURE_RE.exec(params.spanText)?.[1] ?? null
   if (specifier?.startsWith(".")) {
+    const allowedTargetStems = resolveRelativeImportTargetStems(
+      params.importerFilePath,
+      specifier,
+      params.readFileLines,
+    )
     const moduleRows = params.rows.filter((row) =>
-      matchesRelativeImportSpecifier(params.importerFilePath, specifier, row.node.filePath),
+      allowedTargetStems.has(stripScriptExtension(row.node.filePath.replaceAll("\\", "/"))),
     )
     if (moduleRows.length === 0) {
       return []
