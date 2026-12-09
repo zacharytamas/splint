@@ -1640,6 +1640,77 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
           defaultAndNamedCtx.callees.map((c) => c.symbolName),
           ["legacyFn", "legacyDefault"],
         )
+
+        // 5. Lineless edges with the same symbol name are disambiguated by relative import
+        // source, and ambiguous non-relative lineless edges are omitted.
+        const parseA = node({
+          id: "fn:parseA",
+          name: "parse",
+          kind: "function",
+          filePath: "src/a.ts",
+          startLine: 1,
+          endLine: 3,
+          docstring: "@deprecated Use parseA2.",
+        })
+        const parseB = node({
+          id: "fn:parseB",
+          name: "parse",
+          kind: "function",
+          filePath: "src/b.ts",
+          startLine: 1,
+          endLine: 3,
+          docstring: "@deprecated Use parseB2.",
+        })
+        const disambiguatedCtx = hydrateLocationContext({
+          filePath: "src/consumer.ts",
+          line: 1,
+          wantCallers: false,
+          wantCallerSnippets: false,
+          wantCallees: true,
+          wantCalleeSignatures: true,
+          wantCalleeDocstrings: true,
+          wantNearbyTypes: false,
+          fileNodes: [],
+          callerRows: [],
+          calleeRows: [
+            { node: parseA, edges: [{ kind: "imports" }] },
+            { node: parseB, edges: [{ kind: "imports" }] },
+          ],
+          callerCalleesByNodeId: new Map(),
+          baseSchemaNodes: [],
+          importedFiles: new Set(),
+          readFileLines: () => [
+            'import { parse as parseA } from "./a.js"',
+            'import { parse as parseB } from "./b.js"',
+          ],
+        })
+        assert.deepStrictEqual(
+          disambiguatedCtx.callees.map((c) => c.filePath),
+          ["src/a.ts"],
+        )
+        assert.strictEqual(disambiguatedCtx.callees[0]?.docstring, "@deprecated Use parseA2.")
+
+        const ambiguousPkgCtx = hydrateLocationContext({
+          filePath: "src/consumer.ts",
+          line: 1,
+          wantCallers: false,
+          wantCallerSnippets: false,
+          wantCallees: true,
+          wantCalleeSignatures: true,
+          wantCalleeDocstrings: true,
+          wantNearbyTypes: false,
+          fileNodes: [],
+          callerRows: [],
+          calleeRows: [
+            { node: parseA, edges: [{ kind: "imports" }] },
+            { node: parseB, edges: [{ kind: "imports" }] },
+          ],
+          callerCalleesByNodeId: new Map(),
+          baseSchemaNodes: [],
+          importedFiles: new Set(),
+          readFileLines: () => ['import { parse } from "@acme/a"'],
+        })
+        assert.deepStrictEqual(ambiguousPkgCtx.callees, [])
       }),
   )
 })

@@ -827,6 +827,7 @@ export const mapFileImporters = (params: {
 const MAX_IMPORT_SPAN_SCAN = 30
 const IMPORT_OR_EXPORT_START_RE = /^\s*(?:import|export)\b/
 const IMPORT_FROM_CLAUSE_RE = /\bfrom\s*["']/
+const IMPORT_SPECIFIER_CAPTURE_RE = /\bfrom\s*["']([^"']+)["']/
 const SIDE_EFFECT_IMPORT_RE = /^\s*import\s*["']/
 const STRING_LITERAL_RE = /(["'`])(?:\\.|(?!\1).)*\1/g
 const IDENTIFIER_TOKEN_RE = /\b[A-Za-z_$][A-Za-z0-9_$]*\b/g
@@ -929,6 +930,48 @@ export const findImportStatementSpan = (
   return { startLine: line, endLine: line }
 }
 
+const matchesRelativeImportSpecifier = (
+  importerFilePath: string,
+  specifier: string,
+  targetFilePath: string,
+): boolean => {
+  const normalizedTarget = targetFilePath.replaceAll("\\", "/")
+  const targetStem = stripScriptExtension(normalizedTarget)
+  const joined = normalizeRelativeJoin(dirnamePosix(importerFilePath), specifier)
+  const specStem = stripScriptExtension(joined)
+  return targetStem === specStem || targetStem === `${specStem}/index`
+}
+
+const filterLinelessRowsForStatement = (params: {
+  readonly rows: ReadonlyArray<RawCallSiteRow>
+  readonly importerFilePath: string
+  readonly spanText: string
+  readonly identifiers: ReadonlySet<string>
+}): ReadonlyArray<RawCallSiteRow> => {
+  const byName = params.rows.filter((row) => params.identifiers.has(row.node.name))
+  if (byName.length === 0) {
+    return []
+  }
+
+  const specifier = IMPORT_SPECIFIER_CAPTURE_RE.exec(params.spanText)?.[1] ?? null
+  if (specifier?.startsWith(".")) {
+    return byName.filter((row) =>
+      matchesRelativeImportSpecifier(params.importerFilePath, specifier, row.node.filePath),
+    )
+  }
+
+  const filesByName = new Map<string, Set<string>>()
+  for (const row of byName) {
+    let files = filesByName.get(row.node.name)
+    if (files === undefined) {
+      files = new Set()
+      filesByName.set(row.node.name, files)
+    }
+    files.add(row.node.filePath)
+  }
+  return byName.filter((row) => (filesByName.get(row.node.name)?.size ?? 0) === 1)
+}
+
 const filterTopLevelCalleeRows = (params: {
   readonly rows: ReadonlyArray<RawCallSiteRow>
   readonly filePath: string
@@ -945,6 +988,7 @@ const filterTopLevelCalleeRows = (params: {
   }
 
   const span = findImportStatementSpan(sourceLines, params.line)
+  const spanText = sourceLines.slice(span.startLine - 1, span.endLine).join("\n")
   const lineText = sourceLines[params.line - 1] ?? ""
   const lineIdentifiers = extractIdentifierTokens(lineText)
 
@@ -963,7 +1007,12 @@ const filterTopLevelCalleeRows = (params: {
   }
 
   const inSpanNamed = inSpanRows.filter((row) => lineIdentifiers.has(row.node.name))
-  const linelessNamed = linelessRows.filter((row) => lineIdentifiers.has(row.node.name))
+  const linelessNamed = filterLinelessRowsForStatement({
+    rows: linelessRows,
+    importerFilePath: params.filePath,
+    spanText,
+    identifiers: lineIdentifiers,
+  })
 
   if (inSpanRows.length > 0) {
     const isMultiLineSpecifierLine =
@@ -983,9 +1032,13 @@ const filterTopLevelCalleeRows = (params: {
   }
 
   if (linelessRows.length > 0) {
-    const spanText = sourceLines.slice(span.startLine - 1, span.endLine).join("\n")
     const spanIdentifiers = extractIdentifierTokens(spanText)
-    return linelessRows.filter((row) => spanIdentifiers.has(row.node.name))
+    return filterLinelessRowsForStatement({
+      rows: linelessRows,
+      importerFilePath: params.filePath,
+      spanText,
+      identifiers: spanIdentifiers,
+    })
   }
 
   return []
