@@ -1,0 +1,11 @@
+{
+  "plugins": ["react"],
+  "rules": {
+    "react/exhaustive-deps": "error",
+    "react/rules-of-hooks": "error",
+    "react/set-state-in-effect": "error",
+    "react/no-deriving-state-in-effects": "error",
+    "react/no-unstable-nested-components": "error",
+    "react/no-array-index-key": "error"
+  }
+}

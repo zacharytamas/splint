@@ -539,4 +539,126 @@ describe("handlers, config loading, and git diff parsing", () => {
       }
     }),
   )
+
+  it.effect("matches Biome and Oxlint React rules in presets.react() without ID collisions", () =>
+    Effect.sync(() => {
+      const composed = resolveHandlers(
+        defineConfig({
+          presets: [presets.antiSlop(), presets.architecture(), presets.react()],
+        }),
+      )
+      const uniqueIds = new Set(composed.map((h) => h.id))
+      assert.strictEqual(uniqueIds.size, composed.length)
+
+      const reactHandlers = resolveHandlers(defineConfig({ presets: [presets.react()] }))
+      const cases: ReadonlyArray<{
+        readonly category: string
+        readonly linter: "biome" | "oxlint"
+        readonly expectedId: string
+        readonly expectedTag: string
+      }> = [
+        {
+          category: "lint/correctness/useExhaustiveDependencies",
+          linter: "biome",
+          expectedId: "react/exhaustive-deps",
+          expectedTag: "Callers",
+        },
+        {
+          category: "react-hooks/exhaustive-deps",
+          linter: "oxlint",
+          expectedId: "react/exhaustive-deps",
+          expectedTag: "Callers",
+        },
+        {
+          category: "react/exhaustive-deps",
+          linter: "oxlint",
+          expectedId: "react/exhaustive-deps",
+          expectedTag: "Callers",
+        },
+        {
+          category: "lint/correctness/useHookAtTopLevel",
+          linter: "biome",
+          expectedId: "react/rules-of-hooks",
+          expectedTag: "Callers",
+        },
+        {
+          category: "react-hooks/rules-of-hooks",
+          linter: "oxlint",
+          expectedId: "react/rules-of-hooks",
+          expectedTag: "Callers",
+        },
+        {
+          category: "react/set-state-in-effect",
+          linter: "oxlint",
+          expectedId: "react/set-state-in-effect",
+          expectedTag: "Callers",
+        },
+        {
+          category: "react/no-deriving-state-in-effects",
+          linter: "oxlint",
+          expectedId: "react/no-deriving-state-in-effects",
+          expectedTag: "Callers",
+        },
+        {
+          category: "lint/correctness/noNestedComponentDefinitions",
+          linter: "biome",
+          expectedId: "react/no-nested-components",
+          expectedTag: "Callers",
+        },
+        {
+          category: "react/no-unstable-nested-components",
+          linter: "oxlint",
+          expectedId: "react/no-nested-components",
+          expectedTag: "Callers",
+        },
+        {
+          category: "react/static-components",
+          linter: "oxlint",
+          expectedId: "react/no-nested-components",
+          expectedTag: "Callers",
+        },
+        {
+          category: "lint/suspicious/noArrayIndexKey",
+          linter: "biome",
+          expectedId: "react/no-array-index-key",
+          expectedTag: "NearbyTypes",
+        },
+        {
+          category: "react/no-array-index-key",
+          linter: "oxlint",
+          expectedId: "react/no-array-index-key",
+          expectedTag: "NearbyTypes",
+        },
+      ]
+
+      for (const tc of cases) {
+        const result = planDiagnostic(
+          sampleDiag({
+            category: tc.category,
+            linter: tc.linter,
+            activeLinters: [tc.linter],
+          }),
+          reactHandlers,
+        )
+        assert.notStrictEqual(result, "skip")
+        if (result === "skip") {
+          continue
+        }
+        assert.strictEqual(result.matched, true)
+        assert.strictEqual(result.handlerId, tc.expectedId)
+        assert.isTrue(
+          (result.plan.evidence ?? []).some((req) => req._tag === tc.expectedTag),
+          `Expected ${tc.expectedId} to request ${tc.expectedTag}`,
+        )
+        const avoid = result.plan.avoid ?? ""
+        if (tc.linter === "biome") {
+          assert.isTrue(avoid.includes("// biome-ignore"))
+          assert.isFalse(avoid.includes("oxlint-disable"))
+        } else {
+          assert.isTrue(avoid.includes("// oxlint-disable-next-line"))
+          assert.isFalse(avoid.includes("biome-ignore"))
+        }
+      }
+    }),
+  )
 })

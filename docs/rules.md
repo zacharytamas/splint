@@ -10,10 +10,11 @@ Every built-in Splint handler preset matches **both Biome and Oxlint rule IDs** 
 | `presets.antiSlop()`                       | `@zacharytamas/splint/configs/anti-slop`           | `oxlintConfigs.antiSlop()` (or `{ typeAware: true }`)               | `typescriptBoundary` + 6 core `anti-slop` rules |
 | `presets.antiSlopStrict()`                 | `@zacharytamas/splint/configs/anti-slop-strict`    | _(Biome GritQL only for the 9 strict rules)_                        | `antiSlop` + 9 strict syntax heuristics         |
 | `presets.architecture()` _(composable)_    | `@zacharytamas/splint/configs/architecture`        | `oxlintConfigs.architecture()` (or `{ typeAware: true }`)           | 5 cross-file module architecture handlers       |
+| `presets.react()` _(composable)_           | `@zacharytamas/splint/configs/react`               | `oxlintConfigs.react()`                                             | 6 React hooks & render-stability handlers       |
 
 ### Why Biome & Oxlint Import Specifiers Differ
 
-- **Biome 2.6+** resolves `"extends": ["@zacharytamas/splint/configs/anti-slop"]` and `"plugins": ["@zacharytamas/splint/presets/anti-slop"]` natively through [`biome-manifest.json`](../biome-manifest.json) (exported as `./biome` in `package.json`). Direct JSON paths are also exported as `@zacharytamas/splint/biome/anti-slop`, `@zacharytamas/splint/biome/anti-slop-strict`, `@zacharytamas/splint/biome/architecture`, and `@zacharytamas/splint/biome/typescript-boundary`.
+- **Biome 2.6+** resolves `"extends": ["@zacharytamas/splint/configs/anti-slop"]` and `"plugins": ["@zacharytamas/splint/presets/anti-slop"]` natively through [`biome-manifest.json`](../biome-manifest.json) (exported as `./biome` in `package.json`). Direct JSON paths are also exported as `@zacharytamas/splint/biome/anti-slop`, `@zacharytamas/splint/biome/anti-slop-strict`, `@zacharytamas/splint/biome/architecture`, `@zacharytamas/splint/biome/react`, and `@zacharytamas/splint/biome/typescript-boundary`.
 - **Oxlint TypeScript config (`oxlint.config.ts`)** imports typed builders directly from `@zacharytamas/splint/oxlint/configs` (`oxlintConfigs.antiSlop()`, etc.) and loads the JS plugin via `@zacharytamas/splint/oxlint/plugin`.
 - **Oxlint JSON config (`.oxlintrc.json`)** resolves `"extends"` entries as file paths relative to `.oxlintrc.json` rather than Node `package.json` `"exports"`, so JSON configs reference `./node_modules/@zacharytamas/splint/tools/oxlint/anti-slop.json` (while `jsPlugins` resolves `@zacharytamas/splint/oxlint/plugin` via Node module resolution).
 
@@ -99,3 +100,18 @@ Composable alongside `presets.typescriptBoundary()` or `presets.antiSlop()` (`pr
 | `arch/cognitive-complexity` | `lint/complexity/noExcessiveCognitiveComplexity` | _(matches `sonarjs/cognitive-complexity` when installed)_ | No                 |      2 | Enclosing, Callers, Callees                                |
 
 > **Note on `arch/no-deprecated`:** Under Biome (`lint/suspicious/noDeprecatedImports`), diagnostics sit on top-level `import` statements where no enclosing function exists, so the `Callers` list is empty while outbound `Callees` surface the imported symbol's `@deprecated` docblock. Under Oxlint (`typescript/no-deprecated`), call-site diagnostics inside functions populate both `Callers` and `Callees`.
+
+---
+
+## `presets.react()` (6 React Hooks & Render-Stability Handlers)
+
+Composable alongside `presets.typescriptBoundary()`, `presets.antiSlop()`, and `presets.architecture()` (`presets: [presets.antiSlop(), presets.architecture(), presets.react()]`):
+
+| Handler ID                           | Biome Category                                  | Oxlint Rule(s)                                                   | Oxlint Type-Aware? | Weight | Evidence Fetched                |
+| ------------------------------------ | ----------------------------------------------- | ---------------------------------------------------------------- | ------------------ | -----: | ------------------------------- |
+| `react/exhaustive-deps`              | `lint/correctness/useExhaustiveDependencies`    | `react-hooks/exhaustive-deps` (`react/exhaustive-deps`)          | No                 |      3 | Enclosing, Callers, Callees     |
+| `react/rules-of-hooks`               | `lint/correctness/useHookAtTopLevel`            | `react-hooks/rules-of-hooks` (`react/rules-of-hooks`)            | No                 |      3 | Enclosing, Callers, Callees     |
+| `react/set-state-in-effect`          | —                                               | `react/set-state-in-effect`                                      | No                 |      2 | Enclosing, Callers, Callees     |
+| `react/no-deriving-state-in-effects` | —                                               | `react/no-deriving-state-in-effects`                             | No                 |      2 | Enclosing, Callers, Callees     |
+| `react/no-nested-components`         | `lint/correctness/noNestedComponentDefinitions` | `react/no-unstable-nested-components`, `react/static-components` | No                 |      2 | Enclosing, Callers, Callees     |
+| `react/no-array-index-key`           | `lint/suspicious/noArrayIndexKey`               | `react/no-array-index-key`                                       | No                 |      1 | Enclosing, Callers, NearbyTypes |
