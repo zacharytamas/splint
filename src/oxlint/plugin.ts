@@ -693,8 +693,56 @@ export const noWidenThenAssertRule: LintRuleModule = {
       })
     }
 
+    const preRegisterStatement = (stmt: unknown): void => {
+      if (!isAstNode(stmt)) {
+        return
+      }
+      if (
+        (stmt.type === "ExportNamedDeclaration" || stmt.type === "ExportDefaultDeclaration") &&
+        Predicate.hasProperty(stmt, "declaration") &&
+        isAstNode(stmt.declaration)
+      ) {
+        preRegisterStatement(stmt.declaration)
+        return
+      }
+      if (
+        (stmt.type === "FunctionDeclaration" ||
+          stmt.type === "TSDeclareFunction" ||
+          stmt.type === "ClassDeclaration" ||
+          stmt.type === "TSEnumDeclaration" ||
+          stmt.type === "TSModuleDeclaration" ||
+          stmt.type === "TSImportEqualsDeclaration") &&
+        Predicate.hasProperty(stmt, "id") &&
+        isAstNode(stmt.id) &&
+        isIdentifier(stmt.id)
+      ) {
+        setBinding(stmt.id.name, null)
+        return
+      }
+      if (isVariableDeclaration(stmt) && stmt.kind !== "var") {
+        for (const decl of stmt.declarations) {
+          const names: Array<string> = []
+          collectBindingNames(decl.id, names)
+          for (const name of names) {
+            setBinding(name, null)
+          }
+        }
+      }
+    }
+
+    const preRegisterBody = (node: AstNode): void => {
+      if (Predicate.hasProperty(node, "body") && Array.isArray(node.body)) {
+        for (const stmt of node.body) {
+          preRegisterStatement(stmt)
+        }
+      }
+    }
+
     return {
-      Program: () => pushScope(true),
+      Program: (node) => {
+        pushScope(true)
+        preRegisterBody(node)
+      },
       "Program:exit": popScope,
       FunctionDeclaration: (node) => {
         if (isIdentifier(node.id)) {
@@ -739,13 +787,37 @@ export const noWidenThenAssertRule: LintRuleModule = {
           setBinding(node.id.name, null)
         }
       },
-      BlockStatement: () => pushScope(false),
+      BlockStatement: (node) => {
+        pushScope(false)
+        preRegisterBody(node)
+      },
       "BlockStatement:exit": popScope,
-      SwitchStatement: () => pushScope(false),
+      SwitchStatement: (node) => {
+        pushScope(false)
+        if (Predicate.hasProperty(node, "cases") && Array.isArray(node.cases)) {
+          for (const switchCase of node.cases) {
+            if (
+              isAstNode(switchCase) &&
+              Predicate.hasProperty(switchCase, "consequent") &&
+              Array.isArray(switchCase.consequent)
+            ) {
+              for (const stmt of switchCase.consequent) {
+                preRegisterStatement(stmt)
+              }
+            }
+          }
+        }
+      },
       "SwitchStatement:exit": popScope,
-      StaticBlock: () => pushScope(false, true),
+      StaticBlock: (node) => {
+        pushScope(false, true)
+        preRegisterBody(node)
+      },
       "StaticBlock:exit": popScope,
-      TSModuleBlock: () => pushScope(false, true),
+      TSModuleBlock: (node) => {
+        pushScope(false, true)
+        preRegisterBody(node)
+      },
       "TSModuleBlock:exit": popScope,
       CatchClause: (node) => {
         pushScope(false)

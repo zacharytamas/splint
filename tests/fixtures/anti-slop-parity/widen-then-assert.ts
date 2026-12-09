@@ -406,3 +406,13 @@ export function computedMethodKeyUsesOuterScope(value: string) {
     [u as string]() {},
   }
 }
+
+export function hoistedFunctionShadowBeforeDecl(value: string): () => void {
+  const u: unknown = value
+  void u
+  {
+    const fn = u as () => void
+    function u() {}
+    return fn
+  }
+}
