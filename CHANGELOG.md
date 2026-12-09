@@ -3,6 +3,22 @@
 All notable changes to `@zacharytamas/splint` are documented in this file.
 Releases and changelog entries are managed automatically with [Changesets](https://github.com/changesets/changesets).
 
+## 0.5.0
+
+### Minor Changes
+
+- [#35](https://github.com/zacharytamas/splint/pull/35) [`caab2b7`](https://github.com/zacharytamas/splint/commit/caab2b7e282b4bfd7c65f255f2334ca6269e3406) - Add file-level importer enrichment (`evidence.fileImporters()`), callee `@deprecated`/JSDoc docstring extraction (`evidence.callees({ includeDocstrings: true })`, including top-level import lines where no enclosing function exists), and the composable `presets.architecture()` preset with paired Biome (`@zacharytamas/splint/configs/architecture`) and Oxlint (`oxlintConfigs.architecture()`) configs.
+
+- [#30](https://github.com/zacharytamas/splint/pull/30) [`f678967`](https://github.com/zacharytamas/splint/commit/f6789679ca51020526e584d107ab1a3e9fdf27c3) - Expand built-in `typescriptBoundary` and `antiSlop` presets with 7 additional native TypeScript/correctness handlers (`ts/ban-ts-comment`, `ts/no-unnecessary-type-parameters`, `ts/no-base-to-string`, `ts/use-unknown-in-catch`, `ts/use-error-cause`, `ts/no-await-in-loop`, `ts/no-useless-catch`), tighten `ts/no-floating-promises` guidance, add `anti-slop/no-widen-then-assert` with Biome GritQL and Oxlint JS plugin parity, and sync all shareable Biome and Oxlint configs.
+
+- [#35](https://github.com/zacharytamas/splint/pull/35) [`caab2b7`](https://github.com/zacharytamas/splint/commit/caab2b7e282b4bfd7c65f255f2334ca6269e3406) - Breaking changes and onboarding improvements:
+  - Remove the `splint hydrate` CLI subcommand and fold piped stdin JSON support into `splint check --stdin` and `splint check --from <auto|biome|oxlint>` (`--from` implies `--stdin`).
+  - Rename remaining `hydrate*` TypeScript exports and types to `enrich*` / `RepairPlan`: `HydrationPlan` -> `RepairPlan`, `HydratedDiagnostic` -> `EnrichedDiagnostic`, `hydrateDiagnostics` -> `enrichDiagnostics`, `hydrateFromLinterJson` -> `enrichFromLinterJson`, `HydrateJsonOptions` -> `EnrichJsonOptions`, `LocationHydrationPlan` -> `LocationEnrichmentPlan`, `BatchHydrationRequest` -> `BatchEnrichmentRequest`, `BatchHydrationResult` -> `BatchEnrichmentResult`, `CodeGraphService.ensureIndexedAndHydrate` -> `ensureIndexedAndEnrich`, and `hydrateLocationContext` -> `enrichLocationContext`.
+  - Add `presets.all()` (all 51 built-in rule handlers) as the zero-config default whenever no `splint.config.*` exists or `presets` is omitted, backed by O(1) category-indexed handler matching (`compileHandlerIndex`).
+  - Reorganize documentation into a concise `README.md` with dedicated guides in `docs/getting-started.md`, `docs/agent-hooks.md`, `docs/cli.md`, `docs/rules.md`, and `docs/custom-handlers.md`.
+
+- [#33](https://github.com/zacharytamas/splint/pull/33) [`189822a`](https://github.com/zacharytamas/splint/commit/189822ae3723ea5b9ea03951aecccd7694f70f1e) - Add composable `presets.react()` handler preset with paired shareable Biome (`@zacharytamas/splint/configs/react`) and Oxlint (`oxlintConfigs.react()`, `@zacharytamas/splint/oxlint/react`) configs covering React hooks, effect discipline, and render stability (`exhaustive-deps`, `rules-of-hooks`, `set-state-in-effect`, `no-deriving-state-in-effects`, `no-nested-components`, and `no-array-index-key`) backed by live CodeGraph JSX caller and hook callee enrichment.
+
 ## 0.4.0
 
 ### Minor Changes
