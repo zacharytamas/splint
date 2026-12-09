@@ -188,14 +188,16 @@ or {
     JsForStatement(initializer=JsVariableDeclaration(
       declarators=some wide_declarator($ident, $target)
     )),
-    JsSwitchStatement(cases=some or {
+    JsSwitchStatement(discriminant=$sw_scope_disc, cases=some or {
       JsCaseClause(consequent=some JsVariableStatement(
         declaration=JsVariableDeclaration(declarators=some wide_declarator($ident, $target))
       )),
       JsDefaultClause(consequent=some JsVariableStatement(
         declaration=JsVariableDeclaration(declarators=some wide_declarator($ident, $target))
       ))
-    }),
+    }) where {
+      not $assert <: within $sw_scope_disc
+    },
     JsStaticInitializationBlockClassMember(statements=some JsVariableStatement(
       declaration=JsVariableDeclaration(declarators=some wide_declarator($ident, $target))
     )),

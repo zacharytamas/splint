@@ -461,3 +461,11 @@ export function varRedeclarationPreservesWidening(raw: string): Foo {
   var u
   return u as Foo
 }
+
+export function switchDiscriminantNotWidenedByCase(u: string | number): void {
+  switch (u as string) {
+    default:
+      const u: unknown = 1
+      void u
+  }
+}
