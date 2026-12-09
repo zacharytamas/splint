@@ -942,22 +942,75 @@ const matchesRelativeImportSpecifier = (
   return targetStem === specStem || targetStem === `${specStem}/index`
 }
 
+const DEFAULT_OR_NAMESPACE_IMPORT_RE =
+  /^\s*import\s+(?:type\s+)?(?:[A-Za-z_$][A-Za-z0-9_$]*|\*\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*)\s*(?:,|\bfrom\b)|\bdefault\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*/
+
+const isDefaultExportedSymbol = (
+  row: RawCallSiteRow,
+  readFileLines: FileLineReader,
+): boolean | null => {
+  const lines = readFileLines(row.node.filePath)
+  if (lines === null) {
+    return null
+  }
+  const startLineText = lines[row.node.startLine - 1] ?? ""
+  if (/\bexport\s+default\b/.test(startLineText)) {
+    return true
+  }
+  const escapedName = row.node.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  const defaultExportRefRe = new RegExp(`\\bexport\\s+default\\s+${escapedName}\\b`)
+  if (lines.some((line) => defaultExportRefRe.test(line))) {
+    return true
+  }
+  return false
+}
+
 const filterLinelessRowsForStatement = (params: {
   readonly rows: ReadonlyArray<RawCallSiteRow>
   readonly importerFilePath: string
   readonly spanText: string
   readonly identifiers: ReadonlySet<string>
+  readonly readFileLines: FileLineReader
+  readonly allowDefaultFallback: boolean
 }): ReadonlyArray<RawCallSiteRow> => {
-  const byName = params.rows.filter((row) => params.identifiers.has(row.node.name))
-  if (byName.length === 0) {
+  if (params.rows.length === 0) {
     return []
   }
 
   const specifier = IMPORT_SPECIFIER_CAPTURE_RE.exec(params.spanText)?.[1] ?? null
   if (specifier?.startsWith(".")) {
-    return byName.filter((row) =>
+    const moduleRows = params.rows.filter((row) =>
       matchesRelativeImportSpecifier(params.importerFilePath, specifier, row.node.filePath),
     )
+    if (moduleRows.length === 0) {
+      return []
+    }
+    const named = moduleRows.filter((row) => params.identifiers.has(row.node.name))
+    if (!params.allowDefaultFallback || !DEFAULT_OR_NAMESPACE_IMPORT_RE.test(params.spanText)) {
+      return named
+    }
+
+    const namedIds = new Set(named.map((row) => row.node.id))
+    const remaining = moduleRows.filter((row) => !namedIds.has(row.node.id))
+    const defaultMatches: Array<RawCallSiteRow> = []
+    const unknownSourceRows: Array<RawCallSiteRow> = []
+    for (const row of remaining) {
+      const isDefault = isDefaultExportedSymbol(row, params.readFileLines)
+      if (isDefault === true) {
+        defaultMatches.push(row)
+      } else if (isDefault === null) {
+        unknownSourceRows.push(row)
+      }
+    }
+    if (defaultMatches.length > 0) {
+      return [...named, ...defaultMatches]
+    }
+    return [...named, ...unknownSourceRows]
+  }
+
+  const byName = params.rows.filter((row) => params.identifiers.has(row.node.name))
+  if (byName.length === 0) {
+    return []
   }
 
   const filesByName = new Map<string, Set<string>>()
@@ -991,6 +1044,10 @@ const filterTopLevelCalleeRows = (params: {
   const spanText = sourceLines.slice(span.startLine - 1, span.endLine).join("\n")
   const lineText = sourceLines[params.line - 1] ?? ""
   const lineIdentifiers = extractIdentifierTokens(lineText)
+  const isMultiLineSpecifierLine =
+    span.endLine > span.startLine &&
+    !IMPORT_OR_EXPORT_START_RE.test(lineText) &&
+    !IMPORT_FROM_CLAUSE_RE.test(lineText)
 
   const inSpanRows: Array<RawCallSiteRow> = []
   const linelessRows: Array<RawCallSiteRow> = []
@@ -1012,13 +1069,11 @@ const filterTopLevelCalleeRows = (params: {
     importerFilePath: params.filePath,
     spanText,
     identifiers: lineIdentifiers,
+    readFileLines: params.readFileLines,
+    allowDefaultFallback: !isMultiLineSpecifierLine,
   })
 
   if (inSpanRows.length > 0) {
-    const isMultiLineSpecifierLine =
-      span.endLine > span.startLine &&
-      !IMPORT_OR_EXPORT_START_RE.test(lineText) &&
-      !IMPORT_FROM_CLAUSE_RE.test(lineText)
     if (isMultiLineSpecifierLine && inSpanNamed.length > 0) {
       return [...inSpanNamed, ...linelessNamed]
     }
@@ -1038,6 +1093,8 @@ const filterTopLevelCalleeRows = (params: {
       importerFilePath: params.filePath,
       spanText,
       identifiers: spanIdentifiers,
+      readFileLines: params.readFileLines,
+      allowDefaultFallback: true,
     })
   }
 

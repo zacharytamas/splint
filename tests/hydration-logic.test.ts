@@ -1711,6 +1711,68 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
           readFileLines: () => ['import { parse } from "@acme/a"'],
         })
         assert.deepStrictEqual(ambiguousPkgCtx.callees, [])
+
+        // 6. Lineless default import with a different local name resolves the target module's
+        // default-exported symbol without attaching unrelated named exports from the same file.
+        const linelessDefaultTarget = node({
+          id: "fn:legacyDefault2",
+          name: "legacyDefault",
+          kind: "function",
+          filePath: "src/legacy-default.ts",
+          startLine: 1,
+          endLine: 3,
+          signature: "(id: string): string",
+          docstring: "@deprecated Use modernDefault instead.",
+        })
+        const unrelatedNamedInSameFile = node({
+          id: "fn:otherNamed",
+          name: "otherNamed",
+          kind: "function",
+          filePath: "src/legacy-default.ts",
+          startLine: 5,
+          endLine: 7,
+        })
+        const linelessDefaultFiles = new Map<string, ReadonlyArray<string>>([
+          ["src/default-consumer.ts", ['import formatInvoice from "./legacy-default.js"']],
+          [
+            "src/legacy-default.ts",
+            [
+              "export default function legacyDefault(id: string): string {",
+              "  return id",
+              "}",
+              "",
+              "export function otherNamed(): void {}",
+            ],
+          ],
+        ])
+        const linelessDefaultCtx = hydrateLocationContext({
+          filePath: "src/default-consumer.ts",
+          line: 1,
+          wantCallers: false,
+          wantCallerSnippets: false,
+          wantCallees: true,
+          wantCalleeSignatures: true,
+          wantCalleeDocstrings: true,
+          wantNearbyTypes: false,
+          fileNodes: [],
+          callerRows: [],
+          calleeRows: [
+            { node: linelessDefaultTarget, edges: [{ kind: "imports" }] },
+            { node: unrelatedNamedInSameFile, edges: [{ kind: "imports" }] },
+          ],
+          callerCalleesByNodeId: new Map(),
+          baseSchemaNodes: [],
+          importedFiles: new Set(),
+          readFileLines: (fp) => linelessDefaultFiles.get(fp) ?? null,
+        })
+        assert.deepStrictEqual(
+          linelessDefaultCtx.callees.map((c) => c.symbolName),
+          ["legacyDefault"],
+        )
+        assert.strictEqual(
+          linelessDefaultCtx.callees[0]?.docstring,
+          "@deprecated Use modernDefault instead.",
+        )
       }),
   )
 })
