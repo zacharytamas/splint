@@ -653,6 +653,15 @@ export const noWidenThenAssertRule: LintRuleModule = {
         current.bindings.set(name, kind)
       }
     }
+    const hasVarBinding = (name: string): boolean => {
+      for (let i = scopes.length - 1; i >= 0; i -= 1) {
+        const scope = scopes[i]
+        if (scope?.isVarBoundary) {
+          return scope.bindings.has(name)
+        }
+      }
+      return false
+    }
     const setVarBinding = (name: string, kind: BroadTypeDescriptor | null): void => {
       for (let i = scopes.length - 1; i >= 0; i -= 1) {
         const scope = scopes[i]
@@ -876,11 +885,22 @@ export const noWidenThenAssertRule: LintRuleModule = {
       ForOfStatement: () => pushScope(false),
       "ForOfStatement:exit": popScope,
       VariableDeclaration: (node) => {
-        const assign = node.kind === "var" ? setVarBinding : setBinding
+        const isVar = node.kind === "var"
+        const assign = isVar ? setVarBinding : setBinding
         const isAmbient = node.declare === true
         for (const decl of node.declarations) {
           if (isIdentifier(decl.id)) {
-            assign(decl.id.name, isAmbient ? null : getDeclaratorBroadKind(decl))
+            const nextKind = isAmbient ? null : getDeclaratorBroadKind(decl)
+            if (
+              isVar &&
+              !isAmbient &&
+              nextKind === null &&
+              !isTSTypeAnnotation(decl.id.typeAnnotation) &&
+              hasVarBinding(decl.id.name)
+            ) {
+              continue
+            }
+            assign(decl.id.name, nextKind)
           } else {
             const names: Array<string> = []
             collectBindingNames(decl.id, names)

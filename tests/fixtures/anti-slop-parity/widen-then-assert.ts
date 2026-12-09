@@ -455,3 +455,9 @@ export function enumMemberShadowDoesNotCorruptOuter(value: string): Foo {
   void E
   return u as Foo
 }
+
+export function varRedeclarationPreservesWidening(raw: string): Foo {
+  var u: unknown = raw
+  var u
+  return u as Foo
+}
