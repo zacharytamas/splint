@@ -1453,7 +1453,9 @@ describe("end-to-end splint analysis", () => {
           yield* fs.writeFileString(
             path.join(dir, "src", "cycleB.ts"),
             [
-              'import { type PingKind } from "./cycleA.js"',
+              "import {",
+              "  /* type-only */ type PingKind, // inline comment",
+              '} /* between */ from "./cycleA.js"',
               'import { pingA } from "./cycleA.js"',
               "export function pingB(): PingKind { return pingA() }",
             ].join("\n"),
@@ -1489,7 +1491,7 @@ describe("end-to-end splint analysis", () => {
             (imp) => imp.filePath === "src/cycleB.ts",
           )
           assert.isDefined(cycleBImporter)
-          assert.strictEqual(cycleBImporter.importLine, 2)
+          assert.strictEqual(cycleBImporter.importLine, 4)
           assert.isTrue((cycleBImporter.importStatement ?? "").includes("import { pingA }"))
           assert.isTrue(
             cyclePacket.callees.some((c) => c.filePath === "src/cycleB.ts" && c.kind === "file"),
