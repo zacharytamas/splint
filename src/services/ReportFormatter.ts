@@ -444,20 +444,16 @@ const renderPacketMarkdown = (
     lines.push("")
   }
 
-  const fileImporters = packet.fileImporters ?? []
-  const prodFileImportersShown = fileImporters.filter((imp) => !isTestFilePath(imp.filePath)).length
-  const totalFileImporters = packet.totalFileImporters ?? prodFileImportersShown
-  const totalTestFileImporters = packet.totalTestFileImporters ?? 0
-  if (fileImporters.length > 0 || totalTestFileImporters > 0) {
+  if (packet.fileImporters !== undefined) {
+    const { importers, totalProd, totalTest } = packet.fileImporters
+    const prodFileImportersShown = importers.filter((imp) => !isTestFilePath(imp.filePath)).length
     const testSuffix =
-      totalTestFileImporters > 0
-        ? ` (+${totalTestFileImporters} test file${totalTestFileImporters === 1 ? "" : "s"})`
-        : ""
-    lines.push(`### File Importers (${totalFileImporters}${testSuffix})`)
-    if (fileImporters.length === 0) {
+      totalTest > 0 ? ` (+${totalTest} test file${totalTest === 1 ? "" : "s"})` : ""
+    lines.push(`### File Importers (${totalProd}${testSuffix})`)
+    if (importers.length === 0) {
       lines.push("- None (0 indexed production importers).")
     } else {
-      for (const imp of fileImporters) {
+      for (const imp of importers) {
         const loc = imp.importLine !== null ? `:${imp.importLine}` : ""
         const stmt = imp.importStatement !== null ? ` — \`${imp.importStatement}\`` : ""
         lines.push(`- \`${imp.filePath}${loc}\`${stmt}`)
@@ -465,10 +461,8 @@ const renderPacketMarkdown = (
           lines.push(...renderFencedCode(imp.snippet, "ts", "  "))
         }
       }
-      if (totalFileImporters > prodFileImportersShown) {
-        lines.push(
-          `- *Showing ${prodFileImportersShown} of ${totalFileImporters} production importers.*`,
-        )
+      if (totalProd > prodFileImportersShown) {
+        lines.push(`- *Showing ${prodFileImportersShown} of ${totalProd} production importers.*`)
       }
     }
     lines.push("")

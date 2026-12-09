@@ -6,7 +6,6 @@ import {
   CallerEdge,
   DEFAULT_NEARBY_TYPE_SCOPES,
   type EdgeConfidence,
-  FileImporterEdge,
   ImportCycle,
   RationaleNote,
   SchemaCandidate,
@@ -16,7 +15,30 @@ import {
   TransitiveCallerEdge,
   UnlinkedReference,
 } from "./domain.js"
+import { extractCalleeDocstring } from "./hydration/docstrings.js"
+import {
+  DEFAULT_FILE_IMPORTER_LIMIT,
+  type FileLineReader,
+  mapFileImporters,
+  type RawFileImporter,
+  RawFileImporterSchema,
+  type RawFileImportersGroup,
+  RawFileImportersGroupSchema,
+  readCallerSnippet,
+} from "./hydration/fileImporters.js"
 import { isTestFilePath } from "./scoring.js"
+
+export {
+  DEFAULT_FILE_IMPORTER_LIMIT,
+  extractCalleeDocstring,
+  type FileLineReader,
+  mapFileImporters,
+  type RawFileImporter,
+  RawFileImporterSchema,
+  type RawFileImportersGroup,
+  RawFileImportersGroupSchema,
+  readCallerSnippet,
+}
 
 export const MAX_CALLER_SNIPPETS = 6
 
@@ -73,6 +95,8 @@ export type RawGraphNode = (typeof RawGraphNodeSchema)["Type"]
 export const RawCallEdgeSchema = Schema.Struct({
   kind: Schema.String,
   line: Schema.optional(Schema.NullOr(Schema.Int)),
+  column: Schema.optional(Schema.NullOr(Schema.Int)),
+  refName: Schema.optional(Schema.NullOr(Schema.String)),
   provenance: Schema.optional(Schema.NullOr(Schema.String)),
   resolvedBy: Schema.optional(Schema.NullOr(Schema.String)),
   confidence: Schema.optional(Schema.NullOr(Schema.Finite)),
@@ -121,20 +145,6 @@ export const RawUnlinkedGroupSchema = Schema.Struct({
 })
 export type RawUnlinkedGroup = (typeof RawUnlinkedGroupSchema)["Type"]
 
-export const RawFileImporterSchema = Schema.Struct({
-  filePath: Schema.String,
-  importLine: Schema.NullOr(Schema.Int),
-  importStatement: Schema.NullOr(Schema.String),
-})
-export type RawFileImporter = (typeof RawFileImporterSchema)["Type"]
-
-export const RawFileImportersGroupSchema = Schema.Struct({
-  filePath: Schema.String,
-  importers: Schema.Array(RawFileImporterSchema),
-})
-export type RawFileImportersGroup = (typeof RawFileImportersGroupSchema)["Type"]
-
-export type FileLineReader = (relPath: string) => ReadonlyArray<string> | null
 export interface PackageImportsEntry {
   readonly packageDirRel: string
   readonly imports: ReadonlyMap<string, ReadonlyArray<string>>
@@ -530,26 +540,6 @@ export const callerUsesMember = (
   return false
 }
 
-export const readCallerSnippet = (
-  relPath: string,
-  targetLine: number,
-  readFileLines: FileLineReader,
-): string | null => {
-  const lines = readFileLines(relPath)
-  if (lines === null || targetLine < 1 || targetLine > lines.length) {
-    return null
-  }
-  const from = Math.max(1, targetLine - 1)
-  const to = Math.min(lines.length, targetLine + 2)
-  const width = String(to).length
-  const out: Array<string> = []
-  for (let i = from; i <= to; i += 1) {
-    const marker = i === targetLine ? ">" : " "
-    out.push(`${marker} ${String(i).padStart(width, " ")} | ${lines[i - 1] ?? ""}`)
-  }
-  return out.join("\n")
-}
-
 export interface MappedCallersResult {
   readonly callers: ReadonlyArray<CallerEdge>
   readonly topProdCallerNodeIds: ReadonlyArray<string>
@@ -727,709 +717,81 @@ export const mapCallerRows = (params: {
   }
 }
 
-const MAX_CALLEE_DOCSTRING_LENGTH = 240
-const DEFAULT_FILE_IMPORTER_LIMIT = 10
-const MAX_FILE_IMPORTER_SNIPPETS = 6
-
-export const extractCalleeDocstring = (raw: string | null | undefined): string | null => {
-  if (raw === undefined || raw === null) {
-    return null
-  }
-  const cleanedLines = raw
-    .split(/\r?\n/)
-    .map((line) =>
-      line
-        .replace(/^\s*\/\*\*?|\*\/\s*$/g, "")
-        .replace(/^\s*\*\s?/, "")
-        .trim(),
-    )
-    .filter((line) => line.length > 0)
-  if (cleanedLines.length === 0) {
-    return null
-  }
-  const deprecatedLines: Array<string> = []
-  let inDeprecatedTag = false
-  for (const line of cleanedLines) {
-    if (/@deprecated\b/i.test(line)) {
-      inDeprecatedTag = true
-      deprecatedLines.push(line)
-    } else if (inDeprecatedTag) {
-      if (/^@[A-Za-z]/.test(line)) {
-        inDeprecatedTag = false
-      } else {
-        deprecatedLines.push(line)
-      }
-    }
-  }
-  const selected = deprecatedLines.length > 0 ? deprecatedLines : cleanedLines.slice(0, 2)
-  const joined = selected.join(" ")
-  return joined.length > MAX_CALLEE_DOCSTRING_LENGTH
-    ? `${joined.slice(0, MAX_CALLEE_DOCSTRING_LENGTH - 1)}…`
-    : joined
-}
-
-export const mapFileImporters = (params: {
-  readonly importers: ReadonlyArray<RawFileImporter> | undefined
-  readonly includeTests?: boolean | undefined
-  readonly includeSnippets?: boolean | undefined
-  readonly limit?: number | undefined
-  readonly readFileLines: FileLineReader
-}): {
-  readonly fileImporters: ReadonlyArray<FileImporterEdge>
-  readonly totalFileImporters: number
-  readonly totalTestFileImporters: number
-} => {
-  const entries = params.importers ?? []
-  if (entries.length === 0) {
-    return { fileImporters: [], totalFileImporters: 0, totalTestFileImporters: 0 }
-  }
-  const prod: Array<RawFileImporter> = []
-  const tests: Array<RawFileImporter> = []
-  for (const entry of entries) {
-    if (isTestFilePath(entry.filePath)) {
-      tests.push(entry)
-    } else {
-      prod.push(entry)
-    }
-  }
-  const sortEntries = (a: RawFileImporter, b: RawFileImporter): number =>
-    a.filePath.localeCompare(b.filePath) || (a.importLine ?? 0) - (b.importLine ?? 0)
-  prod.sort(sortEntries)
-  tests.sort(sortEntries)
-
-  const effectiveLimit =
-    params.limit !== undefined && params.limit > 0 ? params.limit : DEFAULT_FILE_IMPORTER_LIMIT
-  const combined = params.includeTests === true ? [...prod, ...tests] : prod
-  const limited = combined.slice(0, effectiveLimit)
-
-  const mapped = limited.map((entry, idx) => {
-    const snippet =
-      params.includeSnippets === true &&
-      idx < MAX_FILE_IMPORTER_SNIPPETS &&
-      entry.importLine !== null
-        ? readCallerSnippet(entry.filePath, entry.importLine, params.readFileLines)
-        : undefined
-    return new FileImporterEdge({
-      filePath: entry.filePath,
-      importLine: entry.importLine,
-      importStatement: entry.importStatement,
-      ...(snippet !== undefined ? { snippet } : {}),
-    })
-  })
-
-  return {
-    fileImporters: mapped,
-    totalFileImporters: prod.length,
-    totalTestFileImporters: tests.length,
-  }
-}
-
-const MAX_IMPORT_SPAN_SCAN = 30
-const IMPORT_OR_EXPORT_START_RE = /^\s*(?:import|export)\b/
-const IMPORT_FROM_CLAUSE_RE = /\bfrom\s*["']/
-const IMPORT_SPECIFIER_CAPTURE_RE = /\bfrom\s*["']([^"']+)["']/
-const SIDE_EFFECT_IMPORT_RE = /^\s*import\s*["']/
-const STRING_LITERAL_RE = /(["'`])(?:\\.|(?!\1).)*\1/g
-const IDENTIFIER_TOKEN_RE = /\b[A-Za-z_$][A-Za-z0-9_$]*\b/g
-const TOP_LEVEL_KEYWORD_STOP_SET = new Set([
-  "import",
-  "export",
-  "from",
-  "as",
-  "type",
-  "default",
-  "const",
-  "let",
-  "var",
-  "function",
-  "class",
-  "interface",
-  "enum",
-  "return",
-  "new",
-  "typeof",
-  "void",
-  "await",
-  "async",
-])
-
-const extractSpecifierSlice = (cleaned: string): string => {
-  const openIdx = cleaned.indexOf("{")
-  const closeIdx = cleaned.indexOf("}")
-  if (openIdx !== -1) {
-    return closeIdx > openIdx ? cleaned.slice(openIdx + 1, closeIdx) : cleaned.slice(openIdx + 1)
-  }
-  if (closeIdx !== -1) {
-    return cleaned.slice(0, closeIdx)
-  }
-  if (IMPORT_OR_EXPORT_START_RE.test(cleaned) || /\bfrom\b/.test(cleaned)) {
-    return ""
-  }
-  return cleaned
-}
-
-const extractIdentifierTokens = (text: string, isImportStatement = false): ReadonlySet<string> => {
-  const cleaned = text
-    .replace(/\/\*[\s\S]*?\*\//g, " ")
-    .replace(/\/\/.*$/gm, " ")
-    .replace(STRING_LITERAL_RE, " ")
-  const slice = isImportStatement ? extractSpecifierSlice(cleaned) : cleaned
-  const withoutAliases = slice.replace(/\bas\s+[A-Za-z_$][A-Za-z0-9_$]*\b/g, " ")
-  const tokens = withoutAliases.match(IDENTIFIER_TOKEN_RE) ?? []
-  return new Set(tokens.filter((token) => !TOP_LEVEL_KEYWORD_STOP_SET.has(token)))
-}
-
-export const findImportStatementSpan = (
-  lines: ReadonlyArray<string>,
-  line: number,
-): { readonly startLine: number; readonly endLine: number } => {
-  if (line < 1 || line > lines.length) {
-    return { startLine: line, endLine: line }
-  }
-  const targetIdx = line - 1
-  const currentLine = lines[targetIdx] ?? ""
-
-  if (
-    IMPORT_OR_EXPORT_START_RE.test(currentLine) &&
-    (IMPORT_FROM_CLAUSE_RE.test(currentLine) || SIDE_EFFECT_IMPORT_RE.test(currentLine))
-  ) {
-    return { startLine: line, endLine: line }
-  }
-
-  let startIdx = -1
-  const minIdx = Math.max(0, targetIdx - MAX_IMPORT_SPAN_SCAN)
-  for (let i = targetIdx; i >= minIdx; i -= 1) {
-    const candidate = lines[i] ?? ""
-    if (i < targetIdx) {
-      const trimmed = candidate.trim()
-      if (
-        trimmed.length === 0 ||
-        IMPORT_FROM_CLAUSE_RE.test(candidate) ||
-        SIDE_EFFECT_IMPORT_RE.test(candidate) ||
-        trimmed.endsWith(";")
-      ) {
-        break
-      }
-    }
-    if (IMPORT_OR_EXPORT_START_RE.test(candidate)) {
-      startIdx = i
-      break
-    }
-  }
-
-  if (startIdx === -1) {
-    return { startLine: line, endLine: line }
-  }
-
-  let endIdx = -1
-  const maxIdx = Math.min(lines.length - 1, startIdx + MAX_IMPORT_SPAN_SCAN)
-  for (let j = startIdx; j <= maxIdx; j += 1) {
-    const candidate = lines[j] ?? ""
-    if (j > startIdx && IMPORT_OR_EXPORT_START_RE.test(candidate)) {
-      break
-    }
-    if (
-      IMPORT_FROM_CLAUSE_RE.test(candidate) ||
-      SIDE_EFFECT_IMPORT_RE.test(candidate) ||
-      candidate.trim().endsWith(";")
-    ) {
-      endIdx = j
-      break
-    }
-  }
-
-  if (endIdx < targetIdx) {
-    return { startLine: line, endLine: line }
-  }
-
-  const combined = lines.slice(startIdx, endIdx + 1).join("\n")
-  if (IMPORT_FROM_CLAUSE_RE.test(combined) || SIDE_EFFECT_IMPORT_RE.test(combined)) {
-    return { startLine: startIdx + 1, endLine: endIdx + 1 }
-  }
-
-  return { startLine: line, endLine: line }
-}
-
-const MAX_REEXPORT_CHAIN_DEPTH = 4
-const REEXPORT_CLAUSE_RE =
-  /\bexport\s+(?:type\s+)?(\*(?:\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*))?|\{([^}]*)\})\s+from\s*["'](\.[^"']+)["']/g
-const REEXPORT_SPECIFIER_RE =
-  /^\s*(?:type\s+)?([A-Za-z_$][A-Za-z0-9_$]*)(?:\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*))?\s*$/
-const REEXPORT_CANDIDATE_SUFFIXES = [
-  ".ts",
-  ".tsx",
-  ".mts",
-  ".cts",
-  ".js",
-  ".jsx",
-  ".mjs",
-  ".cjs",
-  "/index.ts",
-  "/index.tsx",
-  "/index.js",
-] as const
-
-const readFileForStem = (
-  stem: string,
-  readFileLines: FileLineReader,
-): { readonly filePath: string; readonly lines: ReadonlyArray<string> } | null => {
-  for (const suffix of REEXPORT_CANDIDATE_SUFFIXES) {
-    const candidate = `${stem}${suffix}`
-    const lines = readFileLines(candidate)
-    if (lines !== null) {
-      return { filePath: candidate, lines }
-    }
-  }
-  return null
-}
-
-const addAllowedBinding = (map: Map<string, Set<string>>, stem: string, binding: string): void => {
-  for (const key of [stem, `${stem}/index`]) {
-    let set = map.get(key)
-    if (set === undefined) {
-      set = new Set()
-      map.set(key, set)
-    }
-    set.add(binding)
-  }
-}
-
-const WILDCARD_ALL = "*"
-const WILDCARD_NAMED_ONLY = "*-no-default"
-const isWildcardBinding = (binding: string): boolean =>
-  binding === WILDCARD_ALL || binding === WILDCARD_NAMED_ONLY
-
-const LOCAL_NAMED_EXPORT_DECL_RE =
-  /\bexport\s+(?:declare\s+)?(?:async\s+)?(?:function|class|const|let|var|enum|interface|type|namespace)\s+([A-Za-z_$][A-Za-z0-9_$]*)\b/g
-const LOCAL_EXPORT_LIST_RE = /\bexport\s+(?:type\s+)?\{([^}]*)\}(?!\s*from\b)/g
-const LOCAL_EXPORT_DEFAULT_IDENT_RE =
-  /\bexport\s+default\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:;|$|\n)/g
-const LOCAL_RELATIVE_IMPORT_RE = /\bimport\s+(?:type\s+)?([^;]*?)\s+from\s*["'](\.[^"']+)["']/g
-
-const parseLocalRelativeImports = (
-  cleanedSource: string,
-  baseDir: string,
-): ReadonlyMap<string, { readonly nextStem: string; readonly binding: string }> => {
-  const localImports = new Map<string, { readonly nextStem: string; readonly binding: string }>()
-  for (const match of cleanedSource.matchAll(LOCAL_RELATIVE_IMPORT_RE)) {
-    const clause = match[1]?.trim()
-    const nextSpec = match[2]
-    if (clause === undefined || clause.length === 0 || nextSpec === undefined) {
-      continue
-    }
-    const nextStem = stripScriptExtension(normalizeRelativeJoin(baseDir, nextSpec))
-    const braceMatch = /\{([^}]*)\}/.exec(clause)
-    if (braceMatch !== null) {
-      const body = braceMatch[1] ?? ""
-      for (const rawEntry of body.split(",")) {
-        const specMatch = REEXPORT_SPECIFIER_RE.exec(rawEntry)
-        const importedName = specMatch?.[1]
-        if (importedName === undefined) {
-          continue
-        }
-        const localName = specMatch?.[2] ?? importedName
-        localImports.set(localName, { nextStem, binding: importedName })
-      }
-      const beforeBrace = clause.slice(0, braceMatch.index).replace(/,\s*$/, "").trim()
-      if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(beforeBrace)) {
-        localImports.set(beforeBrace, { nextStem, binding: "default" })
-      }
-      continue
-    }
-    const starMatch = /\*\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)$/.exec(clause)
-    if (starMatch?.[1] !== undefined) {
-      localImports.set(starMatch[1], { nextStem, binding: WILDCARD_ALL })
-      const beforeStar = clause.slice(0, starMatch.index).replace(/,\s*$/, "").trim()
-      if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(beforeStar)) {
-        localImports.set(beforeStar, { nextStem, binding: "default" })
-      }
-      continue
-    }
-    if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(clause)) {
-      localImports.set(clause, { nextStem, binding: "default" })
-    }
-  }
-  return localImports
-}
-
-const resolveRelativeImportTargetBindings = (params: {
-  readonly importerFilePath: string
-  readonly specifier: string
-  readonly requestedBindings: ReadonlySet<string>
-  readonly readFileLines: FileLineReader
-}): ReadonlyMap<string, ReadonlySet<string>> => {
-  const initialStem = stripScriptExtension(
-    normalizeRelativeJoin(dirnamePosix(params.importerFilePath), params.specifier),
-  )
-  const allowedBindingsByStem = new Map<string, Set<string>>()
-  const visited = new Set<string>()
-  const queue: Array<{ readonly stem: string; readonly binding: string; readonly depth: number }> =
-    []
-
-  const enqueue = (stem: string, binding: string, depth: number): void => {
-    addAllowedBinding(allowedBindingsByStem, stem, binding)
-    const visitKey = `${stem}\u0000${binding}`
-    if (!visited.has(visitKey)) {
-      visited.add(visitKey)
-      queue.push({ stem, binding, depth })
-    }
-  }
-
-  for (const binding of params.requestedBindings) {
-    enqueue(initialStem, binding, 0)
-  }
-
-  while (queue.length > 0) {
-    const current = queue.shift()
-    if (current === undefined || current.depth >= MAX_REEXPORT_CHAIN_DEPTH) {
-      continue
-    }
-    const resolved = readFileForStem(current.stem, params.readFileLines)
-    if (resolved === null) {
-      continue
-    }
-    const cleaned = resolved.lines
-      .join("\n")
-      .replace(/\/\*[\s\S]*?\*\//g, " ")
-      .replace(/\/\/.*$/gm, " ")
-    const baseDir = dirnamePosix(resolved.filePath)
-    const localImports = parseLocalRelativeImports(cleaned, baseDir)
-
-    const explicitExports = new Set<string>()
-    for (const match of cleaned.matchAll(LOCAL_NAMED_EXPORT_DECL_RE)) {
-      const name = match[1]
-      if (name !== undefined) {
-        explicitExports.add(name)
-      }
-    }
-    for (const match of cleaned.matchAll(LOCAL_EXPORT_DEFAULT_IDENT_RE)) {
-      const localName = match[1]
-      if (
-        localName !== undefined &&
-        (current.binding === "default" || current.binding === WILDCARD_ALL)
-      ) {
-        const imported = localImports.get(localName)
-        if (imported !== undefined) {
-          enqueue(imported.nextStem, imported.binding, current.depth + 1)
-        }
-      }
-    }
-    for (const match of cleaned.matchAll(LOCAL_EXPORT_LIST_RE)) {
-      const listBody = match[1]
-      if (listBody === undefined) {
-        continue
-      }
-      for (const rawEntry of listBody.split(",")) {
-        const specMatch = REEXPORT_SPECIFIER_RE.exec(rawEntry)
-        const originalName = specMatch?.[1]
-        if (originalName !== undefined) {
-          const exportedName = specMatch?.[2] ?? originalName
-          explicitExports.add(exportedName)
-          const matchesRequested =
-            exportedName === current.binding ||
-            current.binding === WILDCARD_ALL ||
-            (current.binding === WILDCARD_NAMED_ONLY && exportedName !== "default")
-          if (matchesRequested) {
-            const imported = localImports.get(originalName)
-            if (imported !== undefined) {
-              enqueue(imported.nextStem, imported.binding, current.depth + 1)
-            } else {
-              addAllowedBinding(allowedBindingsByStem, current.stem, originalName)
-            }
-          }
-        }
-      }
-    }
-
-    const starReexportStems: Array<string> = []
-    for (const match of cleaned.matchAll(REEXPORT_CLAUSE_RE)) {
-      const clause = match[1]
-      const starAlias = match[2]
-      const namedBody = match[3]
-      const nextSpec = match[4]
-      if (clause === undefined || nextSpec === undefined) {
-        continue
-      }
-      const nextStem = stripScriptExtension(normalizeRelativeJoin(baseDir, nextSpec))
-      if (clause.startsWith("*")) {
-        if (starAlias !== undefined) {
-          explicitExports.add(starAlias)
-          if (current.binding === starAlias || isWildcardBinding(current.binding)) {
-            enqueue(nextStem, WILDCARD_ALL, current.depth + 1)
-          }
-        } else {
-          starReexportStems.push(nextStem)
-        }
-        continue
-      }
-      if (namedBody === undefined) {
-        continue
-      }
-      for (const rawEntry of namedBody.split(",")) {
-        const specMatch = REEXPORT_SPECIFIER_RE.exec(rawEntry)
-        const originalName = specMatch?.[1]
-        if (originalName === undefined) {
-          continue
-        }
-        const exportedName = specMatch?.[2] ?? originalName
-        explicitExports.add(exportedName)
-        const matchesRequested =
-          exportedName === current.binding ||
-          current.binding === WILDCARD_ALL ||
-          (current.binding === WILDCARD_NAMED_ONLY && exportedName !== "default")
-        if (matchesRequested) {
-          enqueue(nextStem, originalName, current.depth + 1)
-        }
-      }
-    }
-
-    if (
-      current.binding !== "default" &&
-      (isWildcardBinding(current.binding) || !explicitExports.has(current.binding))
-    ) {
-      const forwardedBinding = isWildcardBinding(current.binding)
-        ? WILDCARD_NAMED_ONLY
-        : current.binding
-      for (const nextStem of starReexportStems) {
-        enqueue(nextStem, forwardedBinding, current.depth + 1)
-      }
-    }
-  }
-
-  return allowedBindingsByStem
-}
-
-const DEFAULT_OR_NAMESPACE_IMPORT_RE =
-  /^\s*import\s+(?:type\s+)?(?:[A-Za-z_$][A-Za-z0-9_$]*|\*\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*)\s*(?:,|\bfrom\b)|\bdefault\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*/
-
-const isDefaultExportedSymbol = (
-  row: RawCallSiteRow,
-  readFileLines: FileLineReader,
-): boolean | null => {
-  const lines = readFileLines(row.node.filePath)
-  if (lines === null) {
-    return null
-  }
-  const startLineText = lines[row.node.startLine - 1] ?? ""
-  if (/\bexport\s+default\b/.test(startLineText)) {
-    return true
-  }
-  const escapedName = row.node.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-  const defaultExportRefRe = new RegExp(`\\bexport\\s+default\\s+${escapedName}\\b`)
-  if (lines.some((line) => defaultExportRefRe.test(line))) {
-    return true
-  }
-  return false
-}
-
-const isNamedExportedSymbol = (row: RawCallSiteRow, readFileLines: FileLineReader): boolean => {
-  const lines = readFileLines(row.node.filePath)
-  if (lines === null) {
+const edgeMatchesDiagnosticColumn = (
+  edge: RawCallEdge,
+  columns: ReadonlyArray<number>,
+  fallbackName: string,
+): boolean => {
+  if (edge.column === undefined || edge.column === null || edge.column <= 0) {
     return false
   }
-  const startLineText = lines[row.node.startLine - 1] ?? ""
-  if (/\bexport\s+(?!default\b)/.test(startLineText)) {
-    return true
-  }
-  const cleaned = lines
-    .join("\n")
-    .replace(/\/\*[\s\S]*?\*\//g, " ")
-    .replace(/\/\/.*$/gm, " ")
-  for (const match of cleaned.matchAll(LOCAL_EXPORT_LIST_RE)) {
-    const listBody = match[1]
-    if (listBody === undefined) {
-      continue
-    }
-    for (const rawEntry of listBody.split(",")) {
-      const specMatch = REEXPORT_SPECIFIER_RE.exec(rawEntry)
-      const originalName = specMatch?.[1]
-      const exportedName = specMatch?.[2] ?? originalName
-      if (originalName === row.node.name && exportedName !== "default") {
-        return true
-      }
-    }
-  }
-  return false
+  const startCol = edge.column + 1
+  const tokenLen = Math.max(1, (edge.refName ?? fallbackName).length)
+  const endCol = startCol + tokenLen - 1
+  return columns.some((col) => col >= startCol && col <= endCol)
 }
 
-const filterLinelessRowsForStatement = (params: {
+export const filterTopLevelCalleeRows = (params: {
   readonly rows: ReadonlyArray<RawCallSiteRow>
-  readonly importerFilePath: string
-  readonly spanText: string
-  readonly identifiers: ReadonlySet<string>
-  readonly readFileLines: FileLineReader
-  readonly allowDefaultFallback: boolean
-}): ReadonlyArray<RawCallSiteRow> => {
-  if (params.rows.length === 0) {
-    return []
-  }
-
-  const specifier = IMPORT_SPECIFIER_CAPTURE_RE.exec(params.spanText)?.[1] ?? null
-  if (specifier?.startsWith(".")) {
-    const requestedBindings = new Set<string>(params.identifiers)
-    const wantsDefaultOrNamespace =
-      params.allowDefaultFallback && DEFAULT_OR_NAMESPACE_IMPORT_RE.test(params.spanText)
-    if (wantsDefaultOrNamespace) {
-      if (/\*\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*/.test(params.spanText)) {
-        requestedBindings.add(WILDCARD_ALL)
-      } else {
-        requestedBindings.add("default")
-      }
-    }
-    if (/^\s*export\s+(?:type\s+)?\*\s+from\b/.test(params.spanText)) {
-      requestedBindings.add(WILDCARD_NAMED_ONLY)
-    } else if (
-      /^\s*export\s+(?:type\s+)?\*\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*\s+from\b/.test(params.spanText)
-    ) {
-      requestedBindings.add(WILDCARD_ALL)
-    }
-    if (requestedBindings.size === 0) {
-      return []
-    }
-
-    const allowedBindingsByStem = resolveRelativeImportTargetBindings({
-      importerFilePath: params.importerFilePath,
-      specifier,
-      requestedBindings,
-      readFileLines: params.readFileLines,
-    })
-
-    const namedMatches: Array<RawCallSiteRow> = []
-    const defaultMatches: Array<RawCallSiteRow> = []
-    const unknownDefaultMatches: Array<RawCallSiteRow> = []
-
-    for (const row of params.rows) {
-      const targetStem = stripScriptExtension(row.node.filePath.replaceAll("\\", "/"))
-      const allowedNames = allowedBindingsByStem.get(targetStem)
-      if (allowedNames === undefined) {
-        continue
-      }
-      if (allowedNames.has(WILDCARD_ALL) || allowedNames.has(row.node.name)) {
-        namedMatches.push(row)
-        continue
-      }
-      if (
-        allowedNames.has(WILDCARD_NAMED_ONLY) &&
-        (isDefaultExportedSymbol(row, params.readFileLines) !== true ||
-          isNamedExportedSymbol(row, params.readFileLines))
-      ) {
-        namedMatches.push(row)
-        continue
-      }
-      if (allowedNames.has("default")) {
-        const isDefault = isDefaultExportedSymbol(row, params.readFileLines)
-        if (isDefault === true) {
-          defaultMatches.push(row)
-        } else if (isDefault === null) {
-          unknownDefaultMatches.push(row)
-        }
-      }
-    }
-
-    if (defaultMatches.length > 0) {
-      return [...namedMatches, ...defaultMatches]
-    }
-    return [...namedMatches, ...unknownDefaultMatches]
-  }
-
-  const byName = params.rows.filter((row) => params.identifiers.has(row.node.name))
-  if (byName.length === 0) {
-    return []
-  }
-
-  const filesByName = new Map<string, Set<string>>()
-  for (const row of byName) {
-    let files = filesByName.get(row.node.name)
-    if (files === undefined) {
-      files = new Set()
-      filesByName.set(row.node.name, files)
-    }
-    files.add(row.node.filePath)
-  }
-  return byName.filter((row) => (filesByName.get(row.node.name)?.size ?? 0) === 1)
-}
-
-const filterTopLevelCalleeRows = (params: {
-  readonly rows: ReadonlyArray<RawCallSiteRow>
-  readonly filePath: string
+  readonly fileNodes: ReadonlyArray<RawGraphNode>
   readonly line: number
-  readonly readFileLines: (filePath: string) => ReadonlyArray<string> | null
+  readonly columns?: ReadonlyArray<number> | undefined
 }): ReadonlyArray<RawCallSiteRow> => {
-  const sourceLines = params.readFileLines(params.filePath)
-  if (sourceLines === null) {
-    return params.rows.filter((row) =>
-      row.edges.some(
-        (edge) => edge.line !== undefined && edge.line !== null && edge.line === params.line,
-      ),
-    )
-  }
+  const importNode = params.fileNodes.find(
+    (node) =>
+      node.kind === "import" && node.startLine <= params.line && params.line <= node.endLine,
+  )
+  const spanStart = importNode?.startLine ?? params.line
+  const spanEnd = importNode?.endLine ?? params.line
 
-  const span = findImportStatementSpan(sourceLines, params.line)
-  const spanText = sourceLines.slice(span.startLine - 1, span.endLine).join("\n")
-  const isImportStatement =
-    IMPORT_FROM_CLAUSE_RE.test(spanText) || SIDE_EFFECT_IMPORT_RE.test(spanText)
-  const lineText = sourceLines[params.line - 1] ?? ""
-  const lineIdentifiers = extractIdentifierTokens(lineText, isImportStatement)
-  const isMultiLineSpecifierLine =
-    span.endLine > span.startLine &&
-    !IMPORT_OR_EXPORT_START_RE.test(lineText) &&
-    !IMPORT_FROM_CLAUSE_RE.test(lineText)
-
-  const inSpanRows: Array<RawCallSiteRow> = []
-  const linelessRows: Array<RawCallSiteRow> = []
-
+  const inSpan: Array<RawCallSiteRow> = []
   for (const row of params.rows) {
-    const edgeLines = row.edges
-      .map((edge) => edge.line)
-      .filter((line): line is number => line !== undefined && line !== null)
-    if (edgeLines.length === 0) {
-      linelessRows.push(row)
-    } else if (edgeLines.some((line) => line >= span.startLine && line <= span.endLine)) {
-      inSpanRows.push(row)
+    const matchedEdges = row.edges.filter(
+      (edge) =>
+        edge.line !== undefined &&
+        edge.line !== null &&
+        edge.line >= spanStart &&
+        edge.line <= spanEnd,
+    )
+    if (matchedEdges.length > 0) {
+      inSpan.push({ node: row.node, edges: matchedEdges })
+    }
+  }
+  if (inSpan.length <= 1) {
+    return inSpan
+  }
+
+  const exactLineRows = inSpan
+    .map((row) => ({
+      node: row.node,
+      edges: row.edges.filter((edge) => edge.line === params.line),
+    }))
+    .filter((row) => row.edges.length > 0)
+  if (exactLineRows.length === 0) {
+    return inSpan
+  }
+
+  const positiveCols = (params.columns ?? []).filter((col) => col > 0)
+  if (exactLineRows.length > 1 && positiveCols.length > 0) {
+    const byColumn = exactLineRows
+      .map((row) => ({
+        node: row.node,
+        edges: row.edges.filter((edge) =>
+          edgeMatchesDiagnosticColumn(edge, positiveCols, row.node.name),
+        ),
+      }))
+      .filter((row) => row.edges.length > 0)
+    if (byColumn.length > 0) {
+      return byColumn
     }
   }
 
-  const inSpanNamed = inSpanRows.filter((row) => lineIdentifiers.has(row.node.name))
-  const linelessNamed = filterLinelessRowsForStatement({
-    rows: linelessRows,
-    importerFilePath: params.filePath,
-    spanText,
-    identifiers: lineIdentifiers,
-    readFileLines: params.readFileLines,
-    allowDefaultFallback: !isMultiLineSpecifierLine,
-  })
-
-  if (inSpanRows.length > 0) {
-    if (isMultiLineSpecifierLine && inSpanNamed.length > 0) {
-      return [...inSpanNamed, ...linelessNamed]
-    }
-    const namedIds = new Set(inSpanNamed.map((row) => row.node.id))
-    const remainingInSpan = inSpanRows.filter((row) => !namedIds.has(row.node.id))
-    return [...inSpanNamed, ...remainingInSpan, ...linelessNamed]
-  }
-
-  if (linelessNamed.length > 0) {
-    return linelessNamed
-  }
-
-  if (linelessRows.length > 0) {
-    const spanIdentifiers = extractIdentifierTokens(spanText, isImportStatement)
-    return filterLinelessRowsForStatement({
-      rows: linelessRows,
-      importerFilePath: params.filePath,
-      spanText,
-      identifiers: spanIdentifiers,
-      readFileLines: params.readFileLines,
-      allowDefaultFallback: true,
-    })
-  }
-
-  return []
+  return exactLineRows
 }
 
 export const mapCalleeRows = (params: {
   readonly rows: ReadonlyArray<RawCallSiteRow>
-  readonly selfId: string
+  readonly selfId: string | null
   readonly limit?: number | undefined
   readonly includeSignatures?: boolean | undefined
   readonly includeDocstrings?: boolean | undefined
@@ -1437,7 +799,7 @@ export const mapCalleeRows = (params: {
 }): ReadonlyArray<CalleeEdge> => {
   const out: Array<CalleeEdge> = []
   for (const row of params.rows) {
-    if (row.node.id === params.selfId) {
+    if (params.selfId !== null && row.node.id === params.selfId) {
       continue
     }
     const rels = Array.from(new Set(row.edges.map((e) => e.kind)))
@@ -1459,7 +821,9 @@ export const mapCalleeRows = (params: {
     }
 
     const docstring =
-      params.includeDocstrings === true ? extractCalleeDocstring(row.node.docstring) : undefined
+      params.includeDocstrings === true
+        ? (extractCalleeDocstring(row.node.docstring) ?? undefined)
+        : undefined
 
     out.push(
       new CalleeEdge({
@@ -1470,7 +834,7 @@ export const mapCalleeRows = (params: {
         callLines,
         relationships,
         signature: params.includeSignatures === false ? null : (row.node.signature ?? null),
-        ...(docstring !== undefined && docstring !== null ? { docstring } : {}),
+        docstring,
       }),
     )
   }
@@ -2491,6 +1855,7 @@ const nonEmpty = <A>(items: ReadonlyArray<A> | undefined): Array<A> | undefined 
 export const hydrateLocationContext = (params: {
   readonly filePath: string
   readonly line: number
+  readonly columns?: ReadonlyArray<number> | undefined
   readonly wantCallers: boolean
   readonly wantCallerSnippets: boolean
   readonly callerLimit?: number | undefined
@@ -2571,13 +1936,13 @@ export const hydrateLocationContext = (params: {
     } else if (params.calleeRows.length > 0) {
       const matchedRows = filterTopLevelCalleeRows({
         rows: params.calleeRows,
-        filePath: params.filePath,
+        fileNodes: params.fileNodes,
         line: params.line,
-        readFileLines: params.readFileLines,
+        columns: params.columns,
       })
       callees = mapCalleeRows({
         rows: matchedRows,
-        selfId: "",
+        selfId: null,
         limit: params.calleeLimit,
         includeSignatures: params.wantCalleeSignatures,
         includeDocstrings: params.wantCalleeDocstrings,
@@ -2674,15 +2039,6 @@ export const hydrateLocationContext = (params: {
     totalUnlinkedCallSites: unlinked?.totalUnlinkedCallSites,
     rationaleNotes: nonEmpty(rationaleNotes),
     importCycles: nonEmpty(importCycles),
-    ...(mappedFileImporters !== undefined &&
-    (mappedFileImporters.fileImporters.length > 0 ||
-      mappedFileImporters.totalFileImporters > 0 ||
-      mappedFileImporters.totalTestFileImporters > 0)
-      ? {
-          fileImporters: [...mappedFileImporters.fileImporters],
-          totalFileImporters: mappedFileImporters.totalFileImporters,
-          totalTestFileImporters: mappedFileImporters.totalTestFileImporters,
-        }
-      : {}),
+    fileImporters: mappedFileImporters,
   })
 }

@@ -1372,11 +1372,25 @@ describe("end-to-end splint analysis", () => {
             path.join(dir, "src", "legacy.ts"),
             [
               "/**",
+              " * Legacy default invoice handler.",
+              " * @deprecated Use createInvoiceV2 instead.",
+              " */",
+              "export default function legacyDefault(id: string): string {",
+              '  return "def:" + id',
+              "}",
+              "/**",
               " * Formats an invoice.",
               " * @deprecated Use formatInvoiceV2 instead.",
               " */",
               "export function formatInvoice(id: string): string {",
               "  return id",
+              "}",
+              "/**",
+              " * Legacy tax helper.",
+              " * @deprecated Use computeTaxV2 instead.",
+              " */",
+              "export function legacyTax(id: string): string {",
+              '  return "tax:" + id',
               "}",
               "export function formatInvoiceV2(id: string): string {",
               '  return "v2:" + id',
@@ -1384,16 +1398,39 @@ describe("end-to-end splint analysis", () => {
             ].join("\n"),
           )
           yield* fs.writeFileString(
+            path.join(dir, "src", "legacyIdent.ts"),
+            [
+              "/**",
+              " * Legacy identifier default export.",
+              " * @deprecated Use newIdentHelper instead.",
+              " */",
+              "function legacyIdentHelper(id: string): string {",
+              '  return "ident:" + id',
+              "}",
+              "export default legacyIdentHelper",
+            ].join("\n"),
+          )
+          yield* fs.writeFileString(
             path.join(dir, "src", "index.ts"),
-            'export { formatInvoice, formatInvoiceV2 } from "./legacy.js"\n',
+            [
+              'export { formatInvoice as fi, formatInvoiceV2 } from "./legacy.js"',
+              'export * from "./legacy.js"',
+            ].join("\n"),
           )
           yield* fs.writeFileString(
             path.join(dir, "src", "consumer.ts"),
             [
-              'import { formatInvoice } from "./legacy.js"',
-              'import { formatInvoiceV2 } from "./index.js"',
+              "import legacyDefault, {",
+              "  formatInvoice,",
+              "} from './legacy.js'",
+              "import legacyIdentHelper from './legacyIdent.js'",
+              "import {",
+              "  fi,",
+              "  formatInvoiceV2,",
+              "  legacyTax,",
+              "} from './index.js'",
               "export function render(id: string): string {",
-              "  return formatInvoice(id) + formatInvoiceV2(id)",
+              "  return legacyDefault(id) + formatInvoice(id) + legacyIdentHelper(id) + fi(id) + formatInvoiceV2(id) + legacyTax(id)",
               "}",
             ].join("\n"),
           )
@@ -1406,7 +1443,7 @@ describe("end-to-end splint analysis", () => {
           )
           yield* fs.writeFileString(
             path.join(dir, "src", "cycleA.ts"),
-            'import { pingB } from "./cycleB.js"\nexport function pingA(): string { return pingB() }\n',
+            'import * as cycleB from "./cycleB.js"\nexport function pingA(): string { return cycleB.pingB() }\n',
           )
           yield* fs.writeFileString(
             path.join(dir, "src", "cycleB.ts"),
@@ -1417,35 +1454,71 @@ describe("end-to-end splint analysis", () => {
           assert.strictEqual(jsonRes.exitCode, 0)
           const report = yield* decodeReportJson(jsonRes.stdout)
 
-          // 1. Barrel file (`src/index.ts`) gets File Importers (`src/consumer.ts` + 1 test file)
+          // 1. Barrel file (`src/index.ts`) gets File Importers (`src/consumer.ts` with full multi-line statement + 1 test file)
           const barrelPacket = report.packets.find(
             (p) => p.filePath === "src/index.ts" && p.rules.includes("arch/no-barrel-file"),
           )
           assert.isDefined(barrelPacket)
-          assert.isTrue(
-            (barrelPacket.fileImporters ?? []).some((imp) => imp.filePath === "src/consumer.ts"),
+          const consumerImporter = barrelPacket.fileImporters?.importers.find(
+            (imp) => imp.filePath === "src/consumer.ts",
           )
-          assert.strictEqual(barrelPacket.totalFileImporters, 1)
-          assert.strictEqual(barrelPacket.totalTestFileImporters, 1)
+          assert.isDefined(consumerImporter)
+          assert.isTrue(
+            (consumerImporter.importStatement ?? "").includes("formatInvoiceV2") &&
+              (consumerImporter.importStatement ?? "").includes("./index.js"),
+          )
+          assert.strictEqual(barrelPacket.fileImporters?.totalProd, 1)
+          assert.strictEqual(barrelPacket.fileImporters?.totalTest, 1)
 
-          // 2. Import cycle (`src/cycleA.ts`) gets Circular Imports + File Importers
+          // 2. Import cycle (`src/cycleA.ts`) gets Circular Imports + File Importers + namespace import callee (`cycleB.ts`)
           const cyclePacket = report.packets.find(
             (p) => p.filePath === "src/cycleA.ts" && p.rules.includes("arch/no-import-cycles"),
           )
           assert.isDefined(cyclePacket)
           assert.isTrue((cyclePacket.importCycles?.length ?? 0) > 0)
           assert.isTrue(
-            (cyclePacket.fileImporters ?? []).some((imp) => imp.filePath === "src/cycleB.ts"),
+            (cyclePacket.fileImporters?.importers ?? []).some(
+              (imp) => imp.filePath === "src/cycleB.ts",
+            ),
+          )
+          assert.isTrue(
+            cyclePacket.callees.some((c) => c.filePath === "src/cycleB.ts" && c.kind === "file"),
           )
 
-          // 3. Top-level deprecated import (`src/consumer.ts:1`) gets `formatInvoice` callee + `@deprecated` docblock
-          const depPacket = report.packets.find(
+          // 3. Real CodeGraph import callee hydration: default function, named multi-line, ident default, aliased barrel, and export *
+          const depPackets = report.packets.filter(
             (p) => p.filePath === "src/consumer.ts" && p.rules.includes("arch/no-deprecated"),
           )
-          assert.isDefined(depPacket)
-          const depCallee = depPacket.callees.find((c) => c.symbolName === "formatInvoice")
-          assert.isDefined(depCallee)
-          assert.isTrue((depCallee.docstring ?? "").includes("@deprecated Use formatInvoiceV2"))
+          const depCalleeByName = new Map(
+            depPackets.flatMap((p) => p.callees.map((c) => [c.symbolName, c] as const)),
+          )
+          assert.isTrue(
+            (depCalleeByName.get("legacyDefault")?.docstring ?? "").includes(
+              "@deprecated Use createInvoiceV2",
+            ),
+          )
+          assert.isTrue(
+            (depCalleeByName.get("formatInvoice")?.docstring ?? "").includes(
+              "@deprecated Use formatInvoiceV2",
+            ),
+          )
+          assert.isTrue(
+            (depCalleeByName.get("legacyIdentHelper")?.docstring ?? "").includes(
+              "@deprecated Use newIdentHelper",
+            ),
+          )
+          assert.isTrue(
+            (depCalleeByName.get("legacyTax")?.docstring ?? "").includes(
+              "@deprecated Use computeTaxV2",
+            ),
+          )
+          // Multi-line import diagnostic on `formatInvoice` (line 2) narrows to ONLY `formatInvoice` (not `legacyDefault`)
+          const formatInvoicePacket = depPackets.find((p) => p.startLine === 2)
+          assert.isDefined(formatInvoicePacket)
+          assert.deepStrictEqual(
+            formatInvoicePacket.callees.map((c) => c.symbolName),
+            ["formatInvoice"],
+          )
 
           // 4. Agent Markdown renders File Importers and callee *Doc:* lines cleanly
           const mdRes = yield* runCliWithStdin([
@@ -1458,6 +1531,7 @@ describe("end-to-end splint analysis", () => {
           assert.strictEqual(mdRes.exitCode, 0)
           assert.isTrue(mdRes.stdout.includes("### File Importers (1 (+1 test file))"))
           assert.isTrue(mdRes.stdout.includes("*Doc:* @deprecated Use formatInvoiceV2 instead."))
+          assert.isTrue(mdRes.stdout.includes("*Doc:* @deprecated Use createInvoiceV2 instead."))
         }),
       ).pipe(Effect.provide(LiveLayer)),
   )

@@ -486,7 +486,7 @@ describe("handlers, config loading, and git diff parsing", () => {
           category: "lint/correctness/noPrivateImports",
           linter: "biome",
           expectedId: "arch/no-private-imports",
-          expectedTag: "FileImporters",
+          expectedTag: "Callees",
         },
         {
           category: "lint/complexity/noExcessiveCognitiveComplexity",

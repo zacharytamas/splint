@@ -2,6 +2,7 @@ import {
   CalleeEdge,
   type CallerEdge,
   type FileImporterEdge,
+  FileImportersEvidence,
   formatSymbolDisplayName,
   type HydratedDiagnostic,
   type ImportCycle,
@@ -41,7 +42,8 @@ interface SymbolAccumulator {
   readonly rationaleByKey: Map<string, RationaleNote>
   readonly importCyclesByKey: Map<string, ImportCycle>
   readonly fileImportersByKey: Map<string, FileImporterEdge>
-  totalFileImporters: number
+  hasFileImporters: boolean
+  totalProdFileImporters: number
   totalTestFileImporters: number
   readonly referenceKeys: Set<string>
   readonly checklist: Set<string>
@@ -264,7 +266,8 @@ export const buildSplintReport = (params: {
         rationaleByKey: new Map<string, RationaleNote>(),
         importCyclesByKey: new Map<string, ImportCycle>(),
         fileImportersByKey: new Map<string, FileImporterEdge>(),
-        totalFileImporters: 0,
+        hasFileImporters: false,
+        totalProdFileImporters: 0,
         totalTestFileImporters: 0,
         referenceKeys: new Set<string>(),
         checklist: new Set<string>(),
@@ -365,12 +368,12 @@ export const buildSplintReport = (params: {
     )
     addUnique(acc.rationaleByKey, ctx.rationaleNotes, (n) => `${n.kind}:${n.tag}:${n.line}`)
     addUnique(acc.importCyclesByKey, ctx.importCycles, (c) => c.files.join("\u0000"))
-    addUnique(acc.fileImportersByKey, ctx.fileImporters, (imp) => imp.filePath)
-    acc.totalFileImporters = Math.max(acc.totalFileImporters, ctx.totalFileImporters ?? 0)
-    acc.totalTestFileImporters = Math.max(
-      acc.totalTestFileImporters,
-      ctx.totalTestFileImporters ?? 0,
-    )
+    if (ctx.fileImporters !== undefined) {
+      acc.hasFileImporters = true
+      addUnique(acc.fileImportersByKey, ctx.fileImporters.importers, (imp) => imp.filePath)
+      acc.totalProdFileImporters = Math.max(acc.totalProdFileImporters, ctx.fileImporters.totalProd)
+      acc.totalTestFileImporters = Math.max(acc.totalTestFileImporters, ctx.fileImporters.totalTest)
+    }
   }
 
   const unsorted = Array.from(buckets.values()).map((acc) => {
@@ -396,9 +399,15 @@ export const buildSplintReport = (params: {
     const unlinkedCallSites = Array.from(acc.unlinkedByKey.values())
     const rationaleNotes = Array.from(acc.rationaleByKey.values())
     const importCycles = Array.from(acc.importCyclesByKey.values())
-    const fileImporters = Array.from(acc.fileImportersByKey.values()).sort((a, b) =>
-      a.filePath.localeCompare(b.filePath),
-    )
+    const fileImporters = acc.hasFileImporters
+      ? new FileImportersEvidence({
+          importers: Array.from(acc.fileImportersByKey.values()).sort((a, b) =>
+            a.filePath.localeCompare(b.filePath),
+          ),
+          totalProd: acc.totalProdFileImporters,
+          totalTest: acc.totalTestFileImporters,
+        })
+      : undefined
     const sortedDiagnostics = [...acc.diagnostics].sort((a, b) => {
       if (a.diagnostic.line !== b.diagnostic.line) {
         return a.diagnostic.line - b.diagnostic.line
@@ -427,19 +436,6 @@ export const buildSplintReport = (params: {
       isExported,
       includeTestCallers: params.includeTestCallers,
     })
-
-    const visibleProdFileImporters = fileImporters.filter(
-      (imp) => !isTestFilePath(imp.filePath),
-    ).length
-    const visibleTestFileImporters = fileImporters.length - visibleProdFileImporters
-    const totalFileImporters =
-      acc.totalFileImporters > 0 || visibleProdFileImporters > 0
-        ? Math.max(acc.totalFileImporters, visibleProdFileImporters)
-        : undefined
-    const totalTestFileImporters =
-      acc.totalTestFileImporters > 0 || visibleTestFileImporters > 0
-        ? Math.max(acc.totalTestFileImporters, visibleTestFileImporters)
-        : undefined
 
     return {
       filePath: acc.filePath,
@@ -477,9 +473,7 @@ export const buildSplintReport = (params: {
           : undefined,
       rationaleNotes: rationaleNotes.length > 0 ? rationaleNotes : undefined,
       importCycles: importCycles.length > 0 ? importCycles : undefined,
-      fileImporters: fileImporters.length > 0 ? fileImporters : undefined,
-      totalFileImporters,
-      totalTestFileImporters,
+      fileImporters,
     }
   })
 

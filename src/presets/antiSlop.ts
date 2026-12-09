@@ -792,7 +792,6 @@ const ARCHITECTURE_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
       evidence: [
         evidence.enclosingSymbol(),
         evidence.callees({ includeSignatures: true, includeDocstrings: true }),
-        evidence.fileImporters({ limit: 6 }),
       ],
     }),
   }),

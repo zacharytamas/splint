@@ -1367,23 +1367,25 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
           includeSnippets: true,
           readFileLines: reader,
         })
-        assert.strictEqual(prodOnly.totalFileImporters, 2)
-        assert.strictEqual(prodOnly.totalTestFileImporters, 1)
-        assert.strictEqual(prodOnly.fileImporters.length, 1)
-        assert.strictEqual(prodOnly.fileImporters[0]?.filePath, "src/a.ts")
+        assert.isDefined(prodOnly)
+        assert.strictEqual(prodOnly.totalProd, 2)
+        assert.strictEqual(prodOnly.totalTest, 1)
+        assert.strictEqual(prodOnly.importers.length, 1)
+        assert.strictEqual(prodOnly.importers[0]?.filePath, "src/a.ts")
         assert.isTrue(
-          (prodOnly.fileImporters[0]?.snippet ?? "").includes('import { bar } from "./index.js"'),
+          (prodOnly.importers[0]?.snippet ?? "").includes('import { bar } from "./index.js"'),
         )
 
         const withTests = mapFileImporters({
           importers,
           includeTests: true,
-          limit: 5,
+          limit: 1,
           readFileLines: reader,
         })
+        assert.isDefined(withTests)
         assert.deepStrictEqual(
-          withTests.fileImporters.map((imp) => imp.filePath),
-          ["src/a.ts", "src/b.ts", "tests/a.test.ts"],
+          withTests.importers.map((imp) => imp.filePath),
+          ["src/a.ts", "tests/a.test.ts"],
         )
       }),
   )
@@ -1453,796 +1455,206 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
         assert.strictEqual(ctx.callees.length, 1)
         assert.strictEqual(ctx.callees[0]?.symbolName, "formatInvoice")
         assert.strictEqual(ctx.callees[0]?.docstring, "@deprecated Use formatInvoiceV2 instead.")
-        assert.strictEqual(ctx.fileImporters?.length, 1)
-        assert.strictEqual(ctx.fileImporters?.[0]?.filePath, "src/app.ts")
-        assert.strictEqual(ctx.totalFileImporters, 1)
+        assert.strictEqual(ctx.fileImporters?.importers.length, 1)
+        assert.strictEqual(ctx.fileImporters?.importers[0]?.filePath, "src/app.ts")
+        assert.strictEqual(ctx.fileImporters?.totalProd, 1)
       }),
   )
 
   it.effect(
-    "matches top-level import callees by statement span and identifier without leaking adjacent lines",
+    "narrows top-level import callees by import node span, exact line, and diagnostic column while dropping lineless edges",
     () =>
       Effect.sync(() => {
-        const alphaFn = node({
-          id: "fn:alpha",
-          name: "alpha",
-          kind: "function",
-          filePath: "src/a.ts",
-          startLine: 1,
-          endLine: 3,
-          docstring: "@deprecated alpha old",
-        })
-        const legacyFn = node({
-          id: "fn:legacy",
-          name: "legacyFn",
-          kind: "function",
-          filePath: "src/b.ts",
-          startLine: 1,
-          endLine: 3,
-          docstring: "@deprecated Use modernFn instead.",
-        })
-        const betaFn = node({
-          id: "fn:beta",
-          name: "beta",
-          kind: "function",
-          filePath: "src/c.ts",
-          startLine: 1,
-          endLine: 3,
-          docstring: "@deprecated beta old",
-        })
-        const linelessFn = node({
-          id: "fn:lineless",
-          name: "linelessFn",
-          kind: "function",
-          filePath: "src/d.ts",
-          startLine: 1,
-          endLine: 3,
-          docstring: "@deprecated Use linelessV2 instead.",
-        })
-
-        // 1. Adjacent single-line imports: line 2 must NOT pick up line 1 or line 3
-        const adjacentSource = [
-          'import { alpha } from "./a.js"',
-          'import { legacyFn } from "./b.js"',
-          'import { beta } from "./c.js"',
-        ]
-        const adjacentCtx = hydrateLocationContext({
-          filePath: "src/adjacent.ts",
-          line: 2,
-          wantCallers: false,
-          wantCallerSnippets: false,
-          wantCallees: true,
-          wantCalleeSignatures: true,
-          wantCalleeDocstrings: true,
-          wantNearbyTypes: false,
-          fileNodes: [],
-          callerRows: [],
-          calleeRows: [
-            { node: alphaFn, edges: [{ kind: "imports", line: 1 }] },
-            { node: legacyFn, edges: [{ kind: "imports", line: 2 }] },
-            { node: betaFn, edges: [{ kind: "imports", line: 3 }] },
-          ],
-          callerCalleesByNodeId: new Map(),
-          baseSchemaNodes: [],
-          importedFiles: new Set(),
-          readFileLines: () => adjacentSource,
-        })
-        assert.deepStrictEqual(
-          adjacentCtx.callees.map((c) => c.symbolName),
-          ["legacyFn"],
-        )
-
-        // 2. Multi-line import: edge indexed on line 1, diagnostic on line 4 (>1 line away)
-        const multiLineSource = [
-          "import {",
-          "  alpha,",
-          "  beta,",
-          "  legacyFn,",
-          '} from "./mod.js"',
-        ]
-        const multiLineCtx = hydrateLocationContext({
-          filePath: "src/multiline.ts",
-          line: 4,
-          wantCallers: false,
-          wantCallerSnippets: false,
-          wantCallees: true,
-          wantCalleeSignatures: true,
-          wantCalleeDocstrings: true,
-          wantNearbyTypes: false,
-          fileNodes: [],
-          callerRows: [],
-          calleeRows: [
-            { node: alphaFn, edges: [{ kind: "imports", line: 1 }] },
-            { node: betaFn, edges: [{ kind: "imports", line: 1 }] },
-            { node: legacyFn, edges: [{ kind: "imports", line: 1 }] },
-          ],
-          callerCalleesByNodeId: new Map(),
-          baseSchemaNodes: [],
-          importedFiles: new Set(),
-          readFileLines: () => multiLineSource,
-        })
-        assert.deepStrictEqual(
-          multiLineCtx.callees.map((c) => c.symbolName),
-          ["legacyFn"],
-        )
-        assert.strictEqual(multiLineCtx.callees[0]?.docstring, "@deprecated Use modernFn instead.")
-
-        // 3. Edge with no line number matches when the identifier appears on the diagnostic line
-        const linelessCtx = hydrateLocationContext({
-          filePath: "src/lineless.ts",
-          line: 2,
-          wantCallers: false,
-          wantCallerSnippets: false,
-          wantCallees: true,
-          wantCalleeSignatures: true,
-          wantCalleeDocstrings: true,
-          wantNearbyTypes: false,
-          fileNodes: [],
-          callerRows: [],
-          calleeRows: [
-            { node: linelessFn, edges: [{ kind: "imports" }] },
-            { node: alphaFn, edges: [{ kind: "imports" }] },
-          ],
-          callerCalleesByNodeId: new Map(),
-          baseSchemaNodes: [],
-          importedFiles: new Set(),
-          readFileLines: () => [
-            'import { alpha } from "./a.js"',
-            'import { linelessFn } from "./d.js"',
-          ],
-        })
-        assert.deepStrictEqual(
-          linelessCtx.callees.map((c) => c.symbolName),
-          ["linelessFn"],
-        )
-
-        // 4. Single-line default + named import keeps aliased/default symbol alongside sibling,
-        // and a lineless symbol named like a keyword (`from`) never shadows in-span symbols.
-        const defaultExportFn = node({
-          id: "fn:legacyDefault",
+        const defaultFn = node({
+          id: "fn:default",
           name: "legacyDefault",
           kind: "function",
-          filePath: "src/mod.ts",
+          filePath: "src/legacy.ts",
           startLine: 1,
           endLine: 3,
-          docstring: "@deprecated Use newDefault instead.",
+          docstring: "@deprecated Use v2Default",
         })
-        const keywordNamedFn = node({
-          id: "fn:from",
-          name: "from",
+        const formatFn = node({
+          id: "fn:format",
+          name: "formatInvoice",
+          kind: "function",
+          filePath: "src/legacy.ts",
+          startLine: 5,
+          endLine: 8,
+          docstring: "@deprecated Use formatInvoiceV2",
+        })
+        const otherFn = node({
+          id: "fn:other",
+          name: "other",
+          kind: "function",
+          filePath: "src/legacy.ts",
+          startLine: 10,
+          endLine: 12,
+          docstring: "@deprecated Use otherV2",
+        })
+        const unrelatedFn = node({
+          id: "fn:unrelated",
+          name: "unrelated",
           kind: "function",
           filePath: "src/other.ts",
           startLine: 1,
           endLine: 3,
         })
-        const defaultAndNamedCtx = hydrateLocationContext({
-          filePath: "src/default-and-named.ts",
-          line: 1,
-          wantCallers: false,
-          wantCallerSnippets: false,
-          wantCallees: true,
-          wantCalleeSignatures: true,
-          wantCalleeDocstrings: true,
-          wantNearbyTypes: false,
-          fileNodes: [],
-          callerRows: [],
-          calleeRows: [
-            { node: defaultExportFn, edges: [{ kind: "imports", line: 1 }] },
-            { node: legacyFn, edges: [{ kind: "imports", line: 1 }] },
-            { node: keywordNamedFn, edges: [{ kind: "imports" }] },
-          ],
-          callerCalleesByNodeId: new Map(),
-          baseSchemaNodes: [],
-          importedFiles: new Set(),
-          readFileLines: () => ['import myAlias, { legacyFn } from "./mod.js"'],
-        })
-        assert.deepStrictEqual(
-          defaultAndNamedCtx.callees.map((c) => c.symbolName),
-          ["legacyFn", "legacyDefault"],
-        )
 
-        // 5. Lineless edges with the same symbol name are disambiguated by relative import
-        // source, and ambiguous non-relative lineless edges are omitted.
-        const parseA = node({
-          id: "fn:parseA",
-          name: "parse",
-          kind: "function",
-          filePath: "src/a.ts",
-          startLine: 1,
-          endLine: 3,
-          docstring: "@deprecated Use parseA2.",
-        })
-        const parseB = node({
-          id: "fn:parseB",
-          name: "parse",
-          kind: "function",
-          filePath: "src/b.ts",
-          startLine: 1,
-          endLine: 3,
-          docstring: "@deprecated Use parseB2.",
-        })
-        const disambiguatedCtx = hydrateLocationContext({
+        const multiLineFileNodes = [
+          node({
+            id: "file:src/consumer.ts",
+            name: "consumer.ts",
+            kind: "file",
+            filePath: "src/consumer.ts",
+            startLine: 1,
+            endLine: 20,
+          }),
+          node({
+            id: "imp:1",
+            name: "./legacy.js",
+            kind: "import",
+            filePath: "src/consumer.ts",
+            startLine: 2,
+            endLine: 5,
+            signature:
+              'import legacyDefault, {\n  formatInvoice,\n  other as o,\n} from "./legacy.js"',
+          }),
+        ]
+
+        const multiLineRows = [
+          {
+            node: defaultFn,
+            edges: [{ kind: "imports", line: 2, column: 7, refName: "legacyDefault" }],
+          },
+          {
+            node: formatFn,
+            edges: [{ kind: "imports", line: 3, column: 2, refName: "formatInvoice" }],
+          },
+          { node: otherFn, edges: [{ kind: "imports", line: 4, column: 11, refName: "o" }] },
+          { node: unrelatedFn, edges: [{ kind: "imports", line: null }] },
+        ]
+
+        // 1. Multi-line import: diagnostic on line 3 narrows to ONLY formatInvoice (and drops lineless unrelatedFn)
+        const line3Ctx = hydrateLocationContext({
           filePath: "src/consumer.ts",
-          line: 1,
+          line: 3,
+          columns: [3],
           wantCallers: false,
           wantCallerSnippets: false,
           wantCallees: true,
           wantCalleeSignatures: true,
           wantCalleeDocstrings: true,
           wantNearbyTypes: false,
-          fileNodes: [],
+          fileNodes: multiLineFileNodes,
           callerRows: [],
-          calleeRows: [
-            { node: parseA, edges: [{ kind: "imports" }] },
-            { node: parseB, edges: [{ kind: "imports" }] },
-          ],
+          calleeRows: multiLineRows,
           callerCalleesByNodeId: new Map(),
           baseSchemaNodes: [],
           importedFiles: new Set(),
-          readFileLines: () => [
-            'import { parse as parseA } from "./a.js"',
-            'import { parse as parseB } from "./b.js"',
-          ],
+          readFileLines: () => null,
         })
         assert.deepStrictEqual(
-          disambiguatedCtx.callees.map((c) => c.filePath),
-          ["src/a.ts"],
+          line3Ctx.callees.map((c) => c.symbolName),
+          ["formatInvoice"],
         )
-        assert.strictEqual(disambiguatedCtx.callees[0]?.docstring, "@deprecated Use parseA2.")
 
-        const ambiguousPkgCtx = hydrateLocationContext({
+        // 2. Multi-line import: diagnostic on closing line 5 (`} from "./legacy.js"`) keeps all 3 in-span bindings
+        const line5Ctx = hydrateLocationContext({
           filePath: "src/consumer.ts",
-          line: 1,
+          line: 5,
+          columns: [8],
           wantCallers: false,
           wantCallerSnippets: false,
           wantCallees: true,
           wantCalleeSignatures: true,
           wantCalleeDocstrings: true,
           wantNearbyTypes: false,
-          fileNodes: [],
+          fileNodes: multiLineFileNodes,
           callerRows: [],
-          calleeRows: [
-            { node: parseA, edges: [{ kind: "imports" }] },
-            { node: parseB, edges: [{ kind: "imports" }] },
-          ],
+          calleeRows: multiLineRows,
           callerCalleesByNodeId: new Map(),
           baseSchemaNodes: [],
           importedFiles: new Set(),
-          readFileLines: () => ['import { parse } from "@acme/a"'],
-        })
-        assert.deepStrictEqual(ambiguousPkgCtx.callees, [])
-
-        // 6. Lineless default import with a different local name resolves the target module's
-        // default-exported symbol without attaching unrelated named exports from the same file.
-        const linelessDefaultTarget = node({
-          id: "fn:legacyDefault2",
-          name: "legacyDefault",
-          kind: "function",
-          filePath: "src/legacy-default.ts",
-          startLine: 1,
-          endLine: 3,
-          signature: "(id: string): string",
-          docstring: "@deprecated Use modernDefault instead.",
-        })
-        const unrelatedNamedInSameFile = node({
-          id: "fn:otherNamed",
-          name: "otherNamed",
-          kind: "function",
-          filePath: "src/legacy-default.ts",
-          startLine: 5,
-          endLine: 7,
-        })
-        const linelessDefaultFiles = new Map<string, ReadonlyArray<string>>([
-          ["src/default-consumer.ts", ['import formatInvoice from "./legacy-default.js"']],
-          [
-            "src/legacy-default.ts",
-            [
-              "export default function legacyDefault(id: string): string {",
-              "  return id",
-              "}",
-              "",
-              "export function otherNamed(): void {}",
-            ],
-          ],
-        ])
-        const linelessDefaultCtx = hydrateLocationContext({
-          filePath: "src/default-consumer.ts",
-          line: 1,
-          wantCallers: false,
-          wantCallerSnippets: false,
-          wantCallees: true,
-          wantCalleeSignatures: true,
-          wantCalleeDocstrings: true,
-          wantNearbyTypes: false,
-          fileNodes: [],
-          callerRows: [],
-          calleeRows: [
-            { node: linelessDefaultTarget, edges: [{ kind: "imports" }] },
-            { node: unrelatedNamedInSameFile, edges: [{ kind: "imports" }] },
-          ],
-          callerCalleesByNodeId: new Map(),
-          baseSchemaNodes: [],
-          importedFiles: new Set(),
-          readFileLines: (fp) => linelessDefaultFiles.get(fp) ?? null,
+          readFileLines: () => null,
         })
         assert.deepStrictEqual(
-          linelessDefaultCtx.callees.map((c) => c.symbolName),
-          ["legacyDefault"],
-        )
-        assert.strictEqual(
-          linelessDefaultCtx.callees[0]?.docstring,
-          "@deprecated Use modernDefault instead.",
+          line5Ctx.callees.map((c) => c.symbolName),
+          ["legacyDefault", "formatInvoice", "other"],
         )
 
-        // 7. Local aliases (`import { parse as parseA } from "./a.js"`) do not match another
-        // export in the same module whose real name equals the local alias (`parseA`).
-        const sameModuleAliasCollision = node({
-          id: "fn:parseAExport",
-          name: "parseA",
-          kind: "function",
-          filePath: "src/a.ts",
-          startLine: 5,
-          endLine: 7,
-          docstring: "@deprecated Unrelated export named parseA.",
-        })
-        const aliasDisambigCtx = hydrateLocationContext({
-          filePath: "src/consumer.ts",
+        // 3. Single-line multi-binding import: narrows by diagnostic column (1-indexed) against edge column (0-indexed)
+        const singleLineNodes = [
+          node({
+            id: "file:src/single.ts",
+            name: "single.ts",
+            kind: "file",
+            filePath: "src/single.ts",
+            startLine: 1,
+            endLine: 5,
+          }),
+          node({
+            id: "imp:single",
+            name: "./legacy.js",
+            kind: "import",
+            filePath: "src/single.ts",
+            startLine: 1,
+            endLine: 1,
+            signature: 'import { formatInvoice, other as o } from "./legacy.js"',
+          }),
+        ]
+        const singleLineRows = [
+          {
+            node: formatFn,
+            edges: [{ kind: "imports", line: 1, column: 9, refName: "formatInvoice" }],
+          },
+          { node: otherFn, edges: [{ kind: "imports", line: 1, column: 33, refName: "o" }] },
+        ]
+        const narrowSingle = hydrateLocationContext({
+          filePath: "src/single.ts",
           line: 1,
+          columns: [10],
           wantCallers: false,
           wantCallerSnippets: false,
           wantCallees: true,
           wantCalleeSignatures: true,
           wantCalleeDocstrings: true,
           wantNearbyTypes: false,
-          fileNodes: [],
+          fileNodes: singleLineNodes,
           callerRows: [],
-          calleeRows: [
-            { node: parseA, edges: [{ kind: "imports" }] },
-            { node: sameModuleAliasCollision, edges: [{ kind: "imports" }] },
-          ],
+          calleeRows: singleLineRows,
           callerCalleesByNodeId: new Map(),
           baseSchemaNodes: [],
           importedFiles: new Set(),
-          readFileLines: () => [
-            'import { parse as parseA } from "./a.js"',
-            'import { parseA as other } from "./a.js"',
-          ],
+          readFileLines: () => null,
         })
         assert.deepStrictEqual(
-          aliasDisambigCtx.callees.map((c) => c.symbolName),
-          ["parse"],
+          narrowSingle.callees.map((c) => c.symbolName),
+          ["formatInvoice"],
         )
 
-        // 8. Lineless import through a re-export barrel follows the re-export chain to the
-        // original declaration file without matching unrelated modules.
-        const barrelOriginLegacy = node({
-          id: "fn:barrelLegacy",
-          name: "legacy",
-          kind: "function",
-          filePath: "src/legacy.ts",
-          startLine: 1,
-          endLine: 3,
-          docstring: "@deprecated Use modern instead.",
-        })
-        const unrelatedLegacy = node({
-          id: "fn:unrelatedLegacy",
-          name: "legacy",
-          kind: "function",
-          filePath: "src/unrelated.ts",
-          startLine: 1,
-          endLine: 3,
-          docstring: "@deprecated Wrong module.",
-        })
-        const barrelFiles = new Map<string, ReadonlyArray<string>>([
-          [
-            "src/consumer.ts",
-            [
-              'import { legacy } from "./index.js"',
-              'import { legacy as otherLegacy } from "./unrelated.js"',
-            ],
-          ],
-          [
-            "src/index.ts",
-            ['export { legacy } from "./legacy.js"', 'export { other } from "./unrelated.js"'],
-          ],
-        ])
-        const barrelReexportCtx = hydrateLocationContext({
-          filePath: "src/consumer.ts",
+        // Diagnostic on `import` keyword (column 1) does not match a specific binding -> keeps all bindings on line 1
+        const wholeStmtSingle = hydrateLocationContext({
+          filePath: "src/single.ts",
           line: 1,
+          columns: [1],
           wantCallers: false,
           wantCallerSnippets: false,
           wantCallees: true,
           wantCalleeSignatures: true,
           wantCalleeDocstrings: true,
           wantNearbyTypes: false,
-          fileNodes: [],
+          fileNodes: singleLineNodes,
           callerRows: [],
-          calleeRows: [
-            { node: barrelOriginLegacy, edges: [{ kind: "imports" }] },
-            { node: unrelatedLegacy, edges: [{ kind: "imports" }] },
-          ],
+          calleeRows: singleLineRows,
           callerCalleesByNodeId: new Map(),
           baseSchemaNodes: [],
           importedFiles: new Set(),
-          readFileLines: (fp) => barrelFiles.get(fp) ?? null,
+          readFileLines: () => null,
         })
         assert.deepStrictEqual(
-          barrelReexportCtx.callees.map((c) => c.filePath),
-          ["src/legacy.ts"],
-        )
-        assert.strictEqual(
-          barrelReexportCtx.callees[0]?.docstring,
-          "@deprecated Use modern instead.",
-        )
-
-        // 9. Aliased re-export (`export { legacyImpl as legacy } from "./legacy.js"`) carries
-        // the binding name through the barrel to the original declaration symbol.
-        const barrelAliasedOrigin = node({
-          id: "fn:legacyImpl",
-          name: "legacyImpl",
-          kind: "function",
-          filePath: "src/legacy.ts",
-          startLine: 1,
-          endLine: 3,
-          docstring: "@deprecated Use modernImpl instead.",
-        })
-        const aliasedBarrelFiles = new Map<string, ReadonlyArray<string>>([
-          ["src/consumer.ts", ['import { legacy } from "./index.js"']],
-          ["src/index.ts", ['export { legacyImpl as legacy } from "./legacy.js"']],
-        ])
-        const aliasedBarrelCtx = hydrateLocationContext({
-          filePath: "src/consumer.ts",
-          line: 1,
-          wantCallers: false,
-          wantCallerSnippets: false,
-          wantCallees: true,
-          wantCalleeSignatures: true,
-          wantCalleeDocstrings: true,
-          wantNearbyTypes: false,
-          fileNodes: [],
-          callerRows: [],
-          calleeRows: [{ node: barrelAliasedOrigin, edges: [{ kind: "imports" }] }],
-          callerCalleesByNodeId: new Map(),
-          baseSchemaNodes: [],
-          importedFiles: new Set(),
-          readFileLines: (fp) => aliasedBarrelFiles.get(fp) ?? null,
-        })
-        assert.deepStrictEqual(
-          aliasedBarrelCtx.callees.map((c) => c.symbolName),
-          ["legacyImpl"],
-        )
-
-        // 10. Namespace import (`import * as legacy from "./legacy.js"`) matches named exports
-        // from the target module without requiring them to be default exports.
-        const nsNamedExport = node({
-          id: "fn:oldApi",
-          name: "oldApi",
-          kind: "function",
-          filePath: "src/legacy-ns.ts",
-          startLine: 1,
-          endLine: 3,
-          docstring: "@deprecated Use newApi instead.",
-        })
-        const nsFiles = new Map<string, ReadonlyArray<string>>([
-          ["src/ns-consumer.ts", ['import * as legacy from "./legacy-ns.js"']],
-          ["src/legacy-ns.ts", ["export function oldApi(): void {}"]],
-        ])
-        const nsCtx = hydrateLocationContext({
-          filePath: "src/ns-consumer.ts",
-          line: 1,
-          wantCallers: false,
-          wantCallerSnippets: false,
-          wantCallees: true,
-          wantCalleeSignatures: true,
-          wantCalleeDocstrings: true,
-          wantNearbyTypes: false,
-          fileNodes: [],
-          callerRows: [],
-          calleeRows: [
-            { node: nsNamedExport, edges: [{ kind: "imports" }] },
-            { node: unrelatedLegacy, edges: [{ kind: "imports" }] },
-          ],
-          callerCalleesByNodeId: new Map(),
-          baseSchemaNodes: [],
-          importedFiles: new Set(),
-          readFileLines: (fp) => nsFiles.get(fp) ?? null,
-        })
-        assert.deepStrictEqual(
-          nsCtx.callees.map((c) => c.symbolName),
-          ["oldApi"],
-        )
-
-        // 11. Explicit named re-export in a barrel takes precedence over `export *` re-exports.
-        const starOldLegacy = node({
-          id: "fn:oldLegacy",
-          name: "legacy",
-          kind: "function",
-          filePath: "src/old.ts",
-          startLine: 1,
-          endLine: 3,
-          docstring: "@deprecated Old module.",
-        })
-        const explicitNewLegacy = node({
-          id: "fn:newLegacy",
-          name: "legacy",
-          kind: "function",
-          filePath: "src/new.ts",
-          startLine: 1,
-          endLine: 3,
-          docstring: "@deprecated Use v2 from new.ts.",
-        })
-        const precedenceFiles = new Map<string, ReadonlyArray<string>>([
-          [
-            "src/consumer.ts",
-            [
-              'import { legacy } from "./index.js"',
-              'import { legacy as oldLegacy } from "./old.js"',
-            ],
-          ],
-          ["src/index.ts", ['export * from "./old.js"', 'export { legacy } from "./new.js"']],
-        ])
-        const precedenceCtx = hydrateLocationContext({
-          filePath: "src/consumer.ts",
-          line: 1,
-          wantCallers: false,
-          wantCallerSnippets: false,
-          wantCallees: true,
-          wantCalleeSignatures: true,
-          wantCalleeDocstrings: true,
-          wantNearbyTypes: false,
-          fileNodes: [],
-          callerRows: [],
-          calleeRows: [
-            { node: starOldLegacy, edges: [{ kind: "imports" }] },
-            { node: explicitNewLegacy, edges: [{ kind: "imports" }] },
-          ],
-          callerCalleesByNodeId: new Map(),
-          baseSchemaNodes: [],
-          importedFiles: new Set(),
-          readFileLines: (fp) => precedenceFiles.get(fp) ?? null,
-        })
-        assert.deepStrictEqual(
-          precedenceCtx.callees.map((c) => c.filePath),
-          ["src/new.ts"],
-        )
-        assert.strictEqual(precedenceCtx.callees[0]?.docstring, "@deprecated Use v2 from new.ts.")
-
-        // 12. Local export alias (`export { legacyImpl as legacy }`) maps the imported name back
-        // to the original declaration name in the same module.
-        const localAliasImpl = node({
-          id: "fn:localLegacyImpl",
-          name: "legacyImpl",
-          kind: "function",
-          filePath: "src/local-alias.ts",
-          startLine: 1,
-          endLine: 3,
-          docstring: "@deprecated Use modernImpl.",
-        })
-        const localAliasFiles = new Map<string, ReadonlyArray<string>>([
-          ["src/consumer.ts", ['import { legacy } from "./local-alias.js"']],
-          [
-            "src/local-alias.ts",
-            ["function legacyImpl(): void {}", "export { legacyImpl as legacy }"],
-          ],
-        ])
-        const localAliasCtx = hydrateLocationContext({
-          filePath: "src/consumer.ts",
-          line: 1,
-          wantCallers: false,
-          wantCallerSnippets: false,
-          wantCallees: true,
-          wantCalleeSignatures: true,
-          wantCalleeDocstrings: true,
-          wantNearbyTypes: false,
-          fileNodes: [],
-          callerRows: [],
-          calleeRows: [{ node: localAliasImpl, edges: [{ kind: "imports" }] }],
-          callerCalleesByNodeId: new Map(),
-          baseSchemaNodes: [],
-          importedFiles: new Set(),
-          readFileLines: (fp) => localAliasFiles.get(fp) ?? null,
-        })
-        assert.deepStrictEqual(
-          localAliasCtx.callees.map((c) => c.symbolName),
-          ["legacyImpl"],
-        )
-        assert.strictEqual(localAliasCtx.callees[0]?.docstring, "@deprecated Use modernImpl.")
-
-        // 13. Import-then-export barrel (`import { original as local } from "./a.js"; export { local as legacy }`)
-        // follows the imported binding to its original module declaration.
-        const importThenExportOrigin = node({
-          id: "fn:originalTarget",
-          name: "original",
-          kind: "function",
-          filePath: "src/origin.ts",
-          startLine: 1,
-          endLine: 3,
-          docstring: "@deprecated Use v3.",
-        })
-        const importThenExportFiles = new Map<string, ReadonlyArray<string>>([
-          ["src/consumer.ts", ['import { legacy } from "./barrel.js"']],
-          [
-            "src/barrel.ts",
-            ['import { original as local } from "./origin.js"', "export { local as legacy }"],
-          ],
-        ])
-        const importThenExportCtx = hydrateLocationContext({
-          filePath: "src/consumer.ts",
-          line: 1,
-          wantCallers: false,
-          wantCallerSnippets: false,
-          wantCallees: true,
-          wantCalleeSignatures: true,
-          wantCalleeDocstrings: true,
-          wantNearbyTypes: false,
-          fileNodes: [],
-          callerRows: [],
-          calleeRows: [{ node: importThenExportOrigin, edges: [{ kind: "imports" }] }],
-          callerCalleesByNodeId: new Map(),
-          baseSchemaNodes: [],
-          importedFiles: new Set(),
-          readFileLines: (fp) => importThenExportFiles.get(fp) ?? null,
-        })
-        assert.deepStrictEqual(
-          importThenExportCtx.callees.map((c) => c.symbolName),
-          ["original"],
-        )
-
-        // 14. Namespace import through a star re-export barrel excludes default exports from
-        // the re-exported module per ESM semantics.
-        const starTargetDefault = node({
-          id: "fn:starDefault",
-          name: "starDefault",
-          kind: "function",
-          filePath: "src/star-mod.ts",
-          startLine: 1,
-          endLine: 3,
-          docstring: "@deprecated Default not re-exported by export *.",
-        })
-        const starTargetNamed = node({
-          id: "fn:starNamed",
-          name: "starNamed",
-          kind: "function",
-          filePath: "src/star-mod.ts",
-          startLine: 4,
-          endLine: 6,
-          docstring: "@deprecated Use starNamedV2.",
-        })
-        const starNsFiles = new Map<string, ReadonlyArray<string>>([
-          [
-            "src/consumer.ts",
-            ['import * as ns from "./star-barrel.js"', 'import def from "./star-mod.js"'],
-          ],
-          ["src/star-barrel.ts", ['export * from "./star-mod.js"']],
-          [
-            "src/star-mod.ts",
-            [
-              "export default function starDefault(): void {}",
-              "",
-              "",
-              "export function starNamed(): void {}",
-            ],
-          ],
-        ])
-        const starNsCtx = hydrateLocationContext({
-          filePath: "src/consumer.ts",
-          line: 1,
-          wantCallers: false,
-          wantCallerSnippets: false,
-          wantCallees: true,
-          wantCalleeSignatures: true,
-          wantCalleeDocstrings: true,
-          wantNearbyTypes: false,
-          fileNodes: [],
-          callerRows: [],
-          calleeRows: [
-            { node: starTargetDefault, edges: [{ kind: "imports" }] },
-            { node: starTargetNamed, edges: [{ kind: "imports" }] },
-          ],
-          callerCalleesByNodeId: new Map(),
-          baseSchemaNodes: [],
-          importedFiles: new Set(),
-          readFileLines: (fp) => starNsFiles.get(fp) ?? null,
-        })
-        assert.deepStrictEqual(
-          starNsCtx.callees.map((c) => c.symbolName),
-          ["starNamed"],
-        )
-
-        // 15. A symbol that is BOTH a named export and re-exported as default (`export function both(); export default both`)
-        // remains exposed through `export *` barrels for namespace imports.
-        const dualExportFn = node({
-          id: "fn:dualExport",
-          name: "dualExport",
-          kind: "function",
-          filePath: "src/dual-mod.ts",
-          startLine: 1,
-          endLine: 1,
-          docstring: "@deprecated Use dualExportV2.",
-        })
-        const dualNsFiles = new Map<string, ReadonlyArray<string>>([
-          ["src/consumer.ts", ['import * as ns from "./dual-barrel.js"']],
-          ["src/dual-barrel.ts", ['export * from "./dual-mod.js"']],
-          [
-            "src/dual-mod.ts",
-            ["export function dualExport(): void {}", "export default dualExport"],
-          ],
-        ])
-        const dualNsCtx = hydrateLocationContext({
-          filePath: "src/consumer.ts",
-          line: 1,
-          wantCallers: false,
-          wantCallerSnippets: false,
-          wantCallees: true,
-          wantCalleeSignatures: true,
-          wantCalleeDocstrings: true,
-          wantNearbyTypes: false,
-          fileNodes: [],
-          callerRows: [],
-          calleeRows: [{ node: dualExportFn, edges: [{ kind: "imports" }] }],
-          callerCalleesByNodeId: new Map(),
-          baseSchemaNodes: [],
-          importedFiles: new Set(),
-          readFileLines: (fp) => dualNsFiles.get(fp) ?? null,
-        })
-        assert.deepStrictEqual(
-          dualNsCtx.callees.map((c) => c.symbolName),
-          ["dualExport"],
-        )
-
-        // 16. Wildcard re-export barrel line (`export * from "./api.js"`) resolves the target
-        // module's named exports for lineless edges while excluding default-only exports.
-        const barrelWildcardNamed = node({
-          id: "fn:apiNamed",
-          name: "apiNamed",
-          kind: "function",
-          filePath: "src/api.ts",
-          startLine: 1,
-          endLine: 1,
-          docstring: "@deprecated Use apiV2.",
-        })
-        const barrelWildcardDefault = node({
-          id: "fn:apiDefault",
-          name: "apiDefault",
-          kind: "function",
-          filePath: "src/api.ts",
-          startLine: 2,
-          endLine: 2,
-        })
-        const barrelWildcardFiles = new Map<string, ReadonlyArray<string>>([
-          ["src/index.ts", ['export * from "./api.js"']],
-          [
-            "src/api.ts",
-            [
-              "export function apiNamed(): void {}",
-              "export default function apiDefault(): void {}",
-            ],
-          ],
-        ])
-        const barrelWildcardCtx = hydrateLocationContext({
-          filePath: "src/index.ts",
-          line: 1,
-          wantCallers: false,
-          wantCallerSnippets: false,
-          wantCallees: true,
-          wantCalleeSignatures: true,
-          wantCalleeDocstrings: true,
-          wantNearbyTypes: false,
-          fileNodes: [],
-          callerRows: [],
-          calleeRows: [
-            { node: barrelWildcardNamed, edges: [{ kind: "imports" }] },
-            { node: barrelWildcardDefault, edges: [{ kind: "imports" }] },
-            { node: unrelatedLegacy, edges: [{ kind: "imports" }] },
-          ],
-          callerCalleesByNodeId: new Map(),
-          baseSchemaNodes: [],
-          importedFiles: new Set(),
-          readFileLines: (fp) => barrelWildcardFiles.get(fp) ?? null,
-        })
-        assert.deepStrictEqual(
-          barrelWildcardCtx.callees.map((c) => c.symbolName),
-          ["apiNamed"],
+          wholeStmtSingle.callees.map((c) => c.symbolName),
+          ["formatInvoice", "other"],
         )
       }),
   )

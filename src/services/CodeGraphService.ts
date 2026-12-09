@@ -4,6 +4,7 @@ import { ChildProcessSpawner } from "effect/process"
 import {
   CalleeEdge,
   CodeGraphError,
+  FileImportersEvidence,
   IndexSummary,
   type SchemaProximity,
   SharedEvidence,
@@ -78,6 +79,7 @@ export interface LocationHydrationPlan {
   readonly key: string
   readonly filePath: string
   readonly line: number
+  readonly columns?: ReadonlyArray<number> | undefined
   readonly wantCallers: boolean
   readonly wantCallerSnippets?: boolean | undefined
   readonly callerLimit?: number | undefined
@@ -353,6 +355,7 @@ export class CodeGraphService extends Context.Service<
             const context = hydrateLocationContext({
               filePath: plan.filePath,
               line: plan.line,
+              columns: plan.columns,
               wantCallers: plan.wantCallers,
               wantCallerSnippets: plan.wantCallerSnippets !== false,
               callerLimit: plan.callerLimit,
@@ -457,12 +460,17 @@ export const MockCodeGraphLayer = (fixture: MockCodeGraphFixture): Layer.Layer<C
                 plan.calleeLimit !== undefined && plan.calleeLimit > 0
                   ? mappedCallees.slice(0, plan.calleeLimit)
                   : mappedCallees
-              const allFileImporters =
-                plan.wantFileImporters === true ? [...(matched.fileImporters ?? [])] : []
-              const cappedFileImporters =
-                plan.fileImporterLimit !== undefined && plan.fileImporterLimit > 0
-                  ? allFileImporters.slice(0, plan.fileImporterLimit)
-                  : allFileImporters
+              const fileImporters =
+                plan.wantFileImporters === true && matched.fileImporters !== undefined
+                  ? new FileImportersEvidence({
+                      importers:
+                        plan.fileImporterLimit !== undefined && plan.fileImporterLimit > 0
+                          ? matched.fileImporters.importers.slice(0, plan.fileImporterLimit)
+                          : [...matched.fileImporters.importers],
+                      totalProd: matched.fileImporters.totalProd,
+                      totalTest: matched.fileImporters.totalTest,
+                    })
+                  : undefined
               contexts.set(
                 plan.key,
                 new SymbolContext({
@@ -472,31 +480,21 @@ export const MockCodeGraphLayer = (fixture: MockCodeGraphFixture): Layer.Layer<C
                   totalTestCallers: matched.totalTestCallers,
                   callees: cappedCallees,
                   nearbyTypes: plan.wantNearbyTypes ? [...matched.nearbyTypes] : [],
-                  ...(plan.wantCallers && plan.wantTransitiveCallers !== false
-                    ? {
-                        transitiveCallers: matched.transitiveCallers,
-                        totalTransitiveProdCallers: matched.totalTransitiveProdCallers,
-                      }
-                    : {}),
-                  ...(plan.wantCallers
-                    ? {
-                        unlinkedCallSites: matched.unlinkedCallSites,
-                        totalUnlinkedCallSites: matched.totalUnlinkedCallSites,
-                      }
-                    : {}),
+                  transitiveCallers:
+                    plan.wantCallers && plan.wantTransitiveCallers !== false
+                      ? matched.transitiveCallers
+                      : undefined,
+                  totalTransitiveProdCallers:
+                    plan.wantCallers && plan.wantTransitiveCallers !== false
+                      ? matched.totalTransitiveProdCallers
+                      : undefined,
+                  unlinkedCallSites: plan.wantCallers ? matched.unlinkedCallSites : undefined,
+                  totalUnlinkedCallSites: plan.wantCallers
+                    ? matched.totalUnlinkedCallSites
+                    : undefined,
                   rationaleNotes: matched.rationaleNotes,
                   importCycles: plan.wantImportCycles === true ? matched.importCycles : undefined,
-                  ...(plan.wantFileImporters === true &&
-                  (cappedFileImporters.length > 0 ||
-                    (matched.totalFileImporters ?? 0) > 0 ||
-                    (matched.totalTestFileImporters ?? 0) > 0)
-                    ? {
-                        fileImporters: cappedFileImporters,
-                        totalFileImporters:
-                          matched.totalFileImporters ?? cappedFileImporters.length,
-                        totalTestFileImporters: matched.totalTestFileImporters ?? 0,
-                      }
-                    : {}),
+                  fileImporters,
                 }),
               )
             } else {

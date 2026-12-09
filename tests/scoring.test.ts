@@ -5,6 +5,7 @@ import {
   CallerEdge,
   ExportedSymbolSummary,
   FileImporterEdge,
+  FileImportersEvidence,
   HydratedDiagnostic,
   ImportCycle,
   IndexSummary,
@@ -829,35 +830,34 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
       }).pipe(Effect.provide(ReportFormatter.layer)),
   )
 
-  it.effect(
-    "keeps test file importers separate from totalFileImporters when includeTests is enabled",
-    () =>
-      Effect.gen(function* () {
-        const barrelDiag = new HydratedDiagnostic({
-          diagnostic: new LintDiagnostic({
-            linter: "biome",
-            filePath: "src/index.ts",
-            absolutePath: "/repo/src/index.ts",
-            line: 1,
-            column: 1,
-            endLine: 1,
-            endColumn: 20,
-            ruleId: "lint/performance/noBarrelFile",
-            category: "lint/performance/noBarrelFile",
-            severity: "error",
-            message: "Avoid barrel files.",
-            sourceLine: 'export { x } from "./x.js"',
-            help: null,
-          }),
-          handlerId: "arch/no-barrel-file",
-          matchedHandler: true,
-          ruleWeight: 2,
-          context: new SymbolContext({
-            enclosingSymbol: null,
-            callers: [],
-            callees: [],
-            nearbyTypes: [],
-            fileImporters: [
+  it.effect("keeps test file importers separate from totalProd when includeTests is enabled", () =>
+    Effect.gen(function* () {
+      const barrelDiag = new HydratedDiagnostic({
+        diagnostic: new LintDiagnostic({
+          linter: "biome",
+          filePath: "src/index.ts",
+          absolutePath: "/repo/src/index.ts",
+          line: 1,
+          column: 1,
+          endLine: 1,
+          endColumn: 20,
+          ruleId: "lint/performance/noBarrelFile",
+          category: "lint/performance/noBarrelFile",
+          severity: "error",
+          message: "Avoid barrel files.",
+          sourceLine: 'export { x } from "./x.js"',
+          help: null,
+        }),
+        handlerId: "arch/no-barrel-file",
+        matchedHandler: true,
+        ruleWeight: 2,
+        context: new SymbolContext({
+          enclosingSymbol: null,
+          callers: [],
+          callees: [],
+          nearbyTypes: [],
+          fileImporters: new FileImportersEvidence({
+            importers: [
               new FileImporterEdge({
                 filePath: "src/consumer.ts",
                 importLine: 1,
@@ -869,43 +869,44 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
                 importStatement: 'import { x } from "../src/index.js"',
               }),
             ],
-            totalFileImporters: 1,
-            totalTestFileImporters: 1,
+            totalProd: 1,
+            totalTest: 1,
           }),
-          referenceKeys: [],
-          sourceSnippet: '> 1 | export { x } from "./x.js"',
-          remediationHint: "Import directly.",
-          checklist: [],
-        })
+        }),
+        referenceKeys: [],
+        sourceSnippet: '> 1 | export { x } from "./x.js"',
+        remediationHint: "Import directly.",
+        checklist: [],
+      })
 
-        const report = buildSplintReport({
-          targetDir: "/repo",
-          configSource: null,
-          indexSummary: new IndexSummary({
-            action: "mock",
-            fileCount: 3,
-            nodeCount: 3,
-            edgeCount: 2,
-          }),
-          hydratedDiagnostics: [barrelDiag],
-          ruleGuide: [],
-          sharedEvidence: new SharedEvidence({
-            symbols: [],
-            moduleExports: [],
-            exampleImporters: [],
-            unresolvedReferences: [],
-          }),
-        })
+      const report = buildSplintReport({
+        targetDir: "/repo",
+        configSource: null,
+        indexSummary: new IndexSummary({
+          action: "mock",
+          fileCount: 3,
+          nodeCount: 3,
+          edgeCount: 2,
+        }),
+        hydratedDiagnostics: [barrelDiag],
+        ruleGuide: [],
+        sharedEvidence: new SharedEvidence({
+          symbols: [],
+          moduleExports: [],
+          exampleImporters: [],
+          unresolvedReferences: [],
+        }),
+      })
 
-        const packet = report.packets[0]
-        assert.strictEqual(packet?.totalFileImporters, 1)
-        assert.strictEqual(packet?.totalTestFileImporters, 1)
-        assert.strictEqual(packet?.fileImporters?.length, 2)
+      const packet = report.packets[0]
+      assert.strictEqual(packet?.fileImporters?.totalProd, 1)
+      assert.strictEqual(packet?.fileImporters?.totalTest, 1)
+      assert.strictEqual(packet?.fileImporters?.importers.length, 2)
 
-        const formatter = yield* ReportFormatter
-        const md = formatter.formatAgentMarkdown(report)
-        assert.isTrue(md.includes("### File Importers (1 (+1 test file))"))
-        assert.isFalse(md.includes("Showing "))
-      }).pipe(Effect.provide(ReportFormatter.layer)),
+      const formatter = yield* ReportFormatter
+      const md = formatter.formatAgentMarkdown(report)
+      assert.isTrue(md.includes("### File Importers (1 (+1 test file))"))
+      assert.isFalse(md.includes("Showing "))
+    }).pipe(Effect.provide(ReportFormatter.layer)),
   )
 })

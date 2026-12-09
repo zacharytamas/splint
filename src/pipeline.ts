@@ -30,6 +30,7 @@ import {
   resolveHandlers,
   type SplintConfig,
 } from "./handlers.js"
+import { DEFAULT_FILE_IMPORTER_LIMIT } from "./hydration/fileImporters.js"
 import { buildSplintReport, extractLineSnippet } from "./scoring.js"
 import {
   type BatchHydrationRequest,
@@ -98,7 +99,6 @@ const emptySharedEvidence = new SharedEvidence({
 })
 
 const DEFAULT_IMPORT_CYCLE_LIMIT = 3
-const DEFAULT_FILE_IMPORTER_LIMIT = 10
 
 const mergeOptionalLimit = (
   current: { unlimited: boolean; limit: number | undefined },
@@ -128,6 +128,7 @@ export const buildBatchRequest = (
       readonly key: string
       readonly filePath: string
       readonly line: number
+      readonly columns: Set<number>
       wantCallers: boolean
       wantTransitiveCallers: boolean
       wantCallerSnippets: boolean
@@ -170,6 +171,7 @@ export const buildBatchRequest = (
         key: locKey,
         filePath: diag.filePath,
         line: diag.line,
+        columns: new Set<number>(),
         wantCallers: false,
         wantTransitiveCallers: false,
         wantCallerSnippets: false,
@@ -189,6 +191,9 @@ export const buildBatchRequest = (
         fileImporterLimit: 0,
       }
       locPlans.set(locKey, locPlan)
+    }
+    if (diag.column > 0) {
+      locPlan.columns.add(diag.column)
     }
 
     const diagRefKeys: Array<string> = []
@@ -296,6 +301,7 @@ export const buildBatchRequest = (
     key: plan.key,
     filePath: plan.filePath,
     line: plan.line,
+    columns: plan.columns.size > 0 ? Array.from(plan.columns).sort((a, b) => a - b) : undefined,
     wantCallers: plan.wantCallers,
     wantCallerSnippets: plan.wantCallerSnippets,
     callerLimit: plan.callerLimit.unlimited ? undefined : plan.callerLimit.limit,

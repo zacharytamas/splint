@@ -130,6 +130,15 @@ export class FileImporterEdge extends Schema.Class<
   snippet: Schema.optional(Schema.NullOr(Schema.String)),
 }) {}
 
+export class FileImportersEvidence extends Schema.Class<
+  FileImportersEvidence,
+  { readonly brand: unique symbol }
+>("splint/domain/FileImportersEvidence")({
+  importers: Schema.Array(FileImporterEdge),
+  totalProd: Schema.Int,
+  totalTest: Schema.Int,
+}) {}
+
 export class CalleeEdge extends Schema.Class<CalleeEdge, { readonly brand: unique symbol }>(
   "splint/domain/CalleeEdge",
 )({
@@ -278,9 +287,7 @@ export class SymbolContext extends Schema.Class<SymbolContext, { readonly brand:
   totalUnlinkedCallSites: Schema.optional(Schema.Int),
   rationaleNotes: Schema.optional(Schema.Array(RationaleNote)),
   importCycles: Schema.optional(Schema.Array(ImportCycle)),
-  fileImporters: Schema.optional(Schema.Array(FileImporterEdge)),
-  totalFileImporters: Schema.optional(Schema.Int),
-  totalTestFileImporters: Schema.optional(Schema.Int),
+  fileImporters: Schema.optional(FileImportersEvidence),
 }) {}
 
 export class RuleGuideEntry extends Schema.Class<RuleGuideEntry, { readonly brand: unique symbol }>(
@@ -343,9 +350,7 @@ export class RankedSymbolPacket extends Schema.Class<
   unlinkedCallSiteCount: Schema.optional(Schema.Int),
   rationaleNotes: Schema.optional(Schema.Array(RationaleNote)),
   importCycles: Schema.optional(Schema.Array(ImportCycle)),
-  fileImporters: Schema.optional(Schema.Array(FileImporterEdge)),
-  totalFileImporters: Schema.optional(Schema.Int),
-  totalTestFileImporters: Schema.optional(Schema.Int),
+  fileImporters: Schema.optional(FileImportersEvidence),
 }) {}
 
 export class IndexSummary extends Schema.Class<IndexSummary, { readonly brand: unique symbol }>(

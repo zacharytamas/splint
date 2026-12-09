@@ -204,7 +204,7 @@ export const evidence = {
    *
    * @param options.includeTests Include test files in the returned importer list (default `false`; test importers are still summarized compactly).
    * @param options.includeSnippets Attach short code snippets around each import statement (default `false`).
-   * @param options.limit Maximum number of production importers to attach (default `10`).
+   * @param options.limit Maximum number of production importers to attach (and up to `limit` test importers when `includeTests` is `true`; default `10`).
    */
   fileImporters: (options?: {
     readonly includeTests?: boolean | undefined
