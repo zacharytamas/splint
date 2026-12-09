@@ -3,6 +3,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem, Path } from "effect"
 import { loadSplintConfig, parseExcludePatterns } from "../src/configLoader.js"
 import {
+  compileHandlerIndex,
   type DiagnosticInput,
   defineConfig,
   defineHandler,
@@ -38,16 +39,95 @@ describe("handlers, config loading, and git diff parsing", () => {
       const boundary = presets.typescriptBoundary().handlers
       const antiSlop = presets.antiSlop().handlers
       const strict = presets.antiSlopStrict().handlers
+      const all = presets.all().handlers
 
       assert.strictEqual(boundary.length, 25)
       assert.strictEqual(antiSlop.length, 31)
       assert.strictEqual(strict.length, 40)
+      assert.strictEqual(all.length, 51)
 
-      for (const list of [boundary, antiSlop, strict]) {
+      for (const list of [boundary, antiSlop, strict, all]) {
         const ids = list.map((h) => h.id)
         assert.strictEqual(new Set(ids).size, ids.length)
       }
     }),
+  )
+
+  it.effect(
+    "compileHandlerIndex matches linear planDiagnostic across category, glob, object, predicate, and override priority",
+    () =>
+      Effect.sync(() => {
+        const customHandlers = [
+          defineHandler({
+            id: "repo/exempt-untrusted",
+            match: { category: "plugin", message: "`typeof`" },
+            include: ["src/untrusted.ts"],
+            plan: () => null,
+          }),
+          defineHandler({
+            id: "repo/custom-cast",
+            match: "lint/nursery/noUnsafeTypeAssertion",
+            weight: 5,
+            plan: () => ({ intent: "Override built-in cast" }),
+          }),
+          defineHandler({
+            id: "repo/trailing-any",
+            match: "noExplicitAny",
+            plan: () => ({ intent: "Trailing suffix match" }),
+          }),
+          defineHandler({
+            id: "repo/glob-await",
+            match: "lint/*/noAwaitInLoops",
+            plan: () => ({ intent: "Glob match" }),
+          }),
+          defineHandler({
+            id: "repo/msg-only",
+            match: { message: /custom magic/ },
+            plan: () => ({ intent: "Message-only object match" }),
+          }),
+          defineHandler({
+            id: "repo/special-file",
+            match: (diag) => diag.filePath.endsWith(".special.ts"),
+            plan: () => ({ intent: "Predicate match" }),
+          }),
+        ]
+        const handlers = [...customHandlers, ...presets.all().handlers]
+        const index = compileHandlerIndex(handlers)
+
+        const inputs: ReadonlyArray<DiagnosticInput> = [
+          sampleDiag(),
+          sampleDiag({
+            filePath: "src/untrusted.ts",
+            category: "plugin",
+            message: "A `typeof` check narrows a representation without establishing its contract.",
+          }),
+          sampleDiag({ category: "lint/suspicious/noExplicitAny" }),
+          sampleDiag({ category: "lint/performance/noAwaitInLoops" }),
+          sampleDiag({
+            category: "lint/custom/unrelated",
+            message: "Triggers custom magic helper check",
+          }),
+          sampleDiag({
+            filePath: "src/foo.special.ts",
+            category: "lint/custom/file-specific",
+          }),
+          sampleDiag({
+            category: "react/set-state-in-effect",
+            linter: "oxlint",
+            activeLinters: ["oxlint"],
+          }),
+          sampleDiag({
+            category: "lint/style/noRestrictedImports",
+            message: "Unmatched rule",
+          }),
+        ]
+
+        for (const diag of inputs) {
+          const linear = planDiagnostic(diag, handlers)
+          const indexed = planDiagnostic(diag, index)
+          assert.deepStrictEqual(indexed, linear)
+        }
+      }),
   )
 
   it.effect("matches user handlers before presets and supports programmatic skip via null", () =>
@@ -152,6 +232,16 @@ describe("handlers, config loading, and git diff parsing", () => {
         assert.deepStrictEqual(loaded.config.exclude, ["**/scripts/**"])
         assert.strictEqual(loaded.config.handlers?.length, 1)
         assert.strictEqual(loaded.config.handlers?.[0]?.id, "custom/platform-import")
+        assert.strictEqual(loaded.config.presets?.length, 1)
+        assert.strictEqual(loaded.config.presets?.[0]?.name, "all")
+
+        const optOutDir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-cfg-optout-" })
+        yield* fs.writeFileString(
+          path.join(optOutDir, "splint.config.ts"),
+          "export default { presets: [], handlers: [] }\n",
+        )
+        const optOutLoaded = yield* loadSplintConfig(optOutDir)
+        assert.deepStrictEqual(optOutLoaded.config.presets, [])
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
   )
@@ -304,7 +394,7 @@ describe("handlers, config loading, and git diff parsing", () => {
           )
           const beforeRepoCfg = yield* loadSplintConfig(pkgADir)
           assert.isNull(beforeRepoCfg.configPath)
-          assert.strictEqual(beforeRepoCfg.config.presets?.[0]?.name, "typescript-boundary")
+          assert.strictEqual(beforeRepoCfg.config.presets?.[0]?.name, "all")
 
           // Config at repo root IS discovered from nested package subdirectories.
           const rootConfigPath = path.join(repoDir, "splint.config.ts")

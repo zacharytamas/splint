@@ -16,13 +16,13 @@ import {
   UnlinkedReference,
 } from "../src/domain.js"
 import { defineConfig, defineHandler, type EvidenceRequest, evidence } from "../src/handlers.js"
-import { analyzeRepository, buildBatchRequest, hydrateFromLinterJson } from "../src/pipeline.js"
+import { analyzeRepository, buildBatchRequest, enrichFromLinterJson } from "../src/pipeline.js"
 import { parseBiomeReportJson } from "../src/services/BiomeService.js"
 import { MockCodeGraphLayer } from "../src/services/CodeGraphService.js"
 import { GitDiffService } from "../src/services/GitDiffService.js"
 import { LinterService } from "../src/services/LinterService.js"
 
-describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
+describe("v2 enrichment pipeline with MockCodeGraphLayer", () => {
   it.effect(
     "batches custom handler evidence, skips null plans, and supports --diff ratchet mode",
     () =>
@@ -532,7 +532,7 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem
           const path = yield* Path.Path
-          const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-hydrate-base-" })
+          const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-enrich-base-" })
           const pkgDir = path.join(rootDir, "packages", "a")
           const srcDir = path.join(pkgDir, "src")
           yield* fs.makeDirectory(srcDir, { recursive: true })
@@ -565,7 +565,7 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
   )
 
   it.effect(
-    "hydrates piped Biome JSON via hydrateFromLinterJson and short-circuits empty input",
+    "enriches piped Biome JSON via enrichFromLinterJson and short-circuits empty input",
     () =>
       Effect.gen(function* () {
         const TestLayer = Layer.mergeAll(
@@ -573,7 +573,7 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
           MockCodeGraphLayer({ contextsByLocation: new Map() }),
         ).pipe(Layer.provideMerge(NodeServices.layer))
 
-        const report = yield* hydrateFromLinterJson("/virtual", '{"diagnostics":[]}', {
+        const report = yield* enrichFromLinterJson("/virtual", '{"diagnostics":[]}', {
           format: "biome",
           splintConfigOverride: defineConfig({}),
         }).pipe(Effect.provide(TestLayer))
@@ -584,7 +584,7 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
       }),
   )
 
-  it.effect("hydrates piped Oxlint JSON via hydrateFromLinterJson with auto-detection", () =>
+  it.effect("enriches piped Oxlint JSON via enrichFromLinterJson with auto-detection", () =>
     Effect.gen(function* () {
       const oxlintDiag = new LintDiagnostic({
         filePath: "src/parser.ts",
@@ -625,7 +625,7 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
         }),
       ).pipe(Layer.provideMerge(NodeServices.layer))
 
-      const report = yield* hydrateFromLinterJson("/virtual", '{"diagnostics":[]}', {
+      const report = yield* enrichFromLinterJson("/virtual", '{"diagnostics":[]}', {
         splintConfigOverride: defineConfig({}),
       }).pipe(Effect.provide(TestLayer))
 
@@ -633,5 +633,44 @@ describe("v2 hydration pipeline with MockCodeGraphLayer", () => {
       assert.strictEqual(report.totalDiagnostics, 1)
       assert.strictEqual(report.packets[0]?.symbolName, "parsePayload")
     }),
+  )
+
+  it.effect(
+    "enables presets.all() when defineConfig({}) omits presets and honors presets: [] opt-out",
+    () =>
+      Effect.gen(function* () {
+        const reactDiag = new LintDiagnostic({
+          filePath: "src/Card.tsx",
+          absolutePath: "/virtual/src/Card.tsx",
+          line: 8,
+          column: 5,
+          endLine: 8,
+          endColumn: 25,
+          ruleId: "react/set-state-in-effect",
+          category: "react/set-state-in-effect",
+          severity: "error",
+          message: "Avoid calling setState synchronously within an effect.",
+          sourceLine: null,
+          linter: "oxlint",
+          help: null,
+        })
+
+        const TestLayer = Layer.mergeAll(
+          LinterService.layerMock([reactDiag], ["oxlint"]),
+          MockCodeGraphLayer({ contextsByLocation: new Map() }),
+          GitDiffService.layerMock({ changedFiles: [], changedLinesByFile: new Map() }),
+        ).pipe(Layer.provideMerge(NodeServices.layer))
+
+        const defaultReport = yield* analyzeRepository("/virtual", {
+          splintConfigOverride: defineConfig({}),
+        }).pipe(Effect.provide(TestLayer))
+        assert.strictEqual(defaultReport.packets[0]?.rules[0], "react/set-state-in-effect")
+        assert.strictEqual(defaultReport.packets[0]?.diagnostics[0]?.matchedHandler, true)
+
+        const optedOutReport = yield* analyzeRepository("/virtual", {
+          splintConfigOverride: defineConfig({ presets: [] }),
+        }).pipe(Effect.provide(TestLayer))
+        assert.strictEqual(optedOutReport.packets[0]?.diagnostics[0]?.matchedHandler, false)
+      }),
   )
 })

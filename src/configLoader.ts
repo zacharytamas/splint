@@ -22,7 +22,7 @@ const CONFIG_CANDIDATES = [
   "splint.config.js",
 ] as const
 
-export const DEFAULT_CONFIG_LABEL = "presets.typescriptBoundary()"
+export const DEFAULT_CONFIG_LABEL = "presets.all()"
 
 export interface LoadedSplintConfig {
   readonly config: SplintConfig
@@ -85,7 +85,7 @@ const HandlerPlanFnSchema = Schema.declare<DiagnosticHandler["plan"]>(
   (value): value is DiagnosticHandler["plan"] => Predicate.isFunction(value),
   {
     title: "HandlerPlanFunction",
-    message: "Expected a function `(diagnostic) => HydrationPlan | null`",
+    message: "Expected a function `(diagnostic) => RepairPlan | null`",
   },
 )
 
@@ -189,7 +189,7 @@ const validateLoadedConfig = Effect.fnUntraced(function* (
     ),
   )
 
-  const presetsList: ReadonlyArray<SplintPreset> | undefined = decoded.presets
+  const presetsList: ReadonlyArray<SplintPreset> = decoded.presets ?? [presets.all()]
   const handlersList: ReadonlyArray<DiagnosticHandler> | undefined = decoded.handlers
   return {
     linters: decoded.linters,
@@ -199,8 +199,11 @@ const validateLoadedConfig = Effect.fnUntraced(function* (
   }
 })
 
+export const withDefaultPresets = (config: SplintConfig): SplintConfig =>
+  config.presets === undefined ? { ...config, presets: [presets.all()] } : config
+
 export const defaultSplintConfig = (): SplintConfig => ({
-  presets: [presets.typescriptBoundary()],
+  presets: [presets.all()],
 })
 
 const findConfigInDirectory = Effect.fnUntraced(function* (

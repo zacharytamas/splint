@@ -1,12 +1,12 @@
 import { Effect, FileSystem, Path } from "effect"
-import { loadSplintConfig, normalizeLinterEntries } from "./configLoader.js"
+import { loadSplintConfig, normalizeLinterEntries, withDefaultPresets } from "./configLoader.js"
 import {
   type CodeGraphError,
   type ConfigError,
   DEFAULT_NEARBY_TYPE_SCOPES,
+  EnrichedDiagnostic,
   exampleImportersRefKey,
   type GitDiffError,
-  HydratedDiagnostic,
   IndexSummary,
   LintDiagnostic,
   type LinterError,
@@ -21,7 +21,9 @@ import {
   SymbolContext,
   symbolRefKey,
 } from "./domain.js"
+import { DEFAULT_FILE_IMPORTER_LIMIT } from "./enrichment/fileImporters.js"
 import {
+  compileHandlerIndex,
   type DiagnosticInput,
   type MatchedPlan,
   matchesPathPattern,
@@ -30,13 +32,12 @@ import {
   resolveHandlers,
   type SplintConfig,
 } from "./handlers.js"
-import { DEFAULT_FILE_IMPORTER_LIMIT } from "./hydration/fileImporters.js"
 import { buildSplintReport, extractLineSnippet } from "./scoring.js"
 import {
-  type BatchHydrationRequest,
+  type BatchEnrichmentRequest,
   CodeGraphService,
   type ExampleImportersRefRequest,
-  type LocationHydrationPlan,
+  type LocationEnrichmentPlan,
   type ModuleExportsRefRequest,
   type SymbolRefRequest,
 } from "./services/CodeGraphService.js"
@@ -63,7 +64,7 @@ export interface AnalyzeOptions {
   readonly includeTestCallers?: boolean | undefined
 }
 
-export interface HydrateJsonOptions {
+export interface EnrichJsonOptions {
   readonly splintConfigPath?: string | undefined
   readonly splintConfigOverride?: SplintConfig | undefined
   readonly exclude?: ReadonlyArray<string> | undefined
@@ -81,7 +82,10 @@ const resolveSplintConfig = (
   },
 ) =>
   options?.splintConfigOverride !== undefined
-    ? Effect.succeed({ config: options.splintConfigOverride, configPath: INLINE_CONFIG_SOURCE })
+    ? Effect.succeed({
+        config: withDefaultPresets(options.splintConfigOverride),
+        configPath: INLINE_CONFIG_SOURCE,
+      })
     : loadSplintConfig(resolvedTarget, options?.splintConfigPath)
 
 const emptyContext = new SymbolContext({
@@ -118,7 +122,7 @@ const mergeOptionalLimit = (
 export const buildBatchRequest = (
   planned: ReadonlyArray<{ readonly diagnostic: LintDiagnostic; readonly matched: MatchedPlan }>,
 ): {
-  readonly batchRequest: BatchHydrationRequest
+  readonly batchRequest: BatchEnrichmentRequest
   readonly refKeysByDiagnosticIndex: ReadonlyArray<ReadonlyArray<string>>
   readonly handlerRequestsTestCallers: boolean
 } => {
@@ -297,30 +301,32 @@ export const buildBatchRequest = (
     refKeysByDiagnosticIndex.push(Array.from(new Set(diagRefKeys)))
   }
 
-  const locationPlans: Array<LocationHydrationPlan> = Array.from(locPlans.values()).map((plan) => ({
-    key: plan.key,
-    filePath: plan.filePath,
-    line: plan.line,
-    columns: plan.columns.size > 0 ? Array.from(plan.columns).sort((a, b) => a - b) : undefined,
-    wantCallers: plan.wantCallers,
-    wantCallerSnippets: plan.wantCallerSnippets,
-    callerLimit: plan.callerLimit.unlimited ? undefined : plan.callerLimit.limit,
-    wantCallees: plan.wantCallees,
-    wantCalleeSignatures: plan.wantCalleeSignatures,
-    wantCalleeDocstrings: plan.wantCalleeDocstrings,
-    calleeLimit: plan.calleeLimit.unlimited ? undefined : plan.calleeLimit.limit,
-    wantNearbyTypes: plan.wantNearbyTypes,
-    nearbyTypeScopes:
-      plan.nearbyTypeScopes.size > 0 ? Array.from(plan.nearbyTypeScopes) : undefined,
-    nearbyTypeLimit: plan.nearbyTypeLimit.unlimited ? undefined : plan.nearbyTypeLimit.limit,
-    wantTransitiveCallers: plan.wantTransitiveCallers,
-    wantImportCycles: plan.wantImportCycles,
-    importCycleLimit: plan.wantImportCycles ? plan.importCycleLimit : undefined,
-    wantFileImporters: plan.wantFileImporters,
-    wantFileImporterTests: plan.wantFileImporterTests,
-    wantFileImporterSnippets: plan.wantFileImporterSnippets,
-    fileImporterLimit: plan.wantFileImporters ? plan.fileImporterLimit : undefined,
-  }))
+  const locationPlans: Array<LocationEnrichmentPlan> = Array.from(locPlans.values()).map(
+    (plan) => ({
+      key: plan.key,
+      filePath: plan.filePath,
+      line: plan.line,
+      columns: plan.columns.size > 0 ? Array.from(plan.columns).sort((a, b) => a - b) : undefined,
+      wantCallers: plan.wantCallers,
+      wantCallerSnippets: plan.wantCallerSnippets,
+      callerLimit: plan.callerLimit.unlimited ? undefined : plan.callerLimit.limit,
+      wantCallees: plan.wantCallees,
+      wantCalleeSignatures: plan.wantCalleeSignatures,
+      wantCalleeDocstrings: plan.wantCalleeDocstrings,
+      calleeLimit: plan.calleeLimit.unlimited ? undefined : plan.calleeLimit.limit,
+      wantNearbyTypes: plan.wantNearbyTypes,
+      nearbyTypeScopes:
+        plan.nearbyTypeScopes.size > 0 ? Array.from(plan.nearbyTypeScopes) : undefined,
+      nearbyTypeLimit: plan.nearbyTypeLimit.unlimited ? undefined : plan.nearbyTypeLimit.limit,
+      wantTransitiveCallers: plan.wantTransitiveCallers,
+      wantImportCycles: plan.wantImportCycles,
+      importCycleLimit: plan.wantImportCycles ? plan.importCycleLimit : undefined,
+      wantFileImporters: plan.wantFileImporters,
+      wantFileImporterTests: plan.wantFileImporterTests,
+      wantFileImporterSnippets: plan.wantFileImporterSnippets,
+      fileImporterLimit: plan.wantFileImporters ? plan.fileImporterLimit : undefined,
+    }),
+  )
 
   const finalizedExampleRefs: Array<ExampleImportersRefRequest> = Array.from(
     exampleImporterRefs.values(),
@@ -415,7 +421,7 @@ export const resolveRunLinterTargets = Effect.fn("splint.resolveRunLinterTargets
   return { targets, usedDefaultFallback }
 })
 
-export const hydrateDiagnostics = Effect.fn("splint.hydrateDiagnostics")(function* (params: {
+export const enrichDiagnostics = Effect.fn("splint.enrichDiagnostics")(function* (params: {
   readonly targetDir: string
   readonly workspaceRoot?: string | undefined
   readonly diagnostics: ReadonlyArray<LintDiagnostic>
@@ -485,7 +491,7 @@ export const hydrateDiagnostics = Effect.fn("splint.hydrateDiagnostics")(functio
         nodeCount: 0,
         edgeCount: 0,
       }),
-      hydratedDiagnostics: [],
+      enrichedDiagnostics: [],
       ruleGuide: [],
       sharedEvidence: emptySharedEvidence,
       excludedDiagnostics,
@@ -507,7 +513,7 @@ export const hydrateDiagnostics = Effect.fn("splint.hydrateDiagnostics")(functio
   )
   const fileContents = new Map<string, string | null>(fileEntries)
 
-  const handlers = resolveHandlers(params.config)
+  const handlerIndex = compileHandlerIndex(resolveHandlers(withDefaultPresets(params.config)))
   const planned: Array<{ readonly diagnostic: LintDiagnostic; readonly matched: MatchedPlan }> = []
   let skippedDiagnostics = 0
   const ruleGuideById = new Map<string, RuleGuideEntry>()
@@ -534,7 +540,7 @@ export const hydrateDiagnostics = Effect.fn("splint.hydrateDiagnostics")(functio
       activeLinters: params.linters.length > 0 ? params.linters : [rawDiag.linter],
     }
 
-    const matchResult = yield* planDiagnosticEffect(diagInput, handlers, params.configSource)
+    const matchResult = yield* planDiagnosticEffect(diagInput, handlerIndex, params.configSource)
     if (matchResult === "skip") {
       skippedDiagnostics += 1
       continue
@@ -574,7 +580,7 @@ export const hydrateDiagnostics = Effect.fn("splint.hydrateDiagnostics")(functio
         nodeCount: 0,
         edgeCount: 0,
       }),
-      hydratedDiagnostics: [],
+      enrichedDiagnostics: [],
       ruleGuide: [],
       sharedEvidence: emptySharedEvidence,
       excludedDiagnostics,
@@ -590,7 +596,7 @@ export const hydrateDiagnostics = Effect.fn("splint.hydrateDiagnostics")(functio
     indexSummary,
     contexts: contextsByLoc,
     sharedEvidence,
-  } = yield* codeGraph.ensureIndexedAndHydrate(resolvedGraphRoot, batchRequest)
+  } = yield* codeGraph.ensureIndexedAndEnrich(resolvedGraphRoot, batchRequest)
 
   const symbolLinesByGroup = new Map<
     string,
@@ -602,7 +608,7 @@ export const hydrateDiagnostics = Effect.fn("splint.hydrateDiagnostics")(functio
     }
   >()
 
-  const hydratedDiagnostics: Array<HydratedDiagnostic> = []
+  const enrichedDiagnostics: Array<EnrichedDiagnostic> = []
   let diffFilteredDiagnostics = 0
 
   for (let idx = 0; idx < planned.length; idx += 1) {
@@ -654,8 +660,8 @@ export const hydrateDiagnostics = Effect.fn("splint.hydrateDiagnostics")(functio
           )
         : null
 
-    hydratedDiagnostics.push(
-      new HydratedDiagnostic({
+    enrichedDiagnostics.push(
+      new EnrichedDiagnostic({
         diagnostic,
         handlerId: matched.handlerId,
         matchedHandler: matched.matched,
@@ -686,7 +692,7 @@ export const hydrateDiagnostics = Effect.fn("splint.hydrateDiagnostics")(functio
     configSource: params.configSource,
     linters: params.linters,
     indexSummary,
-    hydratedDiagnostics,
+    enrichedDiagnostics,
     ruleGuide: Array.from(ruleGuideById.values()),
     sharedEvidence,
     excludedDiagnostics,
@@ -731,7 +737,7 @@ export const analyzeRepository = Effect.fn("splint.analyzeRepository")(function*
           nodeCount: 0,
           edgeCount: 0,
         }),
-        hydratedDiagnostics: [],
+        enrichedDiagnostics: [],
         ruleGuide: [],
         sharedEvidence: emptySharedEvidence,
         includeTestCallers: options?.includeTestCallers,
@@ -750,7 +756,7 @@ export const analyzeRepository = Effect.fn("splint.analyzeRepository")(function*
 
   const workspaceRoot = resolveWorkspaceRoot(resolvedTarget, loaded.configPath, path)
 
-  return yield* hydrateDiagnostics({
+  return yield* enrichDiagnostics({
     targetDir,
     workspaceRoot,
     diagnostics: checkResult.diagnostics,
@@ -763,10 +769,10 @@ export const analyzeRepository = Effect.fn("splint.analyzeRepository")(function*
   })
 })
 
-export const hydrateFromLinterJson = Effect.fn("splint.hydrateFromLinterJson")(function* (
+export const enrichFromLinterJson = Effect.fn("splint.enrichFromLinterJson")(function* (
   targetDir: string,
   rawJson: string,
-  options?: HydrateJsonOptions & { readonly format?: LinterInputFormat | undefined },
+  options?: EnrichJsonOptions & { readonly format?: LinterInputFormat | undefined },
 ): Effect.fn.Return<
   SplintReport,
   LinterError | CodeGraphError | ConfigError,
@@ -783,7 +789,7 @@ export const hydrateFromLinterJson = Effect.fn("splint.hydrateFromLinterJson")(f
     inputBaseDir: options?.inputBaseDir ?? process.cwd(),
   })
 
-  return yield* hydrateDiagnostics({
+  return yield* enrichDiagnostics({
     targetDir,
     workspaceRoot,
     diagnostics: parsed.diagnostics,

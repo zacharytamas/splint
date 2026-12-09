@@ -1,10 +1,10 @@
 import {
   CalleeEdge,
   type CallerEdge,
+  type EnrichedDiagnostic,
   type FileImporterEdge,
   FileImportersEvidence,
   formatSymbolDisplayName,
-  type HydratedDiagnostic,
   type ImportCycle,
   type IndexSummary,
   type LinterKind,
@@ -47,7 +47,7 @@ interface SymbolAccumulator {
   totalTestFileImporters: number
   readonly referenceKeys: Set<string>
   readonly checklist: Set<string>
-  readonly diagnostics: Array<HydratedDiagnostic>
+  readonly diagnostics: Array<EnrichedDiagnostic>
   sourceSnippet: string | null
 }
 
@@ -103,7 +103,7 @@ export const countBlockingDiagnostics = (report: SplintReport, failOnWarnings = 
 }
 
 export const computeWeightedViolations = (
-  diagnostics: ReadonlyArray<HydratedDiagnostic>,
+  diagnostics: ReadonlyArray<EnrichedDiagnostic>,
 ): number => {
   const countsByRule = new Map<string, { count: number; weight: number }>()
   for (const item of diagnostics) {
@@ -221,7 +221,7 @@ export const buildSplintReport = (params: {
   readonly configSource: string | null
   readonly linters?: ReadonlyArray<LinterKind> | undefined
   readonly indexSummary: IndexSummary
-  readonly hydratedDiagnostics: ReadonlyArray<HydratedDiagnostic>
+  readonly enrichedDiagnostics: ReadonlyArray<EnrichedDiagnostic>
   readonly ruleGuide: ReadonlyArray<RuleGuideEntry>
   readonly sharedEvidence: SharedEvidence
   readonly excludedDiagnostics?: number | undefined
@@ -232,7 +232,7 @@ export const buildSplintReport = (params: {
 }): SplintReport => {
   const buckets = new Map<string, SymbolAccumulator>()
 
-  for (const item of params.hydratedDiagnostics) {
+  for (const item of params.enrichedDiagnostics) {
     const symbol = item.context.enclosingSymbol
     const symbolName = formatSymbolDisplayName(symbol)
     const symbolKind = symbol?.kind ?? "file"
@@ -512,7 +512,7 @@ export const buildSplintReport = (params: {
     configSource: params.configSource,
     linters: [...(params.linters ?? [])],
     indexSummary: params.indexSummary,
-    totalDiagnostics: params.hydratedDiagnostics.length,
+    totalDiagnostics: params.enrichedDiagnostics.length,
     excludedDiagnostics: params.excludedDiagnostics ?? 0,
     diffFilteredDiagnostics: params.diffFilteredDiagnostics ?? 0,
     skippedDiagnostics: params.skippedDiagnostics ?? 0,

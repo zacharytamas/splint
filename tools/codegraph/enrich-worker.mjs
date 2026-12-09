@@ -428,7 +428,7 @@ async function main() {
   const sdkEntryPath = process.argv[2]
   const requestPath = process.argv[3]
   if (!sdkEntryPath || !requestPath) {
-    process.stderr.write("Usage: hydrate-worker.mjs <sdkEntryPath> <requestJsonPath>\n")
+    process.stderr.write("Usage: enrich-worker.mjs <sdkEntryPath> <requestJsonPath>\n")
     process.exit(2)
   }
 
@@ -501,7 +501,7 @@ async function main() {
     }
 
     let action = "already-fresh"
-    if (mode === "ensureIndexed" || mode === "ensureAndHydrate") {
+    if (mode === "ensureIndexed" || mode === "ensureAndEnrich") {
       if (!CodeGraph.isInitialized(targetDir)) {
         cg = await CodeGraph.init(targetDir, { index: true })
         const cgIgnorePath = path.join(targetDir, ".codegraph", ".gitignore")

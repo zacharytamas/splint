@@ -1,0 +1,10 @@
+language js(typescript)
+
+or {
+  `hydrateFromBiomeJson` as $id where {
+    register_diagnostic(span=$id, message="Do not reintroduce `hydrateFromBiomeJson`. Use `enrichFromLinterJson` (format auto/biome/oxlint) so stdin enrichment stays linter-agnostic.", severity="error")
+  },
+  `hydrateFromLinterJson` as $id where {
+    register_diagnostic(span=$id, message="Do not reintroduce `hydrateFromLinterJson`. Use `enrichFromLinterJson` (format auto/biome/oxlint) so stdin enrichment stays linter-agnostic.", severity="error")
+  }
+}

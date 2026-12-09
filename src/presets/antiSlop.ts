@@ -935,6 +935,8 @@ const REACT_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
  * Every preset matches both Biome and Oxlint rule IDs and attaches weighted blast-radius scoring,
  * CodeGraph evidence requests, and deduplicated Rule Guide entries.
  *
+ * When no `splint.config.*` exists or `presets` is omitted, Splint enables {@link presets.all} automatically.
+ *
  * @example
  * ```ts
  * import { defineConfig, presets } from "@zacharytamas/splint"
@@ -946,9 +948,22 @@ const REACT_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
  */
 export const presets = {
   /**
-   * Built-in TypeScript boundary rules across Biome and Oxlint (including `oxlint-tsgolint` type-aware rules such as `no-unsafe-return`, `no-floating-promises`, and `switch-exhaustiveness-check`).
+   * All built-in Splint rule handlers (`typescriptBoundary`, `antiSlopStrict`, `architecture`, and `react`).
    *
-   * Used automatically when no `splint.config.*` file is present.
+   * Used automatically when no `splint.config.*` file is present or when `presets` is omitted.
+   * Built-in handlers only activate when your linter emits matching rules, so unused presets add zero noise.
+   */
+  all: (): SplintPreset => ({
+    name: "all",
+    handlers: [
+      ...TYPESCRIPT_BOUNDARY_HANDLERS,
+      ...ANTI_SLOP_PLUGIN_HANDLERS,
+      ...ARCHITECTURE_HANDLERS,
+      ...REACT_HANDLERS,
+    ],
+  }),
+  /**
+   * Built-in TypeScript boundary rules across Biome and Oxlint (including `oxlint-tsgolint` type-aware rules such as `no-unsafe-return`, `no-floating-promises`, and `switch-exhaustiveness-check`).
    */
   typescriptBoundary: (): SplintPreset => ({
     name: "typescript-boundary",

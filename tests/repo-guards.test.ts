@@ -95,58 +95,64 @@ describe("repo-guard GritQL rules", () => {
       ).pipe(Effect.provide(LiveBiomeLayer)),
   )
 
-  it.live("no-legacy-biome-hydrate-api flags the pre-42c64e4 hydrateFromBiomeJson symbol", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem
-        const path = yield* Path.Path
-        const biome = yield* BiomeService
-        const dir = yield* fs.makeTempDirectoryScoped({
-          prefix: "splint-repo-guard-biome-hydrate-",
-        })
-        const pluginAbs = path.resolve(
-          PACKAGE_ROOT_DIR,
-          "tools/biome/repo-guards/rules/no-legacy-biome-hydrate-api.grit",
-        )
+  it.live(
+    "no-legacy-hydrate-api flags removed hydrateFromBiomeJson and hydrateFromLinterJson symbols",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const path = yield* Path.Path
+          const biome = yield* BiomeService
+          const dir = yield* fs.makeTempDirectoryScoped({
+            prefix: "splint-repo-guard-legacy-api-",
+          })
+          const pluginAbs = path.resolve(
+            PACKAGE_ROOT_DIR,
+            "tools/biome/repo-guards/rules/no-legacy-hydrate-api.grit",
+          )
 
-        yield* fs.writeFileString(
-          path.join(dir, "biome.json"),
-          JSON.stringify(
-            {
-              root: true,
-              plugins: [],
-              overrides: [
-                {
-                  includes: ["src/**"],
-                  plugins: [pluginAbs],
-                },
-              ],
-              formatter: { enabled: false },
-              linter: { enabled: true, rules: { preset: "none" } },
-            },
-            null,
-            2,
-          ),
-        )
+          yield* fs.writeFileString(
+            path.join(dir, "biome.json"),
+            JSON.stringify(
+              {
+                root: true,
+                plugins: [],
+                overrides: [
+                  {
+                    includes: ["src/**"],
+                    plugins: [pluginAbs],
+                  },
+                ],
+                formatter: { enabled: false },
+                linter: { enabled: true, rules: { preset: "none" } },
+              },
+              null,
+              2,
+            ),
+          )
 
-        yield* fs.makeDirectory(path.join(dir, "src"), { recursive: true })
-        // Recreates the Biome-only hydrate API removed after CLI migrated in 42c64e4 (#1).
-        yield* fs.writeFileString(
-          path.join(dir, "src", "pipeline.ts"),
-          [
-            "export const hydrateFromBiomeJson = () => null",
-            "export const hydrateFromLinterJson = () => null",
-          ].join("\n"),
-        )
+          yield* fs.makeDirectory(path.join(dir, "src"), { recursive: true })
+          yield* fs.writeFileString(
+            path.join(dir, "src", "pipeline.ts"),
+            [
+              "export const hydrateFromBiomeJson = () => null",
+              "export const hydrateFromLinterJson = () => null",
+              "export const enrichFromLinterJson = () => null",
+            ].join("\n"),
+          )
 
-        const diagnostics = yield* biome.check(dir)
-        const hits = diagnostics
-          .filter((d) => d.message.includes("hydrateFromLinterJson"))
-          .map((d) => ({ file: d.filePath, line: d.line }))
+          const diagnostics = yield* biome.check(dir)
+          const hits = diagnostics
+            .filter((d) => d.message.includes("enrichFromLinterJson"))
+            .map((d) => ({ file: d.filePath, line: d.line }))
+            .sort((a, b) => a.line - b.line)
 
-        assert.deepStrictEqual(hits, [{ file: "src/pipeline.ts", line: 1 }])
-      }),
-    ).pipe(Effect.provide(LiveBiomeLayer)),
+          assert.deepStrictEqual(hits, [
+            { file: "src/pipeline.ts", line: 1 },
+            { file: "src/pipeline.ts", line: 2 },
+          ])
+        }),
+      ).pipe(Effect.provide(LiveBiomeLayer)),
   )
 
   it.live(
@@ -247,28 +253,28 @@ describe("repo-guard GritQL rules", () => {
           // Stage a repo-guard violation, then modify the working tree so the file is partially staged.
           yield* fs.writeFileString(
             targetFile,
-            "export const hydrateFromBiomeJson = (): number => 1\n",
-          )
-          assert.strictEqual((yield* runGit(["add", "src/pipeline.ts"])).exitCode, 0)
-          yield* fs.writeFileString(
-            targetFile,
-            "export const hydrateFromBiomeJson = (): number => 1\nexport const unstaged = 2\n",
-          )
-
-          const failingHook = yield* runCommandOutput("bash", [hookScript], { cwd: dir })
-          assert.notStrictEqual(failingHook.exitCode, 0)
-          const combinedFail = `${failingHook.stdout}\n${failingHook.stderr}`
-          assert.isTrue(combinedFail.includes("hydrateFromLinterJson"))
-
-          // Replace staged content with clean code while still partially staged; hook should pass.
-          yield* fs.writeFileString(
-            targetFile,
             "export const hydrateFromLinterJson = (): number => 1\n",
           )
           assert.strictEqual((yield* runGit(["add", "src/pipeline.ts"])).exitCode, 0)
           yield* fs.writeFileString(
             targetFile,
             "export const hydrateFromLinterJson = (): number => 1\nexport const unstaged = 2\n",
+          )
+
+          const failingHook = yield* runCommandOutput("bash", [hookScript], { cwd: dir })
+          assert.notStrictEqual(failingHook.exitCode, 0)
+          const combinedFail = `${failingHook.stdout}\n${failingHook.stderr}`
+          assert.isTrue(combinedFail.includes("enrichFromLinterJson"))
+
+          // Replace staged content with clean code while still partially staged; hook should pass.
+          yield* fs.writeFileString(
+            targetFile,
+            "export const enrichFromLinterJson = (): number => 1\n",
+          )
+          assert.strictEqual((yield* runGit(["add", "src/pipeline.ts"])).exitCode, 0)
+          yield* fs.writeFileString(
+            targetFile,
+            "export const enrichFromLinterJson = (): number => 1\nexport const unstaged = 2\n",
           )
 
           const passingHook = yield* runCommandOutput("bash", [hookScript], { cwd: dir })

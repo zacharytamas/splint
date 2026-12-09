@@ -86,7 +86,7 @@ export type EvidenceRequest =
     }
 
 /**
- * Declarative builders for CodeGraph evidence attached to hydrated repair packets.
+ * Declarative builders for CodeGraph evidence attached to repair packets.
  *
  * All requests across a run are batched and deduplicated into a single CodeGraph worker invocation.
  *
@@ -219,10 +219,10 @@ export const evidence = {
 } as const
 
 /**
- * Hydration instructions returned by a {@link DiagnosticHandler}'s `plan` callback.
+ * Repair plan instructions returned by a {@link DiagnosticHandler}'s `plan` callback.
  * Returning `null` from `plan` programmatically exempts the diagnostic from Splint output.
  */
-export interface HydrationPlan {
+export interface RepairPlan {
   /** Short rule heading displayed in the deduplicated Rule Guide section. */
   readonly title?: string | undefined
   /** Explains *why* this rule matters; required to emit a Rule Guide entry for the handler. */
@@ -265,7 +265,7 @@ export type SingleDiagnosticMatcher =
 export type DiagnosticMatcher = SingleDiagnosticMatcher | ReadonlyArray<SingleDiagnosticMatcher>
 
 /**
- * Rule-specific hydration handler evaluated in order (first match wins, user handlers before presets).
+ * Rule-specific repair handler evaluated in order (first match wins, user handlers before presets).
  */
 export interface DiagnosticHandler {
   /** Unique identifier shown in leaderboards, Rule Guides, and `--rule` filtering (e.g. `"repo/platform-import"`). */
@@ -278,8 +278,8 @@ export interface DiagnosticHandler {
   readonly exclude?: ReadonlyArray<string> | undefined
   /** Default blast-radius severity weight for diagnostics matched by this handler (defaults to `1`). */
   readonly weight?: number | undefined
-  /** Pure function returning a {@link HydrationPlan}, or `null` to programmatically exempt the diagnostic. */
-  readonly plan: (diagnostic: DiagnosticInput) => HydrationPlan | null
+  /** Pure function returning a {@link RepairPlan}, or `null` to programmatically exempt the diagnostic. */
+  readonly plan: (diagnostic: DiagnosticInput) => RepairPlan | null
 }
 
 /**
@@ -586,7 +586,157 @@ export interface MatchedPlan {
   readonly handlerId: string
   readonly matched: boolean
   readonly weight: number
-  readonly plan: HydrationPlan
+  readonly plan: RepairPlan
+}
+
+export interface IndexedHandler {
+  readonly order: number
+  readonly handler: DiagnosticHandler
+}
+
+export interface CompiledHandlerIndex {
+  readonly handlers: ReadonlyArray<DiagnosticHandler>
+  readonly byCategory: ReadonlyMap<string, ReadonlyArray<IndexedHandler>>
+  readonly fallback: ReadonlyArray<IndexedHandler>
+}
+
+const isStaticCategoryPattern = (pattern: string): boolean =>
+  !pattern.includes("*") && !pattern.includes("?") && pattern.trim().length > 0
+
+const extractSingleMatcherCategories = (
+  matcher: SingleDiagnosticMatcher,
+): ReadonlyArray<string> | null => {
+  if (Predicate.isFunction(matcher)) {
+    return null
+  }
+  if (Predicate.isString(matcher)) {
+    return isStaticCategoryPattern(matcher) ? [matcher.trim().toLowerCase()] : null
+  }
+  if (matcher.category === undefined) {
+    return null
+  }
+  const patterns = Arr.ensure(matcher.category)
+  const keys: Array<string> = []
+  for (const pat of patterns) {
+    if (!isStaticCategoryPattern(pat)) {
+      return null
+    }
+    keys.push(pat.trim().toLowerCase())
+  }
+  return keys.length > 0 ? keys : null
+}
+
+const extractStaticCategories = (matcher: DiagnosticMatcher): ReadonlyArray<string> | null => {
+  const entries = isMatcherList(matcher) ? matcher : [matcher]
+  const keys = new Set<string>()
+  for (const entry of entries) {
+    const entryKeys = extractSingleMatcherCategories(entry)
+    if (entryKeys === null) {
+      return null
+    }
+    for (const key of entryKeys) {
+      keys.add(key)
+    }
+  }
+  return keys.size > 0 ? Array.from(keys) : null
+}
+
+/**
+ * Indexes static category-based handlers by normalized rule suffix for O(1) lookup
+ * while keeping glob, message-only, and predicate handlers in exact priority order.
+ */
+export const compileHandlerIndex = (
+  handlers: ReadonlyArray<DiagnosticHandler>,
+): CompiledHandlerIndex => {
+  const byCategory = new Map<string, Array<IndexedHandler>>()
+  const fallback: Array<IndexedHandler> = []
+
+  for (let order = 0; order < handlers.length; order += 1) {
+    const handler = handlers[order]
+    if (handler === undefined) {
+      continue
+    }
+    const indexed: IndexedHandler = { order, handler }
+    const categories = extractStaticCategories(handler.match)
+    if (categories === null) {
+      fallback.push(indexed)
+      continue
+    }
+    for (const category of categories) {
+      const bucket = byCategory.get(category)
+      if (bucket === undefined) {
+        byCategory.set(category, [indexed])
+      } else {
+        bucket.push(indexed)
+      }
+    }
+  }
+
+  return {
+    handlers,
+    byCategory,
+    fallback,
+  }
+}
+
+const isCompiledHandlerIndex = (
+  value: ReadonlyArray<DiagnosticHandler> | CompiledHandlerIndex,
+): value is CompiledHandlerIndex => !Array.isArray(value)
+
+const candidateHandlersFor = (
+  diagnostic: DiagnosticInput,
+  index: CompiledHandlerIndex,
+): ReadonlyArray<DiagnosticHandler> => {
+  const normalizedCat = diagnostic.category.toLowerCase()
+  const buckets: Array<ReadonlyArray<IndexedHandler>> = []
+
+  const exactBucket = index.byCategory.get(normalizedCat)
+  if (exactBucket !== undefined) {
+    buckets.push(exactBucket)
+  }
+
+  let slashIdx = normalizedCat.indexOf("/")
+  while (slashIdx !== -1) {
+    const suffix = normalizedCat.slice(slashIdx + 1)
+    if (suffix.length > 0) {
+      const suffixBucket = index.byCategory.get(suffix)
+      if (suffixBucket !== undefined) {
+        buckets.push(suffixBucket)
+      }
+    }
+    slashIdx = normalizedCat.indexOf("/", slashIdx + 1)
+  }
+
+  if (index.fallback.length > 0) {
+    buckets.push(index.fallback)
+  }
+
+  if (buckets.length === 0) {
+    return []
+  }
+  if (buckets.length === 1) {
+    const single = buckets[0]
+    return single === undefined ? [] : single.map((entry) => entry.handler)
+  }
+
+  const merged: Array<IndexedHandler> = []
+  for (const bucket of buckets) {
+    for (const entry of bucket) {
+      merged.push(entry)
+    }
+  }
+  merged.sort((a, b) => a.order - b.order)
+
+  const orderedHandlers: Array<DiagnosticHandler> = []
+  let lastOrder = -1
+  for (const entry of merged) {
+    if (entry.order === lastOrder) {
+      continue
+    }
+    lastOrder = entry.order
+    orderedHandlers.push(entry.handler)
+  }
+  return orderedHandlers
 }
 
 export const resolveHandlers = (config: SplintConfig): ReadonlyArray<DiagnosticHandler> => {
@@ -597,9 +747,12 @@ export const resolveHandlers = (config: SplintConfig): ReadonlyArray<DiagnosticH
 
 export const planDiagnostic = (
   diagnostic: DiagnosticInput,
-  handlers: ReadonlyArray<DiagnosticHandler>,
+  handlers: ReadonlyArray<DiagnosticHandler> | CompiledHandlerIndex,
 ): MatchedPlan | "skip" => {
-  for (const handler of handlers) {
+  const candidates = isCompiledHandlerIndex(handlers)
+    ? candidateHandlersFor(diagnostic, handlers)
+    : handlers
+  for (const handler of candidates) {
     if (!matchesDiagnostic(diagnostic, handler)) {
       continue
     }
@@ -628,11 +781,14 @@ export const planDiagnostic = (
 
 export const planDiagnosticEffect = (
   diagnostic: DiagnosticInput,
-  handlers: ReadonlyArray<DiagnosticHandler>,
+  handlers: ReadonlyArray<DiagnosticHandler> | CompiledHandlerIndex,
   configPath: string | null,
 ): Effect.Effect<MatchedPlan | "skip", ConfigError> =>
   Effect.gen(function* () {
-    for (const handler of handlers) {
+    const candidates = isCompiledHandlerIndex(handlers)
+      ? candidateHandlersFor(diagnostic, handlers)
+      : handlers
+    for (const handler of candidates) {
       const matched = yield* Effect.try({
         try: () => matchesDiagnostic(diagnostic, handler),
         catch: (cause) =>

@@ -1,6 +1,6 @@
 import { Effect, FileSystem, Path, Result, Schema } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
-import { DEFAULT_CONFIG_LABEL, loadSplintConfig } from "./configLoader.js"
+import { DEFAULT_CONFIG_LABEL, loadSplintConfig, withDefaultPresets } from "./configLoader.js"
 import { LinterKind } from "./domain.js"
 import type { SplintConfig } from "./handlers.js"
 import { resolveRunLinterTargets, resolveWorkspaceRoot } from "./pipeline.js"
@@ -231,7 +231,7 @@ export const runDoctor = Effect.fn("splint.doctor.run")(function* (
   let configSource: string | null = null
 
   if (options?.splintConfigOverride !== undefined) {
-    loadedConfig = options.splintConfigOverride
+    loadedConfig = withDefaultPresets(options.splintConfigOverride)
     configSource = null
     checks.push(
       new DoctorCheck({
