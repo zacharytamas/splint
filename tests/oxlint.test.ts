@@ -3,7 +3,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Effect, FileSystem, Layer, Path } from "effect"
 import { loadSplintConfig } from "../src/configLoader.js"
 import {
-  HydratedDiagnostic,
+  EnrichedDiagnostic,
   IndexSummary,
   LintDiagnostic,
   SharedEvidence,
@@ -607,8 +607,8 @@ describe("Oxlint support and multi-linter orchestration", () => {
             nodeCount: 1,
             edgeCount: 0,
           }),
-          hydratedDiagnostics: [
-            new HydratedDiagnostic({
+          enrichedDiagnostics: [
+            new EnrichedDiagnostic({
               diagnostic: new LintDiagnostic({
                 filePath: "src/a.ts",
                 absolutePath: "/repo/src/a.ts",
@@ -719,8 +719,8 @@ describe("Oxlint support and multi-linter orchestration", () => {
               nodeCount: 1,
               edgeCount: 0,
             }),
-            hydratedDiagnostics: [
-              new HydratedDiagnostic({
+            enrichedDiagnostics: [
+              new EnrichedDiagnostic({
                 diagnostic: new LintDiagnostic({
                   filePath: "src/a.ts",
                   absolutePath: "/repo/src/a.ts",

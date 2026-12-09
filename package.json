@@ -1,7 +1,7 @@
 {
   "name": "@zacharytamas/splint",
   "version": "0.4.0",
-  "description": "Rule-aware linter diagnostic hydration CLI (Biome & Oxlint) backed by CodeGraph for coding agents",
+  "description": "Automatically tell coding agents how to heal your code. Turns Biome & Oxlint errors into repair packets.",
   "license": "MIT",
   "author": "zacharytamas",
   "repository": {

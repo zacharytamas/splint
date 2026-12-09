@@ -7,6 +7,7 @@ export {
   loadSplintConfig,
   normalizeLinterEntries,
   parseExcludePatterns,
+  withDefaultPresets,
 } from "./configLoader.js"
 export {
   DoctorCheck,
@@ -50,12 +51,12 @@ export {
   parseBiomeReportJson,
 } from "./services/BiomeService.js"
 export {
-  type BatchHydrationRequest,
-  type BatchHydrationResult,
+  type BatchEnrichmentRequest,
+  type BatchEnrichmentResult,
   type CodeGraphInspectResult,
   CodeGraphService,
   type ExampleImportersRefRequest,
-  type LocationHydrationPlan,
+  type LocationEnrichmentPlan,
   type MockCodeGraphFixture,
   MockCodeGraphLayer,
   type ModuleExportsRefRequest,

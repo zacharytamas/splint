@@ -22,7 +22,7 @@ const REQUIRED_PACKED_FILES = [
   "dist/oxlint/plugin.d.ts",
   "dist/oxlint/configs.js",
   "dist/oxlint/configs.d.ts",
-  "tools/codegraph/hydrate-worker.mjs",
+  "tools/codegraph/enrich-worker.mjs",
   "tools/biome/anti-slop/preset.json",
   "tools/biome/anti-slop/strict.json",
   "tools/biome/architecture/preset.json",
@@ -346,7 +346,7 @@ const main = () => {
       cwd: consumerDir,
       capture: true,
     })
-    for (const subcommand of ["check", "rank", "hydrate"]) {
+    for (const subcommand of ["check", "rank", "doctor", "init"]) {
       assert(
         helpOut.stdout.includes(subcommand),
         `Expected CLI --help output to include subcommand "${subcommand}"`,

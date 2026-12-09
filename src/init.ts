@@ -184,12 +184,18 @@ const presetCallExpression = (
   }
 }
 
-export const renderSplintConfigTemplate = (preset: InitPresetName): string =>
-  [
-    'import { defineConfig, presets } from "@zacharytamas/splint"',
+export const renderSplintConfigTemplate = (preset?: InitPresetName): string => {
+  const presetHint =
+    preset !== undefined
+      ? `  // Example for narrowing to one preset: presets: [${presetCallExpression(preset)}],`
+      : "  // Example for narrowing to one preset: presets: [presets.antiSlop()],"
+  return [
+    'import { defineConfig } from "@zacharytamas/splint"',
     "",
     "export default defineConfig({",
-    `  presets: [${presetCallExpression(preset)}],`,
+    "  // All built-in presets (TypeScript boundary, anti-slop, architecture, React) are enabled by default.",
+    "  // Omit `presets` to keep all built-in handlers, or pass `presets: []` to opt out.",
+    presetHint,
     "",
     "  // Add repo-specific rule handlers here (checked before presets; first match wins).",
     "  // Tip: run `splint rank . --unmatched` to generate starter handlers for uncovered rules.",
@@ -197,6 +203,7 @@ export const renderSplintConfigTemplate = (preset: InitPresetName): string =>
     "})",
     "",
   ].join("\n")
+}
 
 const buildNextSteps = (
   pm: PackageManagerKind,
@@ -428,7 +435,7 @@ export const runInit = Effect.fn("splint.init.run")(function* (
       new InitFileResult({
         path: targetConfigPath,
         action: existingInTarget !== null ? "would-overwrite" : "would-create",
-        note: `Preset: ${presetCallExpression(preset)}`,
+        note: `All built-in handlers enabled by default (linter setup preset: ${preset})`,
       }),
     )
   } else {
@@ -445,7 +452,7 @@ export const runInit = Effect.fn("splint.init.run")(function* (
       new InitFileResult({
         path: targetConfigPath,
         action: existingInTarget !== null ? "overwritten" : "created",
-        note: `Preset: ${presetCallExpression(preset)}`,
+        note: `All built-in handlers enabled by default (linter setup preset: ${preset})`,
       }),
     )
   }

@@ -1,5 +1,0 @@
-language js(typescript)
-
-`hydrateFromBiomeJson` as $id where {
-  register_diagnostic(span=$id, message="Do not reintroduce `hydrateFromBiomeJson`. Use `hydrateFromLinterJson` (format auto/biome/oxlint) so stdin hydration stays linter-agnostic.", severity="error")
-}

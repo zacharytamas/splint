@@ -301,10 +301,10 @@ export class RuleGuideEntry extends Schema.Class<RuleGuideEntry, { readonly bran
   weight: Schema.Finite,
 }) {}
 
-export class HydratedDiagnostic extends Schema.Class<
-  HydratedDiagnostic,
+export class EnrichedDiagnostic extends Schema.Class<
+  EnrichedDiagnostic,
   { readonly brand: unique symbol }
->("splint/domain/HydratedDiagnostic")({
+>("splint/domain/EnrichedDiagnostic")({
   diagnostic: LintDiagnostic,
   handlerId: Schema.String,
   matchedHandler: Schema.Boolean,
@@ -343,7 +343,7 @@ export class RankedSymbolPacket extends Schema.Class<
   referenceKeys: Schema.Array(Schema.String),
   sourceSnippet: Schema.NullOr(Schema.String),
   checklist: Schema.Array(Schema.String),
-  diagnostics: Schema.Array(HydratedDiagnostic),
+  diagnostics: Schema.Array(EnrichedDiagnostic),
   transitiveCallers: Schema.optional(Schema.Array(TransitiveCallerEdge)),
   transitiveCallerCount: Schema.optional(Schema.Int),
   unlinkedCallSites: Schema.optional(Schema.Array(UnlinkedReference)),

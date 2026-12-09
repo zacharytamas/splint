@@ -48,7 +48,7 @@ describe("splint init", () => {
           assert.strictEqual(created.files[0]?.path, path.join(esmDir, "splint.config.ts"))
           const loaded = yield* loadSplintConfig(esmDir)
           assert.strictEqual(loaded.configPath, path.join(esmDir, "splint.config.ts"))
-          assert.strictEqual(loaded.config.presets?.[0]?.name, "anti-slop")
+          assert.strictEqual(loaded.config.presets?.[0]?.name, "all")
 
           // Second run without --force skips existing config
           const skipped = yield* runInit(esmDir).pipe(Effect.provide(esmLayer))
@@ -62,6 +62,7 @@ describe("splint init", () => {
           assert.strictEqual(overwritten.files[0]?.action, "overwritten")
           const contentAfterForce = yield* fs.readFileString(path.join(esmDir, "splint.config.ts"))
           assert.isTrue(contentAfterForce.includes("presets.antiSlopStrict()"))
+          assert.isFalse(contentAfterForce.includes("\n  presets:"))
 
           // --claude-hook preserves existing keys, PreToolUse hooks, AND prompt-type Stop hooks (no `command` field)
           yield* fs.makeDirectory(path.join(esmDir, ".claude"), { recursive: true })
@@ -152,7 +153,7 @@ describe("splint init", () => {
           )
           const loadedCjs = yield* loadSplintConfig(cjsDir)
           assert.strictEqual(loadedCjs.configPath, path.join(cjsDir, "splint.config.mts"))
-          assert.strictEqual(loadedCjs.config.presets?.[0]?.name, "typescript-boundary")
+          assert.strictEqual(loadedCjs.config.presets?.[0]?.name, "all")
 
           // 3. Monorepo subdir skips when ancestor config exists and writes .claude/settings.json at git root
           const monoPkgDir = path.join(esmDir, "packages", "api")

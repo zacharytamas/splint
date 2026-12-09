@@ -15,7 +15,7 @@ export const defaultAntiSlopConfigPath = (): string =>
   `${PACKAGE_ROOT_DIR}/tools/biome/anti-slop/biome.json`
 
 export const codeGraphWorkerScriptPath = (): string =>
-  `${PACKAGE_ROOT_DIR}/tools/codegraph/hydrate-worker.mjs`
+  `${PACKAGE_ROOT_DIR}/tools/codegraph/enrich-worker.mjs`
 
 export const formatCommandFailureMessage = (
   summary: string,

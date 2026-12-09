@@ -235,7 +235,7 @@ const renderLeaderboard = (
     ),
   )
   lines.push(
-    `Next step: run \`splint check ${report.targetDir} --format agent-md --limit 10\` for hydrated repair packets.`,
+    `Next step: run \`splint check ${report.targetDir} --format agent-md --limit 10\` for repair packets.`,
   )
   return lines.join("\n")
 }

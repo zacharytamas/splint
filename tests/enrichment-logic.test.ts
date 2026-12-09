@@ -6,11 +6,11 @@ import {
   callerUsesMember,
   classifyEdgeConfidence,
   createPackageImportsReader,
+  enrichLocationContext,
   extractCalleeDocstring,
   extractImportCyclesForFile,
   extractRationaleNotes,
   findEnclosingSymbol,
-  hydrateLocationContext,
   isSchemaOrTypeNode,
   mapCalleeRows,
   mapCallerRows,
@@ -24,7 +24,7 @@ import {
   resolveImportedPaths,
   resolveUnlinkedLookupName,
   scanCommentLines,
-} from "../src/hydrationLogic.js"
+} from "../src/enrichmentLogic.js"
 
 const node = (
   overrides: Partial<RawGraphNode> & Pick<RawGraphNode, "id" | "name" | "kind" | "filePath">,
@@ -37,7 +37,7 @@ const node = (
   ...overrides,
 })
 
-describe("hydrationLogic unit tests", () => {
+describe("enrichmentLogic unit tests", () => {
   it.effect(
     "detects exported class/object methods as exported and nested inner closures as private",
     () =>
@@ -497,7 +497,7 @@ describe("hydrationLogic unit tests", () => {
         })
         const callerRowA1 = rows[1]
         assert.isDefined(callerRowA1)
-        const ctx1 = hydrateLocationContext({
+        const ctx1 = enrichLocationContext({
           filePath: "src/target.ts",
           line: 2,
           wantCallers: false,
@@ -791,7 +791,7 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
           ],
         }
 
-        const ctx = hydrateLocationContext({
+        const ctx = enrichLocationContext({
           filePath: "src/order.ts",
           line: 3,
           wantCallers: true,
@@ -1217,7 +1217,7 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
   )
 
   it.effect(
-    "wires transitive, unlinked, rationale, and cycle evidence into hydrateLocationContext",
+    "wires transitive, unlinked, rationale, and cycle evidence into enrichLocationContext",
     () =>
       Effect.sync(() => {
         const fileLines = ["// WHY: keep parser lenient", "export function parse() {", "}"]
@@ -1281,7 +1281,7 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
           allImportCycles: [["src/route.ts", "src/parse.ts"]],
         }
 
-        const full = hydrateLocationContext({ ...base, wantImportCycles: true })
+        const full = enrichLocationContext({ ...base, wantImportCycles: true })
         assert.strictEqual(full.callers[0]?.confidence, "exact")
         assert.deepStrictEqual(
           full.transitiveCallers?.map((c) => c.symbolName),
@@ -1298,12 +1298,12 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
         )
         assert.deepStrictEqual(full.importCycles?.[0]?.files, ["src/parse.ts", "src/route.ts"])
 
-        const optedOut = hydrateLocationContext({ ...base, wantTransitiveCallers: false })
+        const optedOut = enrichLocationContext({ ...base, wantTransitiveCallers: false })
         assert.strictEqual(optedOut.transitiveCallers, undefined)
         assert.strictEqual(optedOut.importCycles, undefined)
         assert.strictEqual(optedOut.unlinkedCallSites?.length, 1)
 
-        const noCallers = hydrateLocationContext({ ...base, wantCallers: false })
+        const noCallers = enrichLocationContext({ ...base, wantCallers: false })
         assert.strictEqual(noCallers.transitiveCallers, undefined)
         assert.strictEqual(noCallers.unlinkedCallSites, undefined)
         assert.strictEqual(noCallers.rationaleNotes?.length, 1)
@@ -1391,7 +1391,7 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
   )
 
   it.effect(
-    "hydrates fileImporters and line-scoped import callees with docstrings when enclosingSymbol is null",
+    "enriches fileImporters and line-scoped import callees with docstrings when enclosingSymbol is null",
     () =>
       Effect.sync(() => {
         const legacyFn = node({
@@ -1413,7 +1413,7 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
           endLine: 3,
           signature: "(): void",
         })
-        const ctx = hydrateLocationContext({
+        const ctx = enrichLocationContext({
           filePath: "src/consumer.ts",
           line: 1,
           wantCallers: false,
@@ -1536,7 +1536,7 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
         ]
 
         // 1. Multi-line import: diagnostic on line 3 narrows to ONLY formatInvoice (and drops lineless unrelatedFn)
-        const line3Ctx = hydrateLocationContext({
+        const line3Ctx = enrichLocationContext({
           filePath: "src/consumer.ts",
           line: 3,
           columns: [3],
@@ -1560,7 +1560,7 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
         )
 
         // 2. Multi-line import: diagnostic on closing line 5 (`} from "./legacy.js"`) keeps all 3 in-span bindings
-        const line5Ctx = hydrateLocationContext({
+        const line5Ctx = enrichLocationContext({
           filePath: "src/consumer.ts",
           line: 5,
           columns: [8],
@@ -1610,7 +1610,7 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
           },
           { node: otherFn, edges: [{ kind: "imports", line: 1, column: 33, refName: "o" }] },
         ]
-        const narrowSingle = hydrateLocationContext({
+        const narrowSingle = enrichLocationContext({
           filePath: "src/single.ts",
           line: 1,
           columns: [10],
@@ -1634,7 +1634,7 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
         )
 
         // Diagnostic on `import` keyword (column 1) does not match a specific binding -> keeps all bindings on line 1
-        const wholeStmtSingle = hydrateLocationContext({
+        const wholeStmtSingle = enrichLocationContext({
           filePath: "src/single.ts",
           line: 1,
           columns: [1],

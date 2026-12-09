@@ -15,7 +15,7 @@ import {
   TransitiveCallerEdge,
   UnlinkedReference,
 } from "./domain.js"
-import { extractCalleeDocstring } from "./hydration/docstrings.js"
+import { extractCalleeDocstring } from "./enrichment/docstrings.js"
 import {
   DEFAULT_FILE_IMPORTER_LIMIT,
   type FileLineReader,
@@ -25,7 +25,7 @@ import {
   type RawFileImportersGroup,
   RawFileImportersGroupSchema,
   readCallerSnippet,
-} from "./hydration/fileImporters.js"
+} from "./enrichment/fileImporters.js"
 import { isTestFilePath } from "./scoring.js"
 
 export {
@@ -1852,7 +1852,7 @@ export const extractImportCyclesForFile = (
 const nonEmpty = <A>(items: ReadonlyArray<A> | undefined): Array<A> | undefined =>
   items !== undefined && items.length > 0 ? [...items] : undefined
 
-export const hydrateLocationContext = (params: {
+export const enrichLocationContext = (params: {
   readonly filePath: string
   readonly line: number
   readonly columns?: ReadonlyArray<number> | undefined

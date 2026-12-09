@@ -2,13 +2,19 @@
 import fs from "node:fs"
 import path from "node:path"
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
-import { Console, Effect, Layer, Option, Schema } from "effect"
+import { Console, Effect, type FileSystem, Layer, Option, type Path, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { parseExcludePatterns } from "./configLoader.js"
 import { formatDoctorReport, formatDoctorReportJson, runDoctor } from "./doctor.js"
-import type { SplintReport } from "./domain.js"
+import {
+  type CodeGraphError,
+  ConfigError,
+  type GitDiffError,
+  type LinterError,
+  type SplintReport,
+} from "./domain.js"
 import { formatInitReport, formatInitReportJson, runInit } from "./init.js"
-import { analyzeRepository, hydrateFromLinterJson } from "./pipeline.js"
+import { analyzeRepository, enrichFromLinterJson } from "./pipeline.js"
 import { countBlockingDiagnostics, filterSplintReport } from "./scoring.js"
 import { BiomeService } from "./services/BiomeService.js"
 import { CodeGraphService } from "./services/CodeGraphService.js"
@@ -60,7 +66,7 @@ const readStdinText = (): Effect.Effect<string, StdinReadError | StdinIsInteract
     return Effect.fail(
       new StdinIsInteractiveError({
         message:
-          "No piped input detected on stdin (stdin is an interactive terminal). `splint hydrate` reads Biome or Oxlint JSON from stdin. Example: `biome lint --reporter=json --max-diagnostics=none . | splint hydrate .` or `oxlint --format=json . | splint hydrate .`",
+          "No piped input detected on stdin (stdin is an interactive terminal). `splint check --stdin` reads Biome or Oxlint JSON from stdin. Example: `biome lint --reporter=json --max-diagnostics=none . | splint check --stdin .` or `oxlint --format=json . | splint check --stdin .`",
       }),
     )
   }
@@ -153,9 +159,16 @@ const oxlintTypeAwareFlag = Flag.Boolean("oxlint-type-aware").pipe(
   Flag.withDefault(false),
 )
 
+const stdinFlag = Flag.Boolean("stdin").pipe(
+  Flag.withDescription(
+    "Read Biome or Oxlint JSON diagnostics from stdin instead of running linters",
+  ),
+  Flag.withDefault(false),
+)
+
 const fromFormatFlag = Flag.Literals("from", ["auto", "biome", "oxlint"]).pipe(
-  Flag.withDescription("Input JSON format on stdin (defaults to auto-detect)"),
-  Flag.withDefault("auto"),
+  Flag.withDescription("Input JSON format on stdin (implies --stdin): auto, biome, or oxlint"),
+  Flag.optional,
 )
 
 const limitFlag = Flag.Int("limit").pipe(
@@ -198,7 +211,7 @@ const changedFlag = Flag.Boolean("changed").pipe(
 
 const diffFlag = Flag.Boolean("diff").pipe(
   Flag.withDescription(
-    "Ratchet mode: only report diagnostics in enclosing symbols touched by git diff (implies --changed)",
+    "Only report diagnostics in enclosing symbols touched by git diff (implies --changed)",
   ),
   Flag.withDefault(false),
 )
@@ -419,7 +432,7 @@ const emitClaudeHookReport = Effect.fnUntraced(function* (
 
 const rootCommand = Command.make("splint").pipe(
   Command.withDescription(
-    "Rule-aware linter diagnostic hydration CLI (Biome, Oxlint) backed by CodeGraph for coding agents",
+    "Automatically tell coding agents how to heal your code. Turns Biome & Oxlint errors into repair packets.",
   ),
 )
 
@@ -550,6 +563,8 @@ const checkCommand = Command.make(
     biomeConfig: biomeConfigFlag,
     oxlintConfig: oxlintConfigFlag,
     oxlintTypeAware: oxlintTypeAwareFlag,
+    stdin: stdinFlag,
+    from: fromFormatFlag,
     limit: limitFlag,
     rule: ruleFlag,
     minCallers: minCallersFlag,
@@ -565,7 +580,7 @@ const checkCommand = Command.make(
     quiet: quietFlag,
     format: Flag.Literals("format", ["agent-md", "json"]).pipe(
       Flag.withAlias("f"),
-      Flag.withDescription("Output format for hydrated repair packets"),
+      Flag.withDescription("Output format for repair packets"),
       Flag.withDefault("agent-md"),
     ),
     hook: hookFlag,
@@ -579,6 +594,8 @@ const checkCommand = Command.make(
     biomeConfig,
     oxlintConfig,
     oxlintTypeAware,
+    stdin,
+    from,
     limit,
     rule,
     minCallers,
@@ -599,8 +616,9 @@ const checkCommand = Command.make(
   }) {
     const formatter = yield* ReportFormatter
     const hookMode = Option.getOrUndefined(hook)
+    const useStdin = stdin || Option.isSome(from)
 
-    if (hookMode === "claude") {
+    if (hookMode === "claude" && !useStdin) {
       const alreadyActive = yield* isClaudeStopHookAlreadyActive()
       if (alreadyActive) {
         yield* Console.log(
@@ -615,26 +633,78 @@ const checkCommand = Command.make(
     const excludePatterns = parseExcludePatterns(exclude)
     const explicitFiles = Option.map(files, (raw) => parseExcludePatterns([raw]))
 
-    const runAnalysis = parseLinterOption(linter).pipe(
-      Effect.flatMap((parsedLinters) =>
-        analyzeRepository(dir, {
-          splintConfigPath: Option.getOrUndefined(config),
-          linters: parsedLinters === "auto" ? undefined : parsedLinters.map((name) => ({ name })),
-          biomeConfigPath: Option.getOrUndefined(biomeConfig),
-          oxlintConfigPath: Option.getOrUndefined(oxlintConfig),
-          oxlintTypeAware,
-          files: Option.getOrUndefined(explicitFiles),
-          changed,
-          diff,
-          baseRef: Option.getOrUndefined(base),
-          exclude: excludePatterns,
-          includeTestCallers,
-        }),
-      ),
-    )
+    const reportStdinError = Effect.fnUntraced(function* (err: {
+      readonly _tag: string
+      readonly message: string
+    }) {
+      if (hookMode === "claude") {
+        const summary = `Splint check hook skipped due to ${err._tag}: ${err.message}`
+        yield* Console.error(summary)
+        yield* Console.log(formatter.formatClaudeHookNotice(summary))
+        return
+      }
+      yield* reportToolError(err)
+    })
+
+    let runReport: Effect.Effect<
+      SplintReport,
+      LinterError | CodeGraphError | ConfigError | GitDiffError,
+      LinterService | CodeGraphService | GitDiffService | FileSystem.FileSystem | Path.Path
+    >
+    let statusLabel: string
+    let hookLabel: string
+
+    if (useStdin) {
+      if (changed || diff || Option.isSome(files)) {
+        yield* reportStdinError(
+          new ConfigError({
+            message:
+              "`--stdin` and `--from` cannot be combined with `--changed`, `--diff`, or `--files`.",
+            configPath: "<cli>",
+          }),
+        )
+        return
+      }
+
+      const rawJson = yield* readStdinText().pipe(
+        Effect.catch((err) => reportStdinError(err).pipe(Effect.as(null))),
+      )
+      if (rawJson === null) {
+        return
+      }
+
+      runReport = enrichFromLinterJson(dir, rawJson, {
+        splintConfigPath: Option.getOrUndefined(config),
+        format: Option.getOrElse(from, () => "auto"),
+        exclude: excludePatterns,
+        includeTestCallers,
+      })
+      statusLabel = "enriching diagnostics"
+      hookLabel = "Splint check hook"
+    } else {
+      runReport = parseLinterOption(linter).pipe(
+        Effect.flatMap((parsedLinters) =>
+          analyzeRepository(dir, {
+            splintConfigPath: Option.getOrUndefined(config),
+            linters: parsedLinters === "auto" ? undefined : parsedLinters.map((name) => ({ name })),
+            biomeConfigPath: Option.getOrUndefined(biomeConfig),
+            oxlintConfigPath: Option.getOrUndefined(oxlintConfig),
+            oxlintTypeAware,
+            files: Option.getOrUndefined(explicitFiles),
+            changed,
+            diff,
+            baseRef: Option.getOrUndefined(base),
+            exclude: excludePatterns,
+            includeTestCallers,
+          }),
+        ),
+      )
+      statusLabel = "analyzing & enriching"
+      hookLabel = "Splint Stop hook"
+    }
 
     if (hookMode === "claude") {
-      yield* runClaudeHookMode("Splint Stop hook", runAnalysis, {
+      yield* runClaudeHookMode(hookLabel, runReport, {
         rule: Option.getOrUndefined(rule),
         minCallers: Option.getOrUndefined(minCallers),
         file: Option.getOrUndefined(file),
@@ -642,16 +712,16 @@ const checkCommand = Command.make(
         unmatched,
         limit: Option.getOrUndefined(limit),
         maxChars: Option.getOrUndefined(maxChars),
-        scopedToChanges: changed || diff,
+        scopedToChanges: !useStdin && (changed || diff),
         failOnWarnings,
       })
       return
     }
 
     const rawReport = yield* withTtyStatus(
-      "analyzing & hydrating",
+      statusLabel,
       !quiet && format !== "json",
-      runAnalysis,
+      runReport,
     ).pipe(Effect.catch((err) => reportToolError(err).pipe(Effect.as(null))))
     if (rawReport === null) {
       return
@@ -679,7 +749,7 @@ const checkCommand = Command.make(
   }),
 ).pipe(
   Command.withDescription(
-    "Emit rule-hydrated repair packets for coding agents or end-of-turn Stop hooks",
+    "Emit call-graph repair packets for coding agents or end-of-turn Stop hooks",
   ),
   Command.withExamples([
     {
@@ -690,137 +760,9 @@ const checkCommand = Command.make(
       command: "splint check fixtures/sample-app --format agent-md --limit 5",
       description: "Generate Markdown repair packets for the top 5 hotspots",
     },
-  ]),
-)
-
-const hydrateCommand = Command.make(
-  "hydrate",
-  {
-    dir: dirArg,
-    config: splintConfigFlag,
-    from: fromFormatFlag,
-    limit: limitFlag,
-    rule: ruleFlag,
-    minCallers: minCallersFlag,
-    file: fileFlag,
-    exclude: excludeFlag,
-    includeTestCallers: includeTestCallersFlag,
-    unmatched: unmatchedFlag,
-    maxChars: maxCharsFlag,
-    quiet: quietFlag,
-    format: Flag.Literals("format", ["agent-md", "json"]).pipe(
-      Flag.withAlias("f"),
-      Flag.withDescription("Output format for hydrated repair packets"),
-      Flag.withDefault("agent-md"),
-    ),
-    hook: hookFlag,
-    exitZero: exitZeroFlag,
-    failOnWarnings: failOnWarningsFlag,
-  },
-  Effect.fn("splint.hydrate")(function* ({
-    dir,
-    config,
-    from,
-    limit,
-    rule,
-    minCallers,
-    file,
-    exclude,
-    includeTestCallers,
-    unmatched,
-    maxChars,
-    quiet,
-    format,
-    hook,
-    exitZero,
-    failOnWarnings,
-  }) {
-    const formatter = yield* ReportFormatter
-    const hookMode = Option.getOrUndefined(hook)
-
-    const reportHydrateError = Effect.fnUntraced(function* (err: {
-      readonly _tag: string
-      readonly message: string
-    }) {
-      if (hookMode === "claude") {
-        const summary = `Splint hydrate hook skipped due to ${err._tag}: ${err.message}`
-        yield* Console.error(summary)
-        yield* Console.log(formatter.formatClaudeHookNotice(summary))
-        return
-      }
-      yield* reportToolError(err)
-    })
-
-    const rawJson = yield* readStdinText().pipe(
-      Effect.catch((err) => reportHydrateError(err).pipe(Effect.as(null))),
-    )
-    if (rawJson === null) {
-      return
-    }
-    const excludePatterns = parseExcludePatterns(exclude)
-
-    const runHydrate = hydrateFromLinterJson(dir, rawJson, {
-      splintConfigPath: Option.getOrUndefined(config),
-      format: from,
-      exclude: excludePatterns,
-      includeTestCallers,
-    })
-
-    if (hookMode === "claude") {
-      yield* runClaudeHookMode("Splint hydrate hook", runHydrate, {
-        rule: Option.getOrUndefined(rule),
-        minCallers: Option.getOrUndefined(minCallers),
-        file: Option.getOrUndefined(file),
-        includeTestCallers,
-        unmatched,
-        limit: Option.getOrUndefined(limit),
-        maxChars: Option.getOrUndefined(maxChars),
-        failOnWarnings,
-      })
-      return
-    }
-
-    const rawReport = yield* withTtyStatus(
-      "hydrating diagnostics",
-      !quiet && format !== "json",
-      runHydrate,
-    ).pipe(Effect.catch((err) => reportToolError(err).pipe(Effect.as(null))))
-    if (rawReport === null) {
-      return
-    }
-    const report = filterSplintReport(rawReport, {
-      rule: Option.getOrUndefined(rule),
-      minCallers: Option.getOrUndefined(minCallers),
-      file: Option.getOrUndefined(file),
-      includeTestCallers,
-      unmatchedOnly: unmatched,
-    })
-
-    yield* emitReport(report, {
-      format,
-      limit: Option.getOrUndefined(limit),
-      maxChars: Option.getOrUndefined(maxChars),
-      unmatched,
-    })
-
-    if (!exitZero && countBlockingDiagnostics(report, failOnWarnings) > 0) {
-      yield* Effect.sync(() => {
-        process.exitCode = 1
-      })
-    }
-  }),
-).pipe(
-  Command.withDescription(
-    "Read Biome or Oxlint JSON diagnostics from stdin and hydrate them into repair packets",
-  ),
-  Command.withExamples([
     {
-      command: "biome lint --reporter=json --max-diagnostics=none . | splint hydrate .",
-      description: "Pipe Biome JSON diagnostics directly into Splint hydration",
-    },
-    {
-      command: "oxlint --format=json . | splint hydrate .",
-      description: "Pipe Oxlint JSON diagnostics directly into Splint hydration",
+      command: "biome lint --reporter=json --max-diagnostics=none . | splint check --stdin .",
+      description: "Read Biome JSON diagnostics from stdin and build repair packets",
     },
   ]),
 )
@@ -905,7 +847,7 @@ const initCommand = Command.make(
       Flag.withDefault(false),
     ),
     claudeHook: Flag.Boolean("claude-hook").pipe(
-      Flag.withDescription("Also wire a ratchet-mode Stop hook into .claude/settings.json"),
+      Flag.withDescription("Also add an end-of-turn Stop hook to .claude/settings.json"),
       Flag.withDefault(false),
     ),
     json: Flag.Boolean("json").pipe(
@@ -954,7 +896,7 @@ const AppLayer = Layer.mergeAll(
 ).pipe(Layer.provideMerge(AdapterLayer))
 
 const cli = rootCommand.pipe(
-  Command.withSubcommands([rankCommand, checkCommand, hydrateCommand, doctorCommand, initCommand]),
+  Command.withSubcommands([rankCommand, checkCommand, doctorCommand, initCommand]),
   Command.run({
     version: readPackageVersion(),
   }),

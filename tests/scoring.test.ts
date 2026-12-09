@@ -3,10 +3,10 @@ import { Effect, Schema } from "effect"
 import {
   CalleeEdge,
   CallerEdge,
+  EnrichedDiagnostic,
   ExportedSymbolSummary,
   FileImporterEdge,
   FileImportersEvidence,
-  HydratedDiagnostic,
   ImportCycle,
   IndexSummary,
   LintDiagnostic,
@@ -63,7 +63,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
         const symKey = symbolRefKey("src/untrusted.ts", "describeCause")
         const expKey = moduleExportsRefKey("src/schemas.ts")
 
-        const highDiag = new HydratedDiagnostic({
+        const highDiag = new EnrichedDiagnostic({
           diagnostic: new LintDiagnostic({
             filePath: "src/parser.ts",
             absolutePath: "/repo/src/parser.ts",
@@ -140,7 +140,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
           checklist: ["Decode JSON with OrderSchema inside `parseOrder`."],
         })
 
-        const leafDiag = new HydratedDiagnostic({
+        const leafDiag = new EnrichedDiagnostic({
           diagnostic: new LintDiagnostic({
             filePath: "src/leaf.ts",
             absolutePath: "/repo/src/leaf.ts",
@@ -189,7 +189,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
             nodeCount: 20,
             edgeCount: 15,
           }),
-          hydratedDiagnostics: [leafDiag, highDiag],
+          enrichedDiagnostics: [leafDiag, highDiag],
           ruleGuide: [
             new RuleGuideEntry({
               ruleId: "anti-slop/no-unknown-returns",
@@ -286,7 +286,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
     "treats warning-only reports as non-blocking by default and blocking with failOnWarnings",
     () =>
       Effect.gen(function* () {
-        const warnDiag = new HydratedDiagnostic({
+        const warnDiag = new EnrichedDiagnostic({
           diagnostic: new LintDiagnostic({
             filePath: "src/warn.ts",
             absolutePath: "/repo/src/warn.ts",
@@ -336,7 +336,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
             nodeCount: 1,
             edgeCount: 0,
           }),
-          hydratedDiagnostics: [warnDiag],
+          enrichedDiagnostics: [warnDiag],
           ruleGuide: [],
           sharedEvidence: new SharedEvidence({
             symbols: [],
@@ -358,12 +358,12 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
         assert.strictEqual(parsed.decision, "block")
 
         const md = formatter.formatAgentMarkdown(report)
-        assert.isTrue(md.includes("- **Config:** default (`presets.typescriptBoundary()`)"))
+        assert.isTrue(md.includes("- **Config:** default (`presets.all()`)"))
         assert.isTrue(md.includes("(0 errors, 1 warning)"))
         assert.isTrue(md.includes("(warning) Prefer template literals."))
 
         const leaderboard = formatter.formatLeaderboard(report)
-        assert.isTrue(leaderboard.includes("Config: (default: presets.typescriptBoundary())"))
+        assert.isTrue(leaderboard.includes("Config: (default: presets.all())"))
       }).pipe(Effect.provide(ReportFormatter.layer)),
   )
 
@@ -371,7 +371,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
     "filters unmatched diagnostics, generates starter handler scaffolding, and warns on unresolved evidence refs",
     () =>
       Effect.gen(function* () {
-        const matchedDiag = new HydratedDiagnostic({
+        const matchedDiag = new EnrichedDiagnostic({
           diagnostic: new LintDiagnostic({
             filePath: "src/api.ts",
             absolutePath: "/repo/src/api.ts",
@@ -412,7 +412,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
           checklist: [],
         })
 
-        const unmatchedPluginDiagA = new HydratedDiagnostic({
+        const unmatchedPluginDiagA = new EnrichedDiagnostic({
           diagnostic: new LintDiagnostic({
             filePath: "src/worker.ts",
             absolutePath: "/repo/src/worker.ts",
@@ -443,7 +443,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
           checklist: [],
         })
 
-        const unmatchedPluginDiagB = new HydratedDiagnostic({
+        const unmatchedPluginDiagB = new EnrichedDiagnostic({
           diagnostic: new LintDiagnostic({
             filePath: "src/worker.ts",
             absolutePath: "/repo/src/worker.ts",
@@ -475,7 +475,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
         })
 
         // Distinct plugin message whose first 4 words collide with `avoid-calling-foo` to verify unique ID allocation.
-        const collidingPluginDiag = new HydratedDiagnostic({
+        const collidingPluginDiag = new EnrichedDiagnostic({
           diagnostic: new LintDiagnostic({
             filePath: "src/worker.ts",
             absolutePath: "/repo/src/worker.ts",
@@ -515,7 +515,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
             nodeCount: 2,
             edgeCount: 0,
           }),
-          hydratedDiagnostics: [
+          enrichedDiagnostics: [
             matchedDiag,
             unmatchedPluginDiagA,
             unmatchedPluginDiagB,
@@ -627,13 +627,13 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
             signature: null,
             isExported: true,
           })
-        const hydrated = (
+        const enriched = (
           filePath: string,
           line: number,
           handlerId: string,
           context: SymbolContext,
         ) =>
-          new HydratedDiagnostic({
+          new EnrichedDiagnostic({
             diagnostic: new LintDiagnostic({
               filePath,
               absolutePath: `/repo/${filePath}`,
@@ -725,10 +725,10 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
             nodeCount: 9,
             edgeCount: 9,
           }),
-          hydratedDiagnostics: [
-            hydrated("src/parse.ts", 4, "rule/a", parseContext([why])),
-            hydrated("src/parse.ts", 5, "rule/b", parseContext([why, adr])),
-            hydrated(
+          enrichedDiagnostics: [
+            enriched("src/parse.ts", 4, "rule/a", parseContext([why])),
+            enriched("src/parse.ts", 5, "rule/b", parseContext([why, adr])),
+            enriched(
               "src/lonely.ts",
               2,
               "rule/a",
@@ -739,7 +739,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
                 nearbyTypes: [],
               }),
             ),
-            hydrated(
+            enriched(
               "src/orphan.ts",
               2,
               "rule/a",
@@ -832,7 +832,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
 
   it.effect("keeps test file importers separate from totalProd when includeTests is enabled", () =>
     Effect.gen(function* () {
-      const barrelDiag = new HydratedDiagnostic({
+      const barrelDiag = new EnrichedDiagnostic({
         diagnostic: new LintDiagnostic({
           linter: "biome",
           filePath: "src/index.ts",
@@ -888,7 +888,7 @@ describe("scoring, formatting, and Claude Stop hook output", () => {
           nodeCount: 3,
           edgeCount: 2,
         }),
-        hydratedDiagnostics: [barrelDiag],
+        enrichedDiagnostics: [barrelDiag],
         ruleGuide: [],
         sharedEvidence: new SharedEvidence({
           symbols: [],

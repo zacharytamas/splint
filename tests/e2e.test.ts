@@ -4,7 +4,7 @@ import { Effect, FileSystem, Layer, Path, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { LintDiagnostic, SplintReport } from "../src/domain.js"
 import { defineConfig, evidence } from "../src/handlers.js"
-import { analyzeRepository, hydrateDiagnostics } from "../src/pipeline.js"
+import { analyzeRepository, enrichDiagnostics } from "../src/pipeline.js"
 import { BiomeService } from "../src/services/BiomeService.js"
 import { CodeGraphService } from "../src/services/CodeGraphService.js"
 import { GitDiffService } from "../src/services/GitDiffService.js"
@@ -146,7 +146,7 @@ describe("end-to-end splint analysis", () => {
   )
 
   it.live(
-    "hydrates custom repo GritQL + noRestrictedImports rules using the target repo's own biome.json and splint.config.ts",
+    "enriches custom repo GritQL + noRestrictedImports rules using the target repo's own biome.json and splint.config.ts",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -361,7 +361,7 @@ describe("end-to-end splint analysis", () => {
               help: null,
             })
 
-          const report = yield* hydrateDiagnostics({
+          const report = yield* enrichDiagnostics({
             targetDir: dir,
             diagnostics: [
               diagAt("src/store.ts", 7),
@@ -468,7 +468,7 @@ describe("end-to-end splint analysis", () => {
       }).pipe(Effect.provide(LiveLayer)),
   )
 
-  it.live("hydrates Biome JSON piped over stdin via the `hydrate` CLI subcommand", () =>
+  it.live("enriches Biome JSON piped over stdin via `splint check --stdin`", () =>
     Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const biomeBin = yield* resolveLocalBinary("biome")
@@ -489,7 +489,7 @@ describe("end-to-end splint analysis", () => {
       assert.isTrue(biomeOut.stdout.includes('"diagnostics"'))
 
       const result = yield* runCliWithStdin(
-        ["hydrate", "fixtures/sample-app", "--limit", "1"],
+        ["check", "--stdin", "fixtures/sample-app", "--limit", "1"],
         biomeOut.stdout,
       )
       assert.strictEqual(result.exitCode, 1)
@@ -498,7 +498,7 @@ describe("end-to-end splint analysis", () => {
       assert.isTrue(result.stdout.includes("## Shared Reference Evidence"))
 
       const exitZeroResult = yield* runCliWithStdin(
-        ["hydrate", "fixtures/sample-app", "--limit", "1", "--exit-zero"],
+        ["check", "--stdin", "fixtures/sample-app", "--limit", "1", "--exit-zero"],
         biomeOut.stdout,
       )
       assert.strictEqual(exitZeroResult.exitCode, 0)
@@ -522,46 +522,73 @@ describe("end-to-end splint analysis", () => {
       ])
       assert.strictEqual(checkToolErr.exitCode, 2)
       assert.isTrue(checkToolErr.stderr.includes("Error ["))
+
+      const conflictResult = yield* runCliWithStdin(
+        ["check", "--stdin", "--diff", "fixtures/sample-app"],
+        biomeOut.stdout,
+      )
+      assert.strictEqual(conflictResult.exitCode, 2)
+      assert.isTrue(conflictResult.stderr.includes("cannot be combined"))
+
+      const conflictHookResult = yield* runCliWithStdin(
+        ["check", "--stdin", "--diff", "fixtures/sample-app", "--hook", "claude"],
+        biomeOut.stdout,
+      )
+      assert.strictEqual(conflictHookResult.exitCode, 0)
+      const conflictHookPayload = yield* decodeClaudeHookJson(conflictHookResult.stdout.trim())
+      assert.strictEqual(conflictHookPayload.decision, undefined)
+      assert.isTrue(
+        conflictHookPayload.systemMessage?.includes("Splint check hook skipped due to") === true,
+      )
     }).pipe(Effect.provide(LiveLayer)),
   )
 
-  it.live("auto-detects and hydrates piped Oxlint JSON via `splint hydrate`", () =>
-    Effect.gen(function* () {
-      const oxlintPayload = JSON.stringify({
-        diagnostics: [
-          {
-            message: "Unsafe return of an `any` typed value.",
-            code: "typescript(no-unsafe-return)",
-            severity: "error",
-            help: "Decode the payload into a concrete type before returning.",
-            filename: "src/invoiceParser.ts",
-            labels: [
-              {
-                span: {
-                  offset: 120,
-                  length: 14,
-                  line: 6,
-                  column: 3,
+  it.live(
+    "auto-detects and enriches piped Oxlint JSON via `splint check --stdin` and `--from`",
+    () =>
+      Effect.gen(function* () {
+        const oxlintPayload = JSON.stringify({
+          diagnostics: [
+            {
+              message: "Unsafe return of an `any` typed value.",
+              code: "typescript(no-unsafe-return)",
+              severity: "error",
+              help: "Decode the payload into a concrete type before returning.",
+              filename: "src/invoiceParser.ts",
+              labels: [
+                {
+                  span: {
+                    offset: 120,
+                    length: 14,
+                    line: 6,
+                    column: 3,
+                  },
                 },
-              },
-            ],
-          },
-        ],
-        number_of_files: 4,
-        number_of_rules: 12,
-      })
+              ],
+            },
+          ],
+          number_of_files: 4,
+          number_of_rules: 12,
+        })
 
-      const result = yield* runCliWithStdin(
-        ["hydrate", "fixtures/sample-app", "--limit", "1"],
-        oxlintPayload,
-      )
-      assert.strictEqual(result.exitCode, 1)
-      assert.isTrue(result.stdout.includes("`oxlint`"))
-      assert.isTrue(result.stdout.includes("parseInvoicePayload"))
-      assert.isTrue(result.stdout.includes("ts/no-unsafe-return"))
-      assert.isTrue(result.stdout.includes("oxlint-disable"))
-      assert.isFalse(result.stdout.includes("blind `biome-ignore`"))
-    }).pipe(Effect.provide(LiveLayer)),
+        const result = yield* runCliWithStdin(
+          ["check", "--stdin", "fixtures/sample-app", "--limit", "1"],
+          oxlintPayload,
+        )
+        assert.strictEqual(result.exitCode, 1)
+        assert.isTrue(result.stdout.includes("`oxlint`"))
+        assert.isTrue(result.stdout.includes("parseInvoicePayload"))
+        assert.isTrue(result.stdout.includes("ts/no-unsafe-return"))
+        assert.isTrue(result.stdout.includes("oxlint-disable"))
+        assert.isFalse(result.stdout.includes("blind `biome-ignore`"))
+
+        const fromImpliesStdinResult = yield* runCliWithStdin(
+          ["check", "--from", "oxlint", "fixtures/sample-app", "--limit", "1", "--exit-zero"],
+          oxlintPayload,
+        )
+        assert.strictEqual(fromImpliesStdinResult.exitCode, 0)
+        assert.isTrue(fromImpliesStdinResult.stdout.includes("parseInvoicePayload"))
+      }).pipe(Effect.provide(LiveLayer)),
   )
 
   it.live(
@@ -708,7 +735,7 @@ describe("end-to-end splint analysis", () => {
   )
 
   it.live(
-    "guards `splint hydrate` against interactive TTY stdin while preserving non-TTY empty stdin and fail-open Claude hooks",
+    "guards `splint check --stdin` against interactive TTY stdin while preserving non-TTY empty stdin and fail-open Claude hooks",
     () =>
       Effect.gen(function* () {
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
@@ -741,16 +768,17 @@ describe("end-to-end splint analysis", () => {
           )
 
         // 1. Interactive TTY stdin exits 2 with a clear stderr error and usage examples.
-        const ttyResult = yield* runWithSimulatedTty(["hydrate", "fixtures/sample-app"])
+        const ttyResult = yield* runWithSimulatedTty(["check", "--stdin", "fixtures/sample-app"])
         assert.strictEqual(ttyResult.exitCode, 2)
         assert.strictEqual(ttyResult.stdout.trim(), "")
         assert.isTrue(ttyResult.stderr.includes("Error [StdinIsInteractiveError]:"))
-        assert.isTrue(ttyResult.stderr.includes("splint hydrate"))
+        assert.isTrue(ttyResult.stderr.includes("splint check --stdin"))
         assert.isTrue(ttyResult.stderr.includes("biome lint"))
 
         // 2. Interactive TTY stdin with `--hook claude` fails open with a visible notice.
         const ttyHookResult = yield* runWithSimulatedTty([
-          "hydrate",
+          "check",
+          "--stdin",
           "fixtures/sample-app",
           "--hook",
           "claude",
@@ -759,22 +787,29 @@ describe("end-to-end splint analysis", () => {
         const hookPayload = yield* decodeClaudeHookJson(ttyHookResult.stdout.trim())
         assert.strictEqual(hookPayload.decision, undefined)
         assert.isDefined(hookPayload.systemMessage)
-        assert.isTrue(hookPayload.systemMessage.includes("Splint hydrate hook skipped due to"))
-        assert.isTrue(ttyHookResult.stderr.includes("Splint hydrate hook skipped due to"))
+        assert.isTrue(hookPayload.systemMessage.includes("Splint check hook skipped due to"))
+        assert.isTrue(ttyHookResult.stderr.includes("Splint check hook skipped due to"))
 
         // 3. Non-TTY empty stdin (stdin: "ignore" / piped empty output) keeps existing behavior.
-        const emptyPipeResult = yield* runCliWithStdin(["hydrate", "fixtures/sample-app"], "")
+        const emptyPipeResult = yield* runCliWithStdin(
+          ["check", "--stdin", "fixtures/sample-app"],
+          "",
+        )
         assert.strictEqual(emptyPipeResult.exitCode, 0)
         assert.isTrue(emptyPipeResult.stdout.includes("No actionable diagnostics detected."))
 
-        const ignoredStdinResult = yield* runCliWithStdin(["hydrate", "fixtures/sample-app"])
+        const ignoredStdinResult = yield* runCliWithStdin([
+          "check",
+          "--stdin",
+          "fixtures/sample-app",
+        ])
         assert.strictEqual(ignoredStdinResult.exitCode, 0)
         assert.isTrue(ignoredStdinResult.stdout.includes("No actionable diagnostics detected."))
       }).pipe(Effect.provide(LiveLayer)),
   )
 
   it.live(
-    "supports repeatable and comma-separated --exclude flags across rank, check, and hydrate",
+    "supports repeatable and comma-separated --exclude flags across rank, check, and check --stdin",
     () =>
       Effect.gen(function* () {
         // 1. rank with repeatable --exclude
@@ -827,7 +862,7 @@ describe("end-to-end splint analysis", () => {
         assert.isFalse(checkFiles.has("src/debugFormatter.ts"))
         assert.isTrue(checkFiles.size > 0)
 
-        // 4. hydrate with repeatable --exclude
+        // 4. check --stdin with repeatable --exclude
         const oxlintPayload = JSON.stringify({
           diagnostics: [
             {
@@ -855,9 +890,10 @@ describe("end-to-end splint analysis", () => {
           number_of_files: 3,
           number_of_rules: 1,
         })
-        const hydrateRepeatable = yield* runCliWithStdin(
+        const stdinRepeatable = yield* runCliWithStdin(
           [
-            "hydrate",
+            "check",
+            "--stdin",
             "fixtures/sample-app",
             "--format",
             "json",
@@ -869,12 +905,12 @@ describe("end-to-end splint analysis", () => {
           ],
           oxlintPayload,
         )
-        assert.strictEqual(hydrateRepeatable.exitCode, 0)
-        const hydrateReport = yield* decodeReportJson(hydrateRepeatable.stdout)
-        assert.strictEqual(hydrateReport.excludedDiagnostics, 2)
-        assert.strictEqual(hydrateReport.totalDiagnostics, 1)
+        assert.strictEqual(stdinRepeatable.exitCode, 0)
+        const stdinReport = yield* decodeReportJson(stdinRepeatable.stdout)
+        assert.strictEqual(stdinReport.excludedDiagnostics, 2)
+        assert.strictEqual(stdinReport.totalDiagnostics, 1)
         assert.deepStrictEqual(
-          hydrateReport.packets.map((p) => p.filePath),
+          stdinReport.packets.map((p) => p.filePath),
           ["src/amountExtractor.ts"],
         )
       }).pipe(Effect.provide(LiveLayer)),
@@ -1323,7 +1359,7 @@ describe("end-to-end splint analysis", () => {
   )
 
   it.live(
-    "hydrates presets.architecture() with live fileImporters, importCycles, and @deprecated callee docstrings",
+    "enriches presets.architecture() with live fileImporters, importCycles, and @deprecated callee docstrings",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -1497,7 +1533,7 @@ describe("end-to-end splint analysis", () => {
             cyclePacket.callees.some((c) => c.filePath === "src/cycleB.ts" && c.kind === "file"),
           )
 
-          // 3. Real CodeGraph import callee hydration: default function, named multi-line, ident default, aliased barrel, and export *
+          // 3. Real CodeGraph import callee enrichment: default function, named multi-line, ident default, aliased barrel, and export *
           const depPackets = report.packets.filter(
             (p) => p.filePath === "src/consumer.ts" && p.rules.includes("arch/no-deprecated"),
           )
@@ -1549,7 +1585,7 @@ describe("end-to-end splint analysis", () => {
   )
 
   it.live(
-    "hydrates presets.react() with live JSX component callers, hook callees, and nearby types across Biome and Oxlint",
+    "enriches presets.react() with live JSX component callers, hook callees, and nearby types across Biome and Oxlint",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -1668,7 +1704,7 @@ describe("end-to-end splint analysis", () => {
             ].join("\n"),
           )
 
-          // 1. Biome run via `splint check` hydrates JSX callers (`Dashboard`), callees (`fetchInvoice`), and nearby types (`InvoiceLineItem`)
+          // 1. Biome run via `splint check` enriches JSX callers (`Dashboard`), callees (`fetchInvoice`), and nearby types (`InvoiceLineItem`)
           const biomeRes = yield* runCliWithStdin(["check", dir, "--format", "json", "--exit-zero"])
           assert.strictEqual(biomeRes.exitCode, 0)
           const biomeReport = yield* decodeReportJson(biomeRes.stdout)
@@ -1697,7 +1733,7 @@ describe("end-to-end splint analysis", () => {
           )
           assert.isTrue(cardPacket.nearbyTypes.some((t) => t.name === "InvoiceLineItem"))
 
-          // 2. Oxlint run piped into `splint hydrate` matches `react/set-state-in-effect`, `react-hooks/exhaustive-deps`, and `react/no-nested-components`
+          // 2. Oxlint run piped into `splint check --stdin` matches `react/set-state-in-effect`, `react-hooks/exhaustive-deps`, and `react/no-nested-components`
           const oxlintBin = path.join(PACKAGE_ROOT_DIR, "node_modules/.bin/oxlint")
           const oxlintProc = ChildProcess.make(oxlintBin, ["--format=json", "src"], {
             cwd: dir,
@@ -1710,12 +1746,12 @@ describe("end-to-end splint analysis", () => {
           )
           assert.isTrue(oxlintStdout.trim().length > 0)
 
-          const hydrateRes = yield* runCliWithStdin(
-            ["hydrate", dir, "--format", "json", "--exit-zero"],
+          const stdinRes = yield* runCliWithStdin(
+            ["check", "--stdin", dir, "--format", "json", "--exit-zero"],
             oxlintStdout,
           )
-          assert.strictEqual(hydrateRes.exitCode, 0)
-          const oxlintReport = yield* decodeReportJson(hydrateRes.stdout)
+          assert.strictEqual(stdinRes.exitCode, 0)
+          const oxlintReport = yield* decodeReportJson(stdinRes.stdout)
           const oxlintCardPacket = oxlintReport.packets.find(
             (p) => p.filePath === "src/InvoiceCard.tsx" && p.symbolName === "InvoiceCard",
           )

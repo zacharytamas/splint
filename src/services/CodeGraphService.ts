@@ -13,8 +13,8 @@ import {
 import {
   createFileLineReader,
   createPackageImportsReader,
+  enrichLocationContext,
   findEnclosingSymbol,
-  hydrateLocationContext,
   isSchemaOrTypeNode,
   RawCallSiteRowSchema,
   RawFileImportersGroupSchema,
@@ -25,7 +25,7 @@ import {
   resolveImportedPaths,
   resolveUnlinkedLookupName,
   stripScriptExtension,
-} from "../hydrationLogic.js"
+} from "../enrichmentLogic.js"
 import {
   codeGraphWorkerScriptPath,
   formatCommandFailureMessage,
@@ -75,7 +75,7 @@ const decodeInspectResponse = Schema.decodeUnknownEffect(
   Schema.fromJsonString(InspectResponseSchema),
 )
 
-export interface LocationHydrationPlan {
+export interface LocationEnrichmentPlan {
   readonly key: string
   readonly filePath: string
   readonly line: number
@@ -116,14 +116,14 @@ export interface ExampleImportersRefRequest {
   readonly limit?: number | undefined
 }
 
-export interface BatchHydrationRequest {
-  readonly locationPlans: ReadonlyArray<LocationHydrationPlan>
+export interface BatchEnrichmentRequest {
+  readonly locationPlans: ReadonlyArray<LocationEnrichmentPlan>
   readonly symbolRefs: ReadonlyArray<SymbolRefRequest>
   readonly moduleExportRefs: ReadonlyArray<ModuleExportsRefRequest>
   readonly exampleImporterRefs: ReadonlyArray<ExampleImportersRefRequest>
 }
 
-export interface BatchHydrationResult {
+export interface BatchEnrichmentResult {
   readonly indexSummary: IndexSummary
   readonly contexts: ReadonlyMap<string, SymbolContext>
   readonly sharedEvidence: SharedEvidence
@@ -169,10 +169,10 @@ const resolveCodeGraphRuntime = (
 export class CodeGraphService extends Context.Service<
   CodeGraphService,
   {
-    readonly ensureIndexedAndHydrate: (
+    readonly ensureIndexedAndEnrich: (
       targetDir: string,
-      request: BatchHydrationRequest,
-    ) => Effect.Effect<BatchHydrationResult, CodeGraphError>
+      request: BatchEnrichmentRequest,
+    ) => Effect.Effect<BatchEnrichmentResult, CodeGraphError>
     readonly inspectIndex: (
       targetDir: string,
     ) => Effect.Effect<CodeGraphInspectResult, CodeGraphError>
@@ -270,15 +270,15 @@ export class CodeGraphService extends Context.Service<
           )
         })
 
-      const ensureIndexedAndHydrate = Effect.fn("CodeGraphService.ensureIndexedAndHydrate")(
+      const ensureIndexedAndEnrich = Effect.fn("CodeGraphService.ensureIndexedAndEnrich")(
         function* (
           targetDir: string,
-          request: BatchHydrationRequest,
-        ): Effect.fn.Return<BatchHydrationResult, CodeGraphError> {
+          request: BatchEnrichmentRequest,
+        ): Effect.fn.Return<BatchEnrichmentResult, CodeGraphError> {
           const resolvedDir = path.resolve(targetDir)
           const payload = JSON.stringify({
             targetDir: resolvedDir,
-            mode: "ensureAndHydrate",
+            mode: "ensureAndEnrich",
             locationPlans: request.locationPlans,
             symbolRefs: request.symbolRefs,
             moduleExportRefs: request.moduleExportRefs,
@@ -352,7 +352,7 @@ export class CodeGraphService extends Context.Service<
             const fileNodeId =
               symId === null ? (fileNodes.find((n) => n.kind === "file")?.id ?? null) : null
             const unlinkedLookupName = resolveUnlinkedLookupName(enclosing)
-            const context = hydrateLocationContext({
+            const context = enrichLocationContext({
               filePath: plan.filePath,
               line: plan.line,
               columns: plan.columns,
@@ -413,7 +413,7 @@ export class CodeGraphService extends Context.Service<
         return yield* runWorker(resolvedDir, payload, decodeInspectResponse, "codegraph-inspect")
       })
 
-      return CodeGraphService.of({ ensureIndexedAndHydrate, inspectIndex })
+      return CodeGraphService.of({ ensureIndexedAndEnrich, inspectIndex })
     }),
   )
 }
@@ -436,7 +436,7 @@ export const MockCodeGraphLayer = (fixture: MockCodeGraphFixture): Layer.Layer<C
   Layer.succeed(
     CodeGraphService,
     CodeGraphService.of({
-      ensureIndexedAndHydrate: (_targetDir, request) =>
+      ensureIndexedAndEnrich: (_targetDir, request) =>
         Effect.sync(() => {
           const contexts = new Map<string, SymbolContext>()
           for (const plan of request.locationPlans) {

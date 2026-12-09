@@ -37,7 +37,7 @@
     },
     {
       "includes": ["src/**"],
-      "plugins": ["./tools/biome/repo-guards/rules/no-legacy-biome-hydrate-api.grit"]
+      "plugins": ["./tools/biome/repo-guards/rules/no-legacy-hydrate-api.grit"]
     }
   ],
   "formatter": {
