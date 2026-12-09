@@ -712,6 +712,13 @@ export const noWidenThenAssertRule: LintRuleModule = {
           setBinding(node.id.name, null)
         }
       },
+      ClassExpression: (node) => {
+        pushScope(false)
+        if (isIdentifier(node.id)) {
+          setBinding(node.id.name, null)
+        }
+      },
+      "ClassExpression:exit": popScope,
       BlockStatement: () => pushScope(false),
       "BlockStatement:exit": popScope,
       SwitchStatement: () => pushScope(false),

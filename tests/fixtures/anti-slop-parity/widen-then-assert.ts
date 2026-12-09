@@ -328,3 +328,12 @@ export function varInsideStaticBlockDoesNotLeak(u: unknown, value: string): Foo 
   void Box
   return u as Foo
 }
+
+export function namedClassExprShadowDoesNotCorruptOuter(value: string): Foo {
+  const u: unknown = value
+  const C = class u {
+    static self = u as Foo
+  }
+  void C
+  return u as Foo
+}

@@ -172,7 +172,12 @@ or {
           )
         )
       }
-    )
+    ),
+    JsClassExpression(
+      id=JsIdentifierBinding() as $cls_expr_shadow
+    ) where {
+      $cls_expr_shadow <: $ident
+    }
   } as $inner_block where {
     $inner_block <: within $scope,
     not $inner_block <: $scope

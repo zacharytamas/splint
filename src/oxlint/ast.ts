@@ -190,6 +190,8 @@ export interface RuleVisitor {
   readonly ArrowFunctionExpression?: (node: FunctionLikeNode) => void
   readonly "ArrowFunctionExpression:exit"?: (node: FunctionLikeNode) => void
   readonly ClassDeclaration?: (node: ClassLikeNode) => void
+  readonly ClassExpression?: (node: ClassLikeNode) => void
+  readonly "ClassExpression:exit"?: (node: ClassLikeNode) => void
   readonly BlockStatement?: (node: AstNode) => void
   readonly "BlockStatement:exit"?: (node: AstNode) => void
   readonly CatchClause?: (node: CatchClauseNode) => void
