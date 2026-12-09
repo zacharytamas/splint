@@ -853,9 +853,29 @@ const TOP_LEVEL_KEYWORD_STOP_SET = new Set([
   "async",
 ])
 
-const extractIdentifierTokens = (text: string): ReadonlySet<string> => {
-  const withoutStrings = text.replace(STRING_LITERAL_RE, " ")
-  const tokens = withoutStrings.match(IDENTIFIER_TOKEN_RE) ?? []
+const extractSpecifierSlice = (cleaned: string): string => {
+  const openIdx = cleaned.indexOf("{")
+  const closeIdx = cleaned.indexOf("}")
+  if (openIdx !== -1) {
+    return closeIdx > openIdx ? cleaned.slice(openIdx + 1, closeIdx) : cleaned.slice(openIdx + 1)
+  }
+  if (closeIdx !== -1) {
+    return cleaned.slice(0, closeIdx)
+  }
+  if (IMPORT_OR_EXPORT_START_RE.test(cleaned) || /\bfrom\b/.test(cleaned)) {
+    return ""
+  }
+  return cleaned
+}
+
+const extractIdentifierTokens = (text: string, isImportStatement = false): ReadonlySet<string> => {
+  const cleaned = text
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/\/\/.*$/gm, " ")
+    .replace(STRING_LITERAL_RE, " ")
+  const slice = isImportStatement ? extractSpecifierSlice(cleaned) : cleaned
+  const withoutAliases = slice.replace(/\bas\s+[A-Za-z_$][A-Za-z0-9_$]*\b/g, " ")
+  const tokens = withoutAliases.match(IDENTIFIER_TOKEN_RE) ?? []
   return new Set(tokens.filter((token) => !TOP_LEVEL_KEYWORD_STOP_SET.has(token)))
 }
 
@@ -1042,8 +1062,10 @@ const filterTopLevelCalleeRows = (params: {
 
   const span = findImportStatementSpan(sourceLines, params.line)
   const spanText = sourceLines.slice(span.startLine - 1, span.endLine).join("\n")
+  const isImportStatement =
+    IMPORT_FROM_CLAUSE_RE.test(spanText) || SIDE_EFFECT_IMPORT_RE.test(spanText)
   const lineText = sourceLines[params.line - 1] ?? ""
-  const lineIdentifiers = extractIdentifierTokens(lineText)
+  const lineIdentifiers = extractIdentifierTokens(lineText, isImportStatement)
   const isMultiLineSpecifierLine =
     span.endLine > span.startLine &&
     !IMPORT_OR_EXPORT_START_RE.test(lineText) &&
@@ -1087,7 +1109,7 @@ const filterTopLevelCalleeRows = (params: {
   }
 
   if (linelessRows.length > 0) {
-    const spanIdentifiers = extractIdentifierTokens(spanText)
+    const spanIdentifiers = extractIdentifierTokens(spanText, isImportStatement)
     return filterLinelessRowsForStatement({
       rows: linelessRows,
       importerFilePath: params.filePath,

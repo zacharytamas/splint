@@ -1773,6 +1773,45 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
           linelessDefaultCtx.callees[0]?.docstring,
           "@deprecated Use modernDefault instead.",
         )
+
+        // 7. Local aliases (`import { parse as parseA } from "./a.js"`) do not match another
+        // export in the same module whose real name equals the local alias (`parseA`).
+        const sameModuleAliasCollision = node({
+          id: "fn:parseAExport",
+          name: "parseA",
+          kind: "function",
+          filePath: "src/a.ts",
+          startLine: 5,
+          endLine: 7,
+          docstring: "@deprecated Unrelated export named parseA.",
+        })
+        const aliasDisambigCtx = hydrateLocationContext({
+          filePath: "src/consumer.ts",
+          line: 1,
+          wantCallers: false,
+          wantCallerSnippets: false,
+          wantCallees: true,
+          wantCalleeSignatures: true,
+          wantCalleeDocstrings: true,
+          wantNearbyTypes: false,
+          fileNodes: [],
+          callerRows: [],
+          calleeRows: [
+            { node: parseA, edges: [{ kind: "imports" }] },
+            { node: sameModuleAliasCollision, edges: [{ kind: "imports" }] },
+          ],
+          callerCalleesByNodeId: new Map(),
+          baseSchemaNodes: [],
+          importedFiles: new Set(),
+          readFileLines: () => [
+            'import { parse as parseA } from "./a.js"',
+            'import { parseA as other } from "./a.js"',
+          ],
+        })
+        assert.deepStrictEqual(
+          aliasDisambigCtx.callees.map((c) => c.symbolName),
+          ["parse"],
+        )
       }),
   )
 })
