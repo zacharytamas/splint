@@ -1911,6 +1911,46 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
           aliasedBarrelCtx.callees.map((c) => c.symbolName),
           ["legacyImpl"],
         )
+
+        // 10. Namespace import (`import * as legacy from "./legacy.js"`) matches named exports
+        // from the target module without requiring them to be default exports.
+        const nsNamedExport = node({
+          id: "fn:oldApi",
+          name: "oldApi",
+          kind: "function",
+          filePath: "src/legacy-ns.ts",
+          startLine: 1,
+          endLine: 3,
+          docstring: "@deprecated Use newApi instead.",
+        })
+        const nsFiles = new Map<string, ReadonlyArray<string>>([
+          ["src/ns-consumer.ts", ['import * as legacy from "./legacy-ns.js"']],
+          ["src/legacy-ns.ts", ["export function oldApi(): void {}"]],
+        ])
+        const nsCtx = hydrateLocationContext({
+          filePath: "src/ns-consumer.ts",
+          line: 1,
+          wantCallers: false,
+          wantCallerSnippets: false,
+          wantCallees: true,
+          wantCalleeSignatures: true,
+          wantCalleeDocstrings: true,
+          wantNearbyTypes: false,
+          fileNodes: [],
+          callerRows: [],
+          calleeRows: [
+            { node: nsNamedExport, edges: [{ kind: "imports" }] },
+            { node: unrelatedLegacy, edges: [{ kind: "imports" }] },
+          ],
+          callerCalleesByNodeId: new Map(),
+          baseSchemaNodes: [],
+          importedFiles: new Set(),
+          readFileLines: (fp) => nsFiles.get(fp) ?? null,
+        })
+        assert.deepStrictEqual(
+          nsCtx.callees.map((c) => c.symbolName),
+          ["oldApi"],
+        )
       }),
   )
 })

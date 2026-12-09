@@ -1116,7 +1116,7 @@ const filterLinelessRowsForStatement = (params: {
       params.allowDefaultFallback && DEFAULT_OR_NAMESPACE_IMPORT_RE.test(params.spanText)
     if (wantsDefaultOrNamespace) {
       requestedBindings.add("default")
-      if (/^\s*import\s+(?:type\s+)?\*\s+as\b/.test(params.spanText)) {
+      if (/\*\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*/.test(params.spanText)) {
         requestedBindings.add("*")
       }
     }
