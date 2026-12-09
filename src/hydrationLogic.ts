@@ -830,11 +830,32 @@ const IMPORT_FROM_CLAUSE_RE = /\bfrom\s*["']/
 const SIDE_EFFECT_IMPORT_RE = /^\s*import\s*["']/
 const STRING_LITERAL_RE = /(["'`])(?:\\.|(?!\1).)*\1/g
 const IDENTIFIER_TOKEN_RE = /\b[A-Za-z_$][A-Za-z0-9_$]*\b/g
+const TOP_LEVEL_KEYWORD_STOP_SET = new Set([
+  "import",
+  "export",
+  "from",
+  "as",
+  "type",
+  "default",
+  "const",
+  "let",
+  "var",
+  "function",
+  "class",
+  "interface",
+  "enum",
+  "return",
+  "new",
+  "typeof",
+  "void",
+  "await",
+  "async",
+])
 
 const extractIdentifierTokens = (text: string): ReadonlySet<string> => {
   const withoutStrings = text.replace(STRING_LITERAL_RE, " ")
-  const tokens = withoutStrings.match(IDENTIFIER_TOKEN_RE)
-  return new Set(tokens ?? [])
+  const tokens = withoutStrings.match(IDENTIFIER_TOKEN_RE) ?? []
+  return new Set(tokens.filter((token) => !TOP_LEVEL_KEYWORD_STOP_SET.has(token)))
 }
 
 export const findImportStatementSpan = (
@@ -943,12 +964,22 @@ const filterTopLevelCalleeRows = (params: {
 
   const inSpanNamed = inSpanRows.filter((row) => lineIdentifiers.has(row.node.name))
   const linelessNamed = linelessRows.filter((row) => lineIdentifiers.has(row.node.name))
-  if (inSpanNamed.length > 0 || linelessNamed.length > 0) {
-    return [...inSpanNamed, ...linelessNamed]
-  }
 
   if (inSpanRows.length > 0) {
-    return inSpanRows
+    const isMultiLineSpecifierLine =
+      span.endLine > span.startLine &&
+      !IMPORT_OR_EXPORT_START_RE.test(lineText) &&
+      !IMPORT_FROM_CLAUSE_RE.test(lineText)
+    if (isMultiLineSpecifierLine && inSpanNamed.length > 0) {
+      return [...inSpanNamed, ...linelessNamed]
+    }
+    const namedIds = new Set(inSpanNamed.map((row) => row.node.id))
+    const remainingInSpan = inSpanRows.filter((row) => !namedIds.has(row.node.id))
+    return [...inSpanNamed, ...remainingInSpan, ...linelessNamed]
+  }
+
+  if (linelessNamed.length > 0) {
+    return linelessNamed
   }
 
   if (linelessRows.length > 0) {

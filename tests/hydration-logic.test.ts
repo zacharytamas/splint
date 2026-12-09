@@ -1595,6 +1595,51 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
           linelessCtx.callees.map((c) => c.symbolName),
           ["linelessFn"],
         )
+
+        // 4. Single-line default + named import keeps aliased/default symbol alongside sibling,
+        // and a lineless symbol named like a keyword (`from`) never shadows in-span symbols.
+        const defaultExportFn = node({
+          id: "fn:legacyDefault",
+          name: "legacyDefault",
+          kind: "function",
+          filePath: "src/mod.ts",
+          startLine: 1,
+          endLine: 3,
+          docstring: "@deprecated Use newDefault instead.",
+        })
+        const keywordNamedFn = node({
+          id: "fn:from",
+          name: "from",
+          kind: "function",
+          filePath: "src/other.ts",
+          startLine: 1,
+          endLine: 3,
+        })
+        const defaultAndNamedCtx = hydrateLocationContext({
+          filePath: "src/default-and-named.ts",
+          line: 1,
+          wantCallers: false,
+          wantCallerSnippets: false,
+          wantCallees: true,
+          wantCalleeSignatures: true,
+          wantCalleeDocstrings: true,
+          wantNearbyTypes: false,
+          fileNodes: [],
+          callerRows: [],
+          calleeRows: [
+            { node: defaultExportFn, edges: [{ kind: "imports", line: 1 }] },
+            { node: legacyFn, edges: [{ kind: "imports", line: 1 }] },
+            { node: keywordNamedFn, edges: [{ kind: "imports" }] },
+          ],
+          callerCalleesByNodeId: new Map(),
+          baseSchemaNodes: [],
+          importedFiles: new Set(),
+          readFileLines: () => ['import myAlias, { legacyFn } from "./mod.js"'],
+        })
+        assert.deepStrictEqual(
+          defaultAndNamedCtx.callees.map((c) => c.symbolName),
+          ["legacyFn", "legacyDefault"],
+        )
       }),
   )
 })
