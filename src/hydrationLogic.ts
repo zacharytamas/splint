@@ -747,7 +747,20 @@ export const extractCalleeDocstring = (raw: string | null | undefined): string |
   if (cleanedLines.length === 0) {
     return null
   }
-  const deprecatedLines = cleanedLines.filter((line) => /@deprecated\b/i.test(line))
+  const deprecatedLines: Array<string> = []
+  let inDeprecatedTag = false
+  for (const line of cleanedLines) {
+    if (/@deprecated\b/i.test(line)) {
+      inDeprecatedTag = true
+      deprecatedLines.push(line)
+    } else if (inDeprecatedTag) {
+      if (/^@[A-Za-z]/.test(line)) {
+        inDeprecatedTag = false
+      } else {
+        deprecatedLines.push(line)
+      }
+    }
+  }
   const selected = deprecatedLines.length > 0 ? deprecatedLines : cleanedLines.slice(0, 2)
   const joined = selected.join(" ")
   return joined.length > MAX_CALLEE_DOCSTRING_LENGTH

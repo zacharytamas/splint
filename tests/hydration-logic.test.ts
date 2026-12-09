@@ -1323,6 +1323,12 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
           "@deprecated Use parseInvoiceV2 instead.",
         )
         assert.strictEqual(
+          extractCalleeDocstring(
+            "/**\n * Legacy invoice formatter.\n * @deprecated\n * Use formatInvoiceV2 instead.\n * Pass options as a second arg.\n * @param id Invoice ID\n */",
+          ),
+          "@deprecated Use formatInvoiceV2 instead. Pass options as a second arg.",
+        )
+        assert.strictEqual(
           extractCalleeDocstring("/**\n * Formats a currency amount.\n * Returns USD text.\n */"),
           "Formats a currency amount. Returns USD text.",
         )
