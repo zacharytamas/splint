@@ -45,6 +45,20 @@ pattern shadows_ident($ident) {
   }
 }
 
+pattern block_shadow_stmt($ident) {
+  or {
+    JsVariableStatement(
+      declaration=JsVariableDeclaration(declarators=some shadows_ident($ident))
+    ),
+    JsFunctionDeclaration(id=JsIdentifierBinding() as $fn_shadow) where {
+      $fn_shadow <: $ident
+    },
+    JsClassDeclaration(id=JsIdentifierBinding() as $cls_shadow) where {
+      $cls_shadow <: $ident
+    }
+  }
+}
+
 or {
   TsAsExpression(
     expression=or {
@@ -106,7 +120,28 @@ or {
           declaration=JsVariableDeclaration(declarators=some wide_declarator($ident, $target))
         )
       )
-    })
+    }),
+    or {
+      JsFunctionBody(),
+      JsStaticInitializationBlockClassMember(),
+      TsModuleBlock(),
+      JsModule()
+    } as $var_scope where {
+      $var_scope <: contains JsVariableDeclaration(
+        declarators=some wide_declarator($ident, $target)
+      ) as $var_decl where {
+        $var_decl <: r"^\s*var\b[\s\S]*",
+        not $var_decl <: within or {
+          JsFunctionBody(),
+          JsArrowFunctionExpression(),
+          JsStaticInitializationBlockClassMember(),
+          TsModuleBlock()
+        } as $nested_var_boundary where {
+          $nested_var_boundary <: within $var_scope,
+          not $nested_var_boundary <: $var_scope
+        }
+      }
+    }
   } as $scope,
   not $assert <: within or {
     JsFunctionBody(),
@@ -117,30 +152,20 @@ or {
   },
   not $assert <: within or {
     JsBlockStatement(
-      statements=some JsVariableStatement(
-        declaration=JsVariableDeclaration(declarators=some shadows_ident($ident))
-      )
+      statements=some block_shadow_stmt($ident)
     ),
     JsSwitchStatement(
       cases=some or {
-        JsCaseClause(consequent=some JsVariableStatement(
-          declaration=JsVariableDeclaration(declarators=some shadows_ident($ident))
-        )),
-        JsDefaultClause(consequent=some JsVariableStatement(
-          declaration=JsVariableDeclaration(declarators=some shadows_ident($ident))
-        ))
+        JsCaseClause(consequent=some block_shadow_stmt($ident)),
+        JsDefaultClause(consequent=some block_shadow_stmt($ident))
       }
     ),
     JsStaticInitializationBlockClassMember(
-      statements=some JsVariableStatement(
-        declaration=JsVariableDeclaration(declarators=some shadows_ident($ident))
-      )
+      statements=some block_shadow_stmt($ident)
     ),
     TsModuleBlock(
       items=some or {
-        JsVariableStatement(
-          declaration=JsVariableDeclaration(declarators=some shadows_ident($ident))
-        ),
+        block_shadow_stmt($ident),
         JsExport(
           export_clause=JsVariableDeclarationClause(
             declaration=JsVariableDeclaration(declarators=some shadows_ident($ident))

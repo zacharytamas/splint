@@ -69,6 +69,8 @@ const EXPECTED_HITS: ReadonlyArray<ParityHit> = [
   { file: "widen-then-assert.ts", rule: "no-widen-then-assert", line: 212 },
   { file: "widen-then-assert.ts", rule: "no-widen-then-assert", line: 224 },
   { file: "widen-then-assert.ts", rule: "no-widen-then-assert", line: 232 },
+  { file: "widen-then-assert.ts", rule: "no-widen-then-assert", line: 293 },
+  { file: "widen-then-assert.ts", rule: "no-widen-then-assert", line: 300 },
 ]
 
 const sortHits = (hits: ReadonlyArray<ParityHit>): ReadonlyArray<ParityHit> =>

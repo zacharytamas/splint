@@ -149,6 +149,7 @@ export interface VariableDeclaratorNode extends AstNode {
 
 export interface VariableDeclarationNode extends AstNode {
   readonly type: "VariableDeclaration"
+  readonly kind?: string | undefined
   readonly declarations: ReadonlyArray<VariableDeclaratorNode>
   readonly declare?: boolean | undefined
 }
@@ -188,6 +189,7 @@ export interface RuleVisitor {
   readonly "FunctionExpression:exit"?: (node: FunctionLikeNode) => void
   readonly ArrowFunctionExpression?: (node: FunctionLikeNode) => void
   readonly "ArrowFunctionExpression:exit"?: (node: FunctionLikeNode) => void
+  readonly ClassDeclaration?: (node: ClassLikeNode) => void
   readonly BlockStatement?: (node: AstNode) => void
   readonly "BlockStatement:exit"?: (node: AstNode) => void
   readonly CatchClause?: (node: CatchClauseNode) => void

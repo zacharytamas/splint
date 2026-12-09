@@ -284,3 +284,47 @@ export function destructuredForOfShadow(
   }
   return null
 }
+
+// Hoisted var widening (must FLAG) & function/class declaration shadows (must NOT flag)
+export function varHoistedFromBlock(value: string): Foo {
+  {
+    var u: unknown = value
+  }
+  return u as Foo
+}
+
+export function varHoistedFromFor(value: string): Foo {
+  for (var u: unknown = value; false; ) {
+    void u
+  }
+  return u as Foo
+}
+
+export function functionDeclShadow(x: string): () => void {
+  const u: unknown = x
+  void u
+  {
+    function u() {}
+    return u as () => void
+  }
+}
+
+export function classDeclShadow(x: string): Foo {
+  const u: unknown = x
+  void u
+  {
+    class u {}
+    return u as Foo
+  }
+}
+
+export function varInsideStaticBlockDoesNotLeak(u: unknown, value: string): Foo {
+  class Box {
+    static {
+      var u: unknown = value
+      void u
+    }
+  }
+  void Box
+  return u as Foo
+}

@@ -616,6 +616,7 @@ const WIDEN_THEN_ASSERT_MESSAGE =
 
 interface LexicalScope {
   readonly isFunctionBoundary: boolean
+  readonly isVarBoundary: boolean
   readonly bindings: Map<string, BroadTypeDescriptor | null>
 }
 
@@ -630,8 +631,8 @@ export const noWidenThenAssertRule: LintRuleModule = {
   },
   create: (context) => {
     const scopes: Array<LexicalScope> = []
-    const pushScope = (isFunctionBoundary: boolean): void => {
-      scopes.push({ isFunctionBoundary, bindings: new Map() })
+    const pushScope = (isFunctionBoundary: boolean, isVarBoundary = isFunctionBoundary): void => {
+      scopes.push({ isFunctionBoundary, isVarBoundary, bindings: new Map() })
     }
     const popScope = (): void => {
       scopes.pop()
@@ -641,6 +642,16 @@ export const noWidenThenAssertRule: LintRuleModule = {
       if (current !== undefined) {
         current.bindings.set(name, kind)
       }
+    }
+    const setVarBinding = (name: string, kind: BroadTypeDescriptor | null): void => {
+      for (let i = scopes.length - 1; i >= 0; i -= 1) {
+        const scope = scopes[i]
+        if (scope?.isVarBoundary) {
+          scope.bindings.set(name, kind)
+          return
+        }
+      }
+      setBinding(name, kind)
     }
     const lookupWidened = (name: string): BroadTypeDescriptor | null => {
       for (let i = scopes.length - 1; i >= 0; i -= 1) {
@@ -685,19 +696,29 @@ export const noWidenThenAssertRule: LintRuleModule = {
     return {
       Program: () => pushScope(true),
       "Program:exit": popScope,
-      FunctionDeclaration: () => pushScope(true),
+      FunctionDeclaration: (node) => {
+        if (isIdentifier(node.id)) {
+          setBinding(node.id.name, null)
+        }
+        pushScope(true)
+      },
       "FunctionDeclaration:exit": popScope,
       FunctionExpression: () => pushScope(true),
       "FunctionExpression:exit": popScope,
       ArrowFunctionExpression: () => pushScope(true),
       "ArrowFunctionExpression:exit": popScope,
+      ClassDeclaration: (node) => {
+        if (isIdentifier(node.id)) {
+          setBinding(node.id.name, null)
+        }
+      },
       BlockStatement: () => pushScope(false),
       "BlockStatement:exit": popScope,
       SwitchStatement: () => pushScope(false),
       "SwitchStatement:exit": popScope,
-      StaticBlock: () => pushScope(false),
+      StaticBlock: () => pushScope(false, true),
       "StaticBlock:exit": popScope,
-      TSModuleBlock: () => pushScope(false),
+      TSModuleBlock: () => pushScope(false, true),
       "TSModuleBlock:exit": popScope,
       CatchClause: (node) => {
         pushScope(false)
@@ -720,14 +741,15 @@ export const noWidenThenAssertRule: LintRuleModule = {
         if (node.declare === true) {
           return
         }
+        const assign = node.kind === "var" ? setVarBinding : setBinding
         for (const decl of node.declarations) {
           if (isIdentifier(decl.id)) {
-            setBinding(decl.id.name, getDeclaratorBroadKind(decl))
+            assign(decl.id.name, getDeclaratorBroadKind(decl))
           } else {
             const names: Array<string> = []
             collectBindingNames(decl.id, names)
             for (const name of names) {
-              setBinding(name, null)
+              assign(name, null)
             }
           }
         }
