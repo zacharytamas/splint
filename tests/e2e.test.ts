@@ -1547,4 +1547,195 @@ describe("end-to-end splint analysis", () => {
         }),
       ).pipe(Effect.provide(LiveLayer)),
   )
+
+  it.live(
+    "hydrates presets.react() with live JSX component callers, hook callees, and nearby types across Biome and Oxlint",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const path = yield* Path.Path
+          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-react-" })
+          yield* fs.makeDirectory(path.join(dir, ".git"), { recursive: true })
+          yield* fs.makeDirectory(path.join(dir, "src"), { recursive: true })
+          yield* fs.writeFileString(
+            path.join(dir, "package.json"),
+            JSON.stringify({ name: "react-fixture", type: "module" }, null, 2),
+          )
+          yield* fs.writeFileString(
+            path.join(dir, "biome.json"),
+            JSON.stringify(
+              {
+                root: true,
+                formatter: { enabled: false },
+                linter: {
+                  enabled: true,
+                  rules: {
+                    preset: "none",
+                    correctness: {
+                      useExhaustiveDependencies: "error",
+                      useHookAtTopLevel: "error",
+                      noNestedComponentDefinitions: "error",
+                    },
+                    suspicious: {
+                      noArrayIndexKey: "error",
+                    },
+                  },
+                },
+              },
+              null,
+              2,
+            ),
+          )
+          yield* fs.writeFileString(
+            path.join(dir, ".oxlintrc.json"),
+            JSON.stringify(
+              {
+                plugins: ["react"],
+                rules: {
+                  "react/exhaustive-deps": "error",
+                  "react/rules-of-hooks": "error",
+                  "react/set-state-in-effect": "error",
+                  "react/no-deriving-state-in-effects": "error",
+                  "react/no-unstable-nested-components": "error",
+                  "react/no-array-index-key": "error",
+                },
+              },
+              null,
+              2,
+            ),
+          )
+          const indexModuleUrl = new URL("../dist/index.js", import.meta.url).href
+          yield* fs.writeFileString(
+            path.join(dir, "splint.config.mjs"),
+            [
+              `import { defineConfig, presets } from ${JSON.stringify(indexModuleUrl)}`,
+              "export default defineConfig({",
+              '  linters: ["biome"],',
+              "  presets: [presets.react()],",
+              "})",
+            ].join("\n"),
+          )
+          yield* fs.writeFileString(
+            path.join(dir, "src", "api.ts"),
+            [
+              "export interface InvoiceLineItem {",
+              "  readonly id: string",
+              "  readonly label: string",
+              "}",
+              "export async function fetchInvoice(id: string): Promise<ReadonlyArray<InvoiceLineItem>> {",
+              "  return [{ id, label: id }]",
+              "}",
+            ].join("\n"),
+          )
+          yield* fs.writeFileString(
+            path.join(dir, "src", "InvoiceCard.tsx"),
+            [
+              'import { useEffect, useState } from "react"',
+              'import { fetchInvoice, type InvoiceLineItem } from "./api.js"',
+              "export interface InvoiceCardProps {",
+              "  readonly invoiceId: string",
+              "  readonly currency: string",
+              "  readonly items: ReadonlyArray<InvoiceLineItem>",
+              "}",
+              "export function InvoiceCard({ invoiceId, currency, items }: InvoiceCardProps) {",
+              '  const [summary, setSummary] = useState("")',
+              "  useEffect(() => {",
+              "    setSummary(invoiceId + currency)",
+              "    void fetchInvoice(invoiceId)",
+              "  }, [invoiceId])",
+              "  function Badge() {",
+              "    return <span>{summary}</span>",
+              "  }",
+              "  return (",
+              "    <div>",
+              "      <Badge />",
+              "      {items.map((item, idx) => <p key={idx}>{item.label}</p>)}",
+              "    </div>",
+              "  )",
+              "}",
+            ].join("\n"),
+          )
+          yield* fs.writeFileString(
+            path.join(dir, "src", "Dashboard.tsx"),
+            [
+              'import { InvoiceCard } from "./InvoiceCard.js"',
+              'import type { InvoiceLineItem } from "./api.js"',
+              "export function Dashboard({ id, items }: { readonly id: string; readonly items: ReadonlyArray<InvoiceLineItem> }) {",
+              '  return <InvoiceCard invoiceId={id} currency="USD" items={items} />',
+              "}",
+            ].join("\n"),
+          )
+
+          // 1. Biome run via `splint check` hydrates JSX callers (`Dashboard`), callees (`fetchInvoice`), and nearby types (`InvoiceLineItem`)
+          const biomeRes = yield* runCliWithStdin(["check", dir, "--format", "json", "--exit-zero"])
+          assert.strictEqual(biomeRes.exitCode, 0)
+          const biomeReport = yield* decodeReportJson(biomeRes.stdout)
+          const cardPacket = biomeReport.packets.find(
+            (p) => p.filePath === "src/InvoiceCard.tsx" && p.symbolName === "InvoiceCard",
+          )
+          assert.isDefined(cardPacket)
+          assert.isTrue(cardPacket.rules.includes("react/exhaustive-deps"))
+          assert.isTrue(cardPacket.rules.includes("react/no-array-index-key"))
+          assert.isTrue(
+            biomeReport.packets.some(
+              (p) =>
+                p.filePath === "src/InvoiceCard.tsx" &&
+                p.rules.includes("react/no-nested-components"),
+            ),
+          )
+          assert.isTrue(
+            cardPacket.callers.some(
+              (c) => c.symbolName === "Dashboard" && c.filePath === "src/Dashboard.tsx",
+            ),
+          )
+          assert.isTrue(
+            cardPacket.callees.some(
+              (c) => c.symbolName === "fetchInvoice" && c.filePath === "src/api.ts",
+            ),
+          )
+          assert.isTrue(cardPacket.nearbyTypes.some((t) => t.name === "InvoiceLineItem"))
+
+          // 2. Oxlint run piped into `splint hydrate` matches `react/set-state-in-effect`, `react-hooks/exhaustive-deps`, and `react/no-nested-components`
+          const oxlintBin = path.join(PACKAGE_ROOT_DIR, "node_modules/.bin/oxlint")
+          const oxlintProc = ChildProcess.make(oxlintBin, ["--format=json", "src"], {
+            cwd: dir,
+            stdin: "ignore",
+          })
+          const oxlintHandle = yield* spawner.spawn(oxlintProc)
+          const [oxlintStdout] = yield* Effect.all(
+            [oxlintHandle.stdout.pipe(Stream.decodeText(), Stream.mkString), oxlintHandle.exitCode],
+            { concurrency: "unbounded" },
+          )
+          assert.isTrue(oxlintStdout.trim().length > 0)
+
+          const hydrateRes = yield* runCliWithStdin(
+            ["hydrate", dir, "--format", "json", "--exit-zero"],
+            oxlintStdout,
+          )
+          assert.strictEqual(hydrateRes.exitCode, 0)
+          const oxlintReport = yield* decodeReportJson(hydrateRes.stdout)
+          const oxlintCardPacket = oxlintReport.packets.find(
+            (p) => p.filePath === "src/InvoiceCard.tsx" && p.symbolName === "InvoiceCard",
+          )
+          assert.isDefined(oxlintCardPacket)
+          assert.isTrue(oxlintCardPacket.rules.includes("react/set-state-in-effect"))
+          assert.isTrue(oxlintCardPacket.rules.includes("react/exhaustive-deps"))
+          assert.isTrue(oxlintCardPacket.rules.includes("react/no-array-index-key"))
+          assert.isTrue(
+            oxlintReport.packets.some(
+              (p) =>
+                p.filePath === "src/InvoiceCard.tsx" &&
+                p.rules.includes("react/no-nested-components"),
+            ),
+          )
+          assert.isTrue(
+            oxlintCardPacket.callers.some(
+              (c) => c.symbolName === "Dashboard" && c.filePath === "src/Dashboard.tsx",
+            ),
+          )
+        }),
+      ).pipe(Effect.provide(LiveLayer)),
+  )
 })

@@ -6,6 +6,7 @@
       "anti-slop": "./tools/biome/anti-slop/preset.json",
       "anti-slop-strict": "./tools/biome/anti-slop/strict.json",
       "architecture": "./tools/biome/architecture/preset.json",
+      "react": "./tools/biome/react/preset.json",
       "typescript-boundary": "./tools/biome/typescript-boundary/preset.json"
     }
   ],

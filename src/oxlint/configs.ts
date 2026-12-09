@@ -1,5 +1,5 @@
 /** Built-in Oxlint plugin names enabled by Splint's Oxlint presets. */
-export type OxlintBuiltinPlugin = "eslint" | "import" | "oxc" | "typescript"
+export type OxlintBuiltinPlugin = "eslint" | "import" | "oxc" | "react" | "typescript"
 
 /**
  * Shareable Oxlint configuration object compatible with `defineConfig({ extends: [...] })` in `oxlint.config.ts`.
@@ -68,6 +68,15 @@ const ARCHITECTURE_RULES: Readonly<Record<string, "error">> = {
 const ARCHITECTURE_TYPE_AWARE_RULES: Readonly<Record<string, "error">> = {
   ...ARCHITECTURE_RULES,
   "typescript/no-deprecated": "error",
+}
+
+const REACT_RULES: Readonly<Record<string, "error">> = {
+  "react/exhaustive-deps": "error",
+  "react/rules-of-hooks": "error",
+  "react/set-state-in-effect": "error",
+  "react/no-deriving-state-in-effects": "error",
+  "react/no-unstable-nested-components": "error",
+  "react/no-array-index-key": "error",
 }
 
 /** Package export specifier for Splint's Oxlint JS plugin implementing the 6 core `anti-slop` rules. */
@@ -155,4 +164,12 @@ export const oxlintConfigs = {
       rules: { ...ARCHITECTURE_RULES },
     }
   },
+  /**
+   * React hooks, effect discipline, and render-stability preset (`exhaustive-deps`, `rules-of-hooks`, `set-state-in-effect`, `no-deriving-state-in-effects`, `no-unstable-nested-components`, `no-array-index-key`).
+   * Pairs with `presets.react()` in `splint.config.ts`.
+   */
+  react: (): OxlintConfigPreset => ({
+    plugins: ["react"],
+    rules: { ...REACT_RULES },
+  }),
 } as const

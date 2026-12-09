@@ -116,7 +116,7 @@ export default defineConfig({
   // linters: ["biome", { name: "oxlint", typeAware: true }],
 
   // Optional built-in presets (all match both Biome and Oxlint rule IDs):
-  //   presets.typescriptBoundary() | presets.antiSlop() | presets.antiSlopStrict() | presets.architecture()
+  //   presets.typescriptBoundary() | presets.antiSlop() | presets.antiSlopStrict() | presets.architecture() | presets.react()
   presets: [presets.typescriptBoundary()],
 
   // Optional path globs/prefixes excluded from splint output
@@ -230,6 +230,14 @@ Ships a native Biome 2.6 [`biome-manifest.json`](./biome-manifest.json) so your 
   }
   ```
 
+- **Composable React hooks & render-stability preset** (`useExhaustiveDependencies`, `useHookAtTopLevel`, `noNestedComponentDefinitions`, `noArrayIndexKey`; pairs with `presets.react()`):
+
+  ```json
+  {
+    "extends": ["@zacharytamas/splint/configs/anti-slop", "@zacharytamas/splint/configs/react"]
+  }
+  ```
+
 - **Scoped inside a `biome.json` `overrides` block** (keeps your own relative `.grit` plugins intact):
 
   ```json
@@ -268,7 +276,7 @@ Ships shareable Oxlint presets (TypeScript and JSON) plus a JS plugin (using the
   import { oxlintConfigs } from "@zacharytamas/splint/oxlint/configs"
 
   export default defineConfig({
-    // Also available: oxlintConfigs.typescriptBoundary(), oxlintConfigs.typeAware(), oxlintConfigs.architecture()
+    // Also available: oxlintConfigs.typescriptBoundary(), oxlintConfigs.typeAware(), oxlintConfigs.architecture(), oxlintConfigs.react()
     // Pass `{ typeAware: true }` to include `oxlint-tsgolint` type-aware boundary/deprecation rules
     extends: [oxlintConfigs.antiSlop()],
   })
@@ -282,7 +290,7 @@ Ships shareable Oxlint presets (TypeScript and JSON) plus a JS plugin (using the
   }
   ```
 
-  Other JSON presets: `typescript-boundary.json` (native syntax rules), `type-aware.json` (native + `oxlint-tsgolint` type-aware boundary rules), and `architecture.json` (`import/no-cycle`, `oxc/no-barrel-file`).
+  Other JSON presets: `typescript-boundary.json` (native syntax rules), `type-aware.json` (native + `oxlint-tsgolint` type-aware boundary rules), `architecture.json` (`import/no-cycle`, `oxc/no-barrel-file`), and `react.json` (React hooks, effect discipline, and render-stability rules).
 
 - **Use the JS plugin directly in Oxlint (`jsPlugins`):**
 

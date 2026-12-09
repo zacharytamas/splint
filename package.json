@@ -41,6 +41,7 @@
     "./biome/anti-slop": "./tools/biome/anti-slop/preset.json",
     "./biome/anti-slop-strict": "./tools/biome/anti-slop/strict.json",
     "./biome/architecture": "./tools/biome/architecture/preset.json",
+    "./biome/react": "./tools/biome/react/preset.json",
     "./biome/typescript-boundary": "./tools/biome/typescript-boundary/preset.json",
     "./oxlint/plugin": {
       "types": "./dist/oxlint/plugin.d.ts",
@@ -53,7 +54,8 @@
     "./oxlint/typescript-boundary": "./tools/oxlint/typescript-boundary.json",
     "./oxlint/type-aware": "./tools/oxlint/type-aware.json",
     "./oxlint/anti-slop": "./tools/oxlint/anti-slop.json",
-    "./oxlint/architecture": "./tools/oxlint/architecture.json"
+    "./oxlint/architecture": "./tools/oxlint/architecture.json",
+    "./oxlint/react": "./tools/oxlint/react.json"
   },
   "files": [
     "CHANGELOG.md",

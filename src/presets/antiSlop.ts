@@ -813,6 +813,122 @@ const ARCHITECTURE_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
   }),
 ]
 
+const REACT_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
+  defineHandler({
+    id: "react/exhaustive-deps",
+    match: [
+      "lint/correctness/useExhaustiveDependencies",
+      "react-hooks/exhaustive-deps",
+      "react/exhaustive-deps",
+    ],
+    weight: HIGH_WEIGHT,
+    plan: (diag) => ({
+      title: "Keep React hook dependency arrays honest without causing render loops",
+      intent:
+        "Omitting reactive values from `useEffect` / `useCallback` / `useMemo` leaves effects reading stale closures, while blindly adding unstable objects or callbacks triggers infinite re-renders.",
+      avoid: `Do not silence the hook with ${resolveLinterMetadata(diag.activeLinters ?? [diag.linter]).inlineIgnoreComment}, stash arbitrary props in a mirror \`useRef\` to hide dependencies, or add an unstabilized callback/object without checking parent JSX callers.`,
+      preferred:
+        "Inspect parent callers and outbound callees: include genuinely reactive props/state, move pure helpers outside the component, use functional `setState((prev) => ...)` updates when reading prior state, or stabilize callbacks/values at the owning boundary (or remove an unnecessary effect altogether).",
+      remediationHint:
+        "Make the hook dependency list complete and stable: move pure helpers out, use functional state updates, or check parent callers before adding unstable props.",
+      evidence: CALLER_CALLEE_EVIDENCE,
+    }),
+  }),
+  defineHandler({
+    id: "react/rules-of-hooks",
+    match: [
+      "lint/correctness/useHookAtTopLevel",
+      "react-hooks/rules-of-hooks",
+      "react/rules-of-hooks",
+    ],
+    weight: HIGH_WEIGHT,
+    plan: (diag) => ({
+      title: "Call React hooks unconditionally at the top level of components or custom hooks",
+      intent:
+        "React tracks hook state strictly by call order per fiber; calling hooks inside conditionals, loops, or nested callbacks corrupts state across renders and crashes at runtime.",
+      avoid: `Do not suppress with ${resolveLinterMetadata(diag.activeLinters ?? [diag.linter]).inlineIgnoreComment} or guard hook calls behind early \`return\` checks.`,
+      preferred:
+        "Move all hook calls above any early returns, place conditional logic inside the hook callback (e.g. `if (!enabled) return` inside `useEffect`), or split the conditional branch into a child component while preserving the parent's prop contract.",
+      remediationHint:
+        "Move the hook call to the top level above early returns, move the condition inside the hook, or extract a child component.",
+      evidence: CALLER_CALLEE_EVIDENCE,
+    }),
+  }),
+  defineHandler({
+    id: "react/set-state-in-effect",
+    match: ["react/set-state-in-effect"],
+    weight: ELEVATED_WEIGHT,
+    plan: (diag) => ({
+      title: "Avoid synchronous `setState` inside `useEffect` (prevent cascading renders)",
+      intent:
+        "Calling `setState` synchronously inside an effect forces a second immediate render pass, causes visual flicker, and usually indicates derived state, an event-driven update, or a prop-driven state reset.",
+      avoid: `Do not mask synchronous state updates by wrapping \`setState\` in \`queueMicrotask\` / \`setTimeout(..., 0)\` or silencing with ${resolveLinterMetadata(diag.activeLinters ?? [diag.linter]).inlineIgnoreComment}.`,
+      preferred:
+        "Compute derived values directly during render, move user-triggered state updates into event handlers, reset state by passing a `key` prop from the parent JSX caller, or keep `setState` strictly inside async subscription/fetch callbacks with proper cleanup.",
+      remediationHint:
+        "Compute derived values during render, move updates into event handlers, reset via parent `key`, or reserve `setState` for async external callbacks.",
+      evidence: CALLER_CALLEE_EVIDENCE,
+    }),
+  }),
+  defineHandler({
+    id: "react/no-deriving-state-in-effects",
+    match: ["react/no-deriving-state-in-effects"],
+    weight: ELEVATED_WEIGHT,
+    plan: (diag) => ({
+      title: "Compute derived values during render instead of syncing them in `useEffect`",
+      intent:
+        "Mirroring props or existing state into a separate `useState` via `useEffect` duplicates the source of truth, leaves one stale render frame behind, and adds avoidable complexity.",
+      avoid: `Do not keep duplicate \`useState\` synced via \`useEffect\` or hide the pattern behind a custom \`useSyncProp\` hook or ${resolveLinterMetadata(diag.activeLinters ?? [diag.linter]).inlineIgnoreComment}.`,
+      preferred:
+        "Remove the redundant `useState` and `useEffect`, and derive the value directly from props/state during render (wrapping with `useMemo` only if the computation is demonstrably expensive).",
+      remediationHint:
+        "Delete the redundant `useState` + `useEffect` and compute the derived value directly during render.",
+      evidence: CALLER_CALLEE_EVIDENCE,
+    }),
+  }),
+  defineHandler({
+    id: "react/no-nested-components",
+    match: [
+      "lint/correctness/noNestedComponentDefinitions",
+      "react/no-unstable-nested-components",
+      "react/static-components",
+    ],
+    weight: ELEVATED_WEIGHT,
+    plan: (diag) => ({
+      title:
+        "Define React components at module scope, never inside another component's render body",
+      intent:
+        "Creating a component function during render produces a new component type on every render, forcing React to unmount and remount the entire subtree and destroying local state and DOM focus.",
+      avoid: `Do not wrap a nested component definition in \`useCallback\` / \`useMemo\` as a workaround or silence with ${resolveLinterMetadata(diag.activeLinters ?? [diag.linter]).inlineIgnoreComment}.`,
+      preferred:
+        "Hoist the child component to module scope (or its own file) and pass required data explicitly via typed props.",
+      remediationHint:
+        "Hoist the nested component to module scope and pass any closed-over values via explicit typed props.",
+      evidence: CALLER_CALLEE_EVIDENCE,
+    }),
+  }),
+  defineHandler({
+    id: "react/no-array-index-key",
+    match: ["lint/suspicious/noArrayIndexKey", "react/no-array-index-key"],
+    weight: MEDIUM_WEIGHT,
+    plan: (diag) => ({
+      title: "Use a stable domain identifier for React `key` props instead of array indices",
+      intent:
+        "Using the array index as a React `key` breaks element reconciliation whenever items are reordered, inserted, or filtered, causing state to attach to the wrong item.",
+      avoid: `Do not synthesize unstable keys like \`Math.random()\`, \`crypto.randomUUID()\`, or \`\`row-\${index}\`\` during render, and do not silence with ${resolveLinterMetadata(diag.activeLinters ?? [diag.linter]).inlineIgnoreComment}.`,
+      preferred:
+        "Inspect the item's domain type (via nearby types and callers) and key each element by its stable unique domain ID (e.g. `item.id`, `invoice.id`, or a natural composite key).",
+      remediationHint:
+        "Key list items with a stable unique domain identifier from the item type rather than the array index.",
+      evidence: [
+        evidence.enclosingSymbol(),
+        evidence.callers({ includeTests: false, includeSnippets: true }),
+        evidence.nearbyTypes({ scopes: DEFAULT_NEARBY_TYPE_SCOPES, limit: 6 }),
+      ],
+    }),
+  }),
+]
+
 /**
  * Built-in Splint handler presets for `splint.config.ts`.
  *
@@ -862,5 +978,14 @@ export const presets = {
   architecture: (): SplintPreset => ({
     name: "architecture",
     handlers: ARCHITECTURE_HANDLERS,
+  }),
+  /**
+   * React hooks, effect discipline, and render-stability preset (`exhaustive-deps`, `rules-of-hooks`, `set-state-in-effect`, `no-deriving-state-in-effects`, `no-nested-components`, and `no-array-index-key`).
+   *
+   * Composable alongside {@link presets.typescriptBoundary}, {@link presets.antiSlop}, and {@link presets.architecture}, and pairs with `@zacharytamas/splint/configs/react` (Biome) and `oxlintConfigs.react()` (Oxlint).
+   */
+  react: (): SplintPreset => ({
+    name: "react",
+    handlers: REACT_HANDLERS,
   }),
 } as const

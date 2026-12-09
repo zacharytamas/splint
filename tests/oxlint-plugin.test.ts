@@ -654,14 +654,22 @@ describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
       const architectureJson = yield* decodePresetFile(
         yield* fs.readFileString(path.join(oxlintDir, "architecture.json")),
       )
+      const reactJson = yield* decodePresetFile(
+        yield* fs.readFileString(path.join(oxlintDir, "react.json")),
+      )
 
       assert.deepStrictEqual(boundaryJson, oxlintConfigs.typescriptBoundary())
       assert.deepStrictEqual(typeAwareJson, oxlintConfigs.typeAware())
       assert.deepStrictEqual(antiSlopJson, oxlintConfigs.antiSlop())
       assert.deepStrictEqual(architectureJson, oxlintConfigs.architecture())
+      assert.deepStrictEqual(reactJson, oxlintConfigs.react())
       assert.deepStrictEqual(boundaryJson.plugins, ["eslint", "typescript"])
       assert.deepStrictEqual(antiSlopJson.jsPlugins, [OXLINT_ANTI_SLOP_PLUGIN_SPECIFIER])
       assert.deepStrictEqual(architectureJson.plugins, ["import", "oxc"])
+      assert.deepStrictEqual(reactJson.plugins, ["react"])
+      assert.strictEqual(reactJson.rules["react/exhaustive-deps"], "error")
+      assert.strictEqual(reactJson.rules["react/set-state-in-effect"], "error")
+      assert.strictEqual(reactJson.rules["react/no-deriving-state-in-effects"], "error")
       assert.strictEqual(architectureJson.rules["import/no-cycle"], "error")
       assert.strictEqual(architectureJson.rules["oxc/no-barrel-file"], "error")
 
@@ -686,7 +694,7 @@ describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
 
       // Verify compile-time assignability to Oxlint's mutable, literal-constrained `OxlintConfig` contract
       interface OxlintDefineConfigContract {
-        plugins?: Array<"eslint" | "import" | "oxc" | "typescript" | "unicorn">
+        plugins?: Array<"eslint" | "import" | "oxc" | "react" | "typescript" | "unicorn">
         jsPlugins?: Array<string | { name: string; specifier: string }>
         options?: { typeAware?: boolean }
         rules?: Record<string, "error" | "warn" | "off">
@@ -699,9 +707,10 @@ describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
           oxlintConfigs.antiSlop(),
           oxlintConfigs.architecture(),
           oxlintConfigs.architecture({ typeAware: true }),
+          oxlintConfigs.react(),
         ],
       }
-      assert.strictEqual(configExample.extends?.length, 5)
+      assert.strictEqual(configExample.extends?.length, 6)
     }).pipe(Effect.provide(NodeServices.layer)),
   )
 
