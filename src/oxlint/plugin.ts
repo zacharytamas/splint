@@ -433,62 +433,65 @@ export const noUnknownReturnsRule: LintRuleModule = {
   }),
 }
 
+type BroadRecordKeyKind = "string" | "number" | "symbol" | "PropertyKey" | "any"
+
 type BroadTypeDescriptor =
   | { readonly kind: "unknown" | "any" | "object" }
   | {
-      readonly kind:
-        | "record-unknown"
-        | "record-any"
-        | "readonly-record-unknown"
-        | "readonly-record-any"
-      readonly keyNode: AstNode
+      readonly kind: "record"
+      readonly readonly: boolean
+      readonly keyKind: BroadRecordKeyKind
+      readonly valueKind: "unknown" | "any"
     }
 
-const AST_META_KEYS = new Set(["start", "end", "loc", "range", "parent", "raw"])
+const classifyBroadRecordKey = (node: AstNode): BroadRecordKeyKind | null => {
+  const unwrapped = unwrapTypeParens(node)
+  if (unwrapped.type === "TSStringKeyword") {
+    return "string"
+  }
+  if (unwrapped.type === "TSNumberKeyword") {
+    return "number"
+  }
+  if (unwrapped.type === "TSSymbolKeyword") {
+    return "symbol"
+  }
+  if (unwrapped.type === "TSAnyKeyword") {
+    return "any"
+  }
+  if (
+    isTSTypeReference(unwrapped) &&
+    isIdentifier(unwrapped.typeName) &&
+    unwrapped.typeName.name === "PropertyKey" &&
+    getTypeArguments(unwrapped).length === 0
+  ) {
+    return "PropertyKey"
+  }
+  return null
+}
 
-const areAstValuesEqual = (a: unknown, b: unknown): boolean => {
-  if (Object.is(a, b)) {
+const isNonNarrowingBroadAssertion = (
+  wide: BroadTypeDescriptor,
+  target: BroadTypeDescriptor,
+): boolean => {
+  if (target.kind === "unknown" || target.kind === "any") {
     return true
   }
-  if (Array.isArray(a) && Array.isArray(b)) {
-    if (a.length !== b.length) {
-      return false
-    }
-    return a.every((item, index) => areAstValuesEqual(item, b[index]))
+  if (target.kind === "object") {
+    return wide.kind === "object" || wide.kind === "record"
   }
-  if (isAstNode(a) && isAstNode(b)) {
-    return areAstNodesStructurallyEqual(a, b)
+  if (wide.kind === "record" && target.kind === "record") {
+    const keyWiderOrEqual =
+      wide.keyKind === target.keyKind ||
+      target.keyKind === "PropertyKey" ||
+      target.keyKind === "any"
+    const valueWiderOrEqual =
+      wide.valueKind === target.valueKind ||
+      target.valueKind === "unknown" ||
+      target.valueKind === "any"
+    const readonlyWiderOrEqual = !wide.readonly || target.readonly
+    return keyWiderOrEqual && valueWiderOrEqual && readonlyWiderOrEqual
   }
   return false
-}
-
-const areAstNodesStructurallyEqual = (a: AstNode, b: AstNode): boolean => {
-  const left = unwrapTypeParens(a)
-  const right = unwrapTypeParens(b)
-  if (left.type !== right.type) {
-    return false
-  }
-  const leftEntries = Object.entries(left).filter(([key]) => !AST_META_KEYS.has(key))
-  const rightEntries = Object.entries(right).filter(([key]) => !AST_META_KEYS.has(key))
-  if (leftEntries.length !== rightEntries.length) {
-    return false
-  }
-  return leftEntries.every(([key, leftValue]) => {
-    if (!Predicate.hasProperty(right, key)) {
-      return false
-    }
-    return areAstValuesEqual(leftValue, right[key])
-  })
-}
-
-const areBroadTypesEqual = (a: BroadTypeDescriptor, b: BroadTypeDescriptor): boolean => {
-  if (a.kind !== b.kind) {
-    return false
-  }
-  if ("keyNode" in a && "keyNode" in b) {
-    return areAstNodesStructurallyEqual(a.keyNode, b.keyNode)
-  }
-  return true
 }
 
 const classifyBroadType = (typeNode: AstNode): BroadTypeDescriptor | null => {
@@ -508,12 +511,15 @@ const classifyBroadType = (typeNode: AstNode): BroadTypeDescriptor | null => {
       const keyArg = typeArgs[0]
       const valArg = typeArgs[1]
       if (keyArg !== undefined && valArg !== undefined) {
+        const keyKind = classifyBroadRecordKey(keyArg)
         const val = unwrapTypeParens(valArg)
-        if (val.type === "TSUnknownKeyword") {
-          return { kind: "record-unknown", keyNode: keyArg }
-        }
-        if (val.type === "TSAnyKeyword") {
-          return { kind: "record-any", keyNode: keyArg }
+        if (keyKind !== null) {
+          if (val.type === "TSUnknownKeyword") {
+            return { kind: "record", readonly: false, keyKind, valueKind: "unknown" }
+          }
+          if (val.type === "TSAnyKeyword") {
+            return { kind: "record", readonly: false, keyKind, valueKind: "any" }
+          }
         }
       }
     }
@@ -521,11 +527,13 @@ const classifyBroadType = (typeNode: AstNode): BroadTypeDescriptor | null => {
       const innerArg = typeArgs[0]
       if (innerArg !== undefined) {
         const inner = classifyBroadType(innerArg)
-        if (inner !== null && inner.kind === "record-unknown") {
-          return { kind: "readonly-record-unknown", keyNode: inner.keyNode }
-        }
-        if (inner !== null && inner.kind === "record-any") {
-          return { kind: "readonly-record-any", keyNode: inner.keyNode }
+        if (inner !== null && inner.kind === "record" && !inner.readonly) {
+          return {
+            kind: "record",
+            readonly: true,
+            keyKind: inner.keyKind,
+            valueKind: inner.valueKind,
+          }
         }
       }
     }
@@ -686,7 +694,7 @@ export const noWidenThenAssertRule: LintRuleModule = {
       if (wideKind === null) {
         return
       }
-      if (targetKind !== null && areBroadTypesEqual(targetKind, wideKind)) {
+      if (targetKind !== null && isNonNarrowingBroadAssertion(wideKind, targetKind)) {
         return
       }
       context.report({
@@ -773,7 +781,25 @@ export const noWidenThenAssertRule: LintRuleModule = {
         if (isIdentifier(node.id)) {
           setBinding(node.id.name, null)
         }
+        pushScope(false)
+        const members =
+          Predicate.hasProperty(node, "body") &&
+          isAstNode(node.body) &&
+          Predicate.hasProperty(node.body, "members") &&
+          Array.isArray(node.body.members)
+            ? node.body.members
+            : Predicate.hasProperty(node, "members") && Array.isArray(node.members)
+              ? node.members
+              : []
+        for (const member of members) {
+          if (isAstNode(member) && Predicate.hasProperty(member, "id") && isAstNode(member.id)) {
+            if (isIdentifier(member.id)) {
+              setBinding(member.id.name, null)
+            }
+          }
+        }
       },
+      "TSEnumDeclaration:exit": popScope,
       TSModuleDeclaration: (node) => {
         if (isIdentifier(node.id)) {
           setBinding(node.id.name, null)

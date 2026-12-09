@@ -197,6 +197,7 @@ export interface RuleVisitor {
   readonly ClassExpression?: (node: ClassLikeNode) => void
   readonly "ClassExpression:exit"?: (node: ClassLikeNode) => void
   readonly TSEnumDeclaration?: (node: NamedDeclarationNode) => void
+  readonly "TSEnumDeclaration:exit"?: (node: NamedDeclarationNode) => void
   readonly TSModuleDeclaration?: (node: NamedDeclarationNode) => void
   readonly TSImportEqualsDeclaration?: (node: NamedDeclarationNode) => void
   readonly TSDeclareFunction?: (node: NamedDeclarationNode) => void

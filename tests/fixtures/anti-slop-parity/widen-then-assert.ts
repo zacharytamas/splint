@@ -435,3 +435,23 @@ export function switchDiscriminantUsesOuterScope(value: string): Foo {
       return u as Foo
   }
 }
+
+export function broadTypeWideningsAllowed(value: Record<string, unknown>, literalRec: Record<"id", unknown>) {
+  const r: Record<string, unknown> = value
+  const a = r as object
+  const b = r as Readonly<Record<string, unknown>>
+  const c = r as Record<PropertyKey, unknown>
+  const d: Record<"id", unknown> = literalRec
+  const e = d as Record<string, unknown>
+  return { a, b, c, e }
+}
+
+export function enumMemberShadowDoesNotCorruptOuter(value: string): Foo {
+  const u: unknown = value
+  enum E {
+    u = 1,
+    v = u as number,
+  }
+  void E
+  return u as Foo
+}

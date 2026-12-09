@@ -1,5 +1,21 @@
 language js(typescript)
 
+pattern property_key_type() {
+  TsReferenceType(name=JsReferenceIdentifier() as $pk) where {
+    $pk <: r"^PropertyKey$"
+  }
+}
+
+pattern broad_record_key() {
+  or {
+    `string`,
+    `number`,
+    `symbol`,
+    property_key_type(),
+    `any`
+  }
+}
+
 pattern wide_declarator($ident, $target) {
   or {
     JsVariableDeclarator(
@@ -23,16 +39,69 @@ pattern wide_declarator($ident, $target) {
     }
   } where {
     $binding <: $ident,
-    $wide <: or {
-      `unknown`,
-      `any`,
-      `object`,
-      `Record<$_, unknown>`,
-      `Record<$_, any>`,
-      `Readonly<Record<$_, unknown>>`,
-      `Readonly<Record<$_, any>>`
+    or {
+      $wide <: or {
+        `unknown`,
+        `any`,
+        `object`
+      },
+      and {
+        $wide <: or {
+          `Record<$wk, unknown>`,
+          `Record<$wk, any>`,
+          `Readonly<Record<$wk, unknown>>`,
+          `Readonly<Record<$wk, any>>`
+        },
+        $wk <: broad_record_key()
+      }
     },
-    not $target <: $wide
+    not $target <: $wide,
+    not and {
+      $target <: `object`,
+      not $wide <: or {
+        `unknown`,
+        `any`
+      }
+    },
+    not and {
+      $wide <: `Record<$wk2, $wv2>`,
+      $target <: or {
+        `Record<$tk2, $tv2>`,
+        `Readonly<Record<$tk2, $tv2>>`
+      },
+      or {
+        $tk2 <: $wk2,
+        $tk2 <: or {
+          property_key_type(),
+          `any`
+        }
+      },
+      or {
+        $tv2 <: $wv2,
+        $tv2 <: or {
+          `unknown`,
+          `any`
+        }
+      }
+    },
+    not and {
+      $wide <: `Readonly<Record<$wk3, $wv3>>`,
+      $target <: `Readonly<Record<$tk3, $tv3>>`,
+      or {
+        $tk3 <: $wk3,
+        $tk3 <: or {
+          property_key_type(),
+          `any`
+        }
+      },
+      or {
+        $tv3 <: $wv3,
+        $tv3 <: or {
+          `unknown`,
+          `any`
+        }
+      }
+    }
   }
 }
 
@@ -221,6 +290,11 @@ or {
       id=JsIdentifierBinding() as $cls_expr_shadow
     ) where {
       $cls_expr_shadow <: $ident
+    },
+    TsEnumDeclaration(
+      members=some TsEnumMember(name=$enum_member_shadow)
+    ) where {
+      $enum_member_shadow <: $ident
     }
   } as $inner_block where {
     $inner_block <: within $scope,
