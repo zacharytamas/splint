@@ -369,3 +369,14 @@ namespace OuterNsShadow {
   export const shadowedNs = nsShadowWide as Foo
 }
 void OuterNsShadow
+
+const ambientShadowOuter: unknown = "outer"
+void ambientShadowOuter
+namespace AmbientNsShadow {
+  export declare const ambientShadowOuter: Foo
+  export const y = ambientShadowOuter as Foo
+}
+void AmbientNsShadow
+
+declare var ambientVarUnknown: unknown
+export const ambientVarCast = ambientVarUnknown as Foo

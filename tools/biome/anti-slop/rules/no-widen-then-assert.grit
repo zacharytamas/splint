@@ -64,6 +64,26 @@ pattern block_shadow_stmt($ident) {
     },
     TsImportEqualsDeclaration(id=JsIdentifierBinding() as $imp_eq_shadow) where {
       $imp_eq_shadow <: $ident
+    },
+    TsDeclareStatement(declaration=or {
+      JsVariableStatement(
+        declaration=JsVariableDeclaration(declarators=some shadows_ident($ident))
+      ),
+      JsVariableDeclarationClause(
+        declaration=JsVariableDeclaration(declarators=some shadows_ident($ident))
+      ),
+      TsDeclareFunctionDeclaration(id=JsIdentifierBinding() as $decl_fn_shadow) where {
+        $decl_fn_shadow <: $ident
+      },
+      JsClassDeclaration(id=JsIdentifierBinding() as $decl_cls_shadow) where {
+        $decl_cls_shadow <: $ident
+      },
+      TsEnumDeclaration(id=JsIdentifierBinding() as $decl_enum_shadow) where {
+        $decl_enum_shadow <: $ident
+      }
+    }),
+    TsDeclareFunctionDeclaration(id=JsIdentifierBinding() as $bare_decl_fn_shadow) where {
+      $bare_decl_fn_shadow <: $ident
     }
   }
 }
@@ -141,6 +161,10 @@ or {
       ) as $var_decl where {
         $var_decl <: r"^\s*var\b[\s\S]*",
         not $var_decl <: within or {
+          TsDeclareStatement(),
+          TsExportDeclareClause()
+        },
+        not $var_decl <: within or {
           JsFunctionBody(),
           JsArrowFunctionExpression(),
           JsStaticInitializationBlockClassMember(),
@@ -179,6 +203,14 @@ or {
           export_clause=or {
             JsVariableDeclarationClause(
               declaration=JsVariableDeclaration(declarators=some shadows_ident($ident))
+            ),
+            TsExportDeclareClause(
+              declaration=or {
+                JsVariableDeclarationClause(
+                  declaration=JsVariableDeclaration(declarators=some shadows_ident($ident))
+                ),
+                block_shadow_stmt($ident)
+              }
             ),
             block_shadow_stmt($ident)
           }

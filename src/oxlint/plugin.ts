@@ -734,6 +734,11 @@ export const noWidenThenAssertRule: LintRuleModule = {
           setBinding(node.id.name, null)
         }
       },
+      TSDeclareFunction: (node) => {
+        if (isIdentifier(node.id)) {
+          setBinding(node.id.name, null)
+        }
+      },
       BlockStatement: () => pushScope(false),
       "BlockStatement:exit": popScope,
       SwitchStatement: () => pushScope(false),
@@ -760,13 +765,11 @@ export const noWidenThenAssertRule: LintRuleModule = {
       ForOfStatement: () => pushScope(false),
       "ForOfStatement:exit": popScope,
       VariableDeclaration: (node) => {
-        if (node.declare === true) {
-          return
-        }
         const assign = node.kind === "var" ? setVarBinding : setBinding
+        const isAmbient = node.declare === true
         for (const decl of node.declarations) {
           if (isIdentifier(decl.id)) {
-            assign(decl.id.name, getDeclaratorBroadKind(decl))
+            assign(decl.id.name, isAmbient ? null : getDeclaratorBroadKind(decl))
           } else {
             const names: Array<string> = []
             collectBindingNames(decl.id, names)

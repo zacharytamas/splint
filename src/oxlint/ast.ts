@@ -199,6 +199,7 @@ export interface RuleVisitor {
   readonly TSEnumDeclaration?: (node: NamedDeclarationNode) => void
   readonly TSModuleDeclaration?: (node: NamedDeclarationNode) => void
   readonly TSImportEqualsDeclaration?: (node: NamedDeclarationNode) => void
+  readonly TSDeclareFunction?: (node: NamedDeclarationNode) => void
   readonly BlockStatement?: (node: AstNode) => void
   readonly "BlockStatement:exit"?: (node: AstNode) => void
   readonly CatchClause?: (node: CatchClauseNode) => void
