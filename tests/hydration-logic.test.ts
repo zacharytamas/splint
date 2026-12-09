@@ -1452,4 +1452,143 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
         assert.strictEqual(ctx.totalFileImporters, 1)
       }),
   )
+
+  it.effect(
+    "matches top-level import callees by statement span and identifier without leaking adjacent lines",
+    () =>
+      Effect.sync(() => {
+        const alphaFn = node({
+          id: "fn:alpha",
+          name: "alpha",
+          kind: "function",
+          filePath: "src/a.ts",
+          startLine: 1,
+          endLine: 3,
+          docstring: "@deprecated alpha old",
+        })
+        const legacyFn = node({
+          id: "fn:legacy",
+          name: "legacyFn",
+          kind: "function",
+          filePath: "src/b.ts",
+          startLine: 1,
+          endLine: 3,
+          docstring: "@deprecated Use modernFn instead.",
+        })
+        const betaFn = node({
+          id: "fn:beta",
+          name: "beta",
+          kind: "function",
+          filePath: "src/c.ts",
+          startLine: 1,
+          endLine: 3,
+          docstring: "@deprecated beta old",
+        })
+        const linelessFn = node({
+          id: "fn:lineless",
+          name: "linelessFn",
+          kind: "function",
+          filePath: "src/d.ts",
+          startLine: 1,
+          endLine: 3,
+          docstring: "@deprecated Use linelessV2 instead.",
+        })
+
+        // 1. Adjacent single-line imports: line 2 must NOT pick up line 1 or line 3
+        const adjacentSource = [
+          'import { alpha } from "./a.js"',
+          'import { legacyFn } from "./b.js"',
+          'import { beta } from "./c.js"',
+        ]
+        const adjacentCtx = hydrateLocationContext({
+          filePath: "src/adjacent.ts",
+          line: 2,
+          wantCallers: false,
+          wantCallerSnippets: false,
+          wantCallees: true,
+          wantCalleeSignatures: true,
+          wantCalleeDocstrings: true,
+          wantNearbyTypes: false,
+          fileNodes: [],
+          callerRows: [],
+          calleeRows: [
+            { node: alphaFn, edges: [{ kind: "imports", line: 1 }] },
+            { node: legacyFn, edges: [{ kind: "imports", line: 2 }] },
+            { node: betaFn, edges: [{ kind: "imports", line: 3 }] },
+          ],
+          callerCalleesByNodeId: new Map(),
+          baseSchemaNodes: [],
+          importedFiles: new Set(),
+          readFileLines: () => adjacentSource,
+        })
+        assert.deepStrictEqual(
+          adjacentCtx.callees.map((c) => c.symbolName),
+          ["legacyFn"],
+        )
+
+        // 2. Multi-line import: edge indexed on line 1, diagnostic on line 4 (>1 line away)
+        const multiLineSource = [
+          "import {",
+          "  alpha,",
+          "  beta,",
+          "  legacyFn,",
+          '} from "./mod.js"',
+        ]
+        const multiLineCtx = hydrateLocationContext({
+          filePath: "src/multiline.ts",
+          line: 4,
+          wantCallers: false,
+          wantCallerSnippets: false,
+          wantCallees: true,
+          wantCalleeSignatures: true,
+          wantCalleeDocstrings: true,
+          wantNearbyTypes: false,
+          fileNodes: [],
+          callerRows: [],
+          calleeRows: [
+            { node: alphaFn, edges: [{ kind: "imports", line: 1 }] },
+            { node: betaFn, edges: [{ kind: "imports", line: 1 }] },
+            { node: legacyFn, edges: [{ kind: "imports", line: 1 }] },
+          ],
+          callerCalleesByNodeId: new Map(),
+          baseSchemaNodes: [],
+          importedFiles: new Set(),
+          readFileLines: () => multiLineSource,
+        })
+        assert.deepStrictEqual(
+          multiLineCtx.callees.map((c) => c.symbolName),
+          ["legacyFn"],
+        )
+        assert.strictEqual(multiLineCtx.callees[0]?.docstring, "@deprecated Use modernFn instead.")
+
+        // 3. Edge with no line number matches when the identifier appears on the diagnostic line
+        const linelessCtx = hydrateLocationContext({
+          filePath: "src/lineless.ts",
+          line: 2,
+          wantCallers: false,
+          wantCallerSnippets: false,
+          wantCallees: true,
+          wantCalleeSignatures: true,
+          wantCalleeDocstrings: true,
+          wantNearbyTypes: false,
+          fileNodes: [],
+          callerRows: [],
+          calleeRows: [
+            { node: linelessFn, edges: [{ kind: "imports" }] },
+            { node: alphaFn, edges: [{ kind: "imports" }] },
+          ],
+          callerCalleesByNodeId: new Map(),
+          baseSchemaNodes: [],
+          importedFiles: new Set(),
+          readFileLines: () => [
+            'import { alpha } from "./a.js"',
+            'import { linelessFn } from "./d.js"',
+          ],
+        })
+        assert.deepStrictEqual(
+          linelessCtx.callees.map((c) => c.symbolName),
+          ["linelessFn"],
+        )
+      }),
+  )
 })

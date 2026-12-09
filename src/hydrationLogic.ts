@@ -811,6 +811,142 @@ export const mapFileImporters = (params: {
   }
 }
 
+const MAX_IMPORT_SPAN_SCAN = 30
+const IMPORT_OR_EXPORT_START_RE = /^\s*(?:import|export)\b/
+const IMPORT_FROM_CLAUSE_RE = /\bfrom\s*["']/
+const SIDE_EFFECT_IMPORT_RE = /^\s*import\s*["']/
+const STRING_LITERAL_RE = /(["'`])(?:\\.|(?!\1).)*\1/g
+const IDENTIFIER_TOKEN_RE = /\b[A-Za-z_$][A-Za-z0-9_$]*\b/g
+
+const extractIdentifierTokens = (text: string): ReadonlySet<string> => {
+  const withoutStrings = text.replace(STRING_LITERAL_RE, " ")
+  const tokens = withoutStrings.match(IDENTIFIER_TOKEN_RE)
+  return new Set(tokens ?? [])
+}
+
+export const findImportStatementSpan = (
+  lines: ReadonlyArray<string>,
+  line: number,
+): { readonly startLine: number; readonly endLine: number } => {
+  if (line < 1 || line > lines.length) {
+    return { startLine: line, endLine: line }
+  }
+  const targetIdx = line - 1
+  const currentLine = lines[targetIdx] ?? ""
+
+  if (
+    IMPORT_OR_EXPORT_START_RE.test(currentLine) &&
+    (IMPORT_FROM_CLAUSE_RE.test(currentLine) || SIDE_EFFECT_IMPORT_RE.test(currentLine))
+  ) {
+    return { startLine: line, endLine: line }
+  }
+
+  let startIdx = -1
+  const minIdx = Math.max(0, targetIdx - MAX_IMPORT_SPAN_SCAN)
+  for (let i = targetIdx; i >= minIdx; i -= 1) {
+    const candidate = lines[i] ?? ""
+    if (i < targetIdx) {
+      const trimmed = candidate.trim()
+      if (
+        trimmed.length === 0 ||
+        IMPORT_FROM_CLAUSE_RE.test(candidate) ||
+        SIDE_EFFECT_IMPORT_RE.test(candidate) ||
+        trimmed.endsWith(";")
+      ) {
+        break
+      }
+    }
+    if (IMPORT_OR_EXPORT_START_RE.test(candidate)) {
+      startIdx = i
+      break
+    }
+  }
+
+  if (startIdx === -1) {
+    return { startLine: line, endLine: line }
+  }
+
+  let endIdx = -1
+  const maxIdx = Math.min(lines.length - 1, startIdx + MAX_IMPORT_SPAN_SCAN)
+  for (let j = startIdx; j <= maxIdx; j += 1) {
+    const candidate = lines[j] ?? ""
+    if (j > startIdx && IMPORT_OR_EXPORT_START_RE.test(candidate)) {
+      break
+    }
+    if (
+      IMPORT_FROM_CLAUSE_RE.test(candidate) ||
+      SIDE_EFFECT_IMPORT_RE.test(candidate) ||
+      candidate.trim().endsWith(";")
+    ) {
+      endIdx = j
+      break
+    }
+  }
+
+  if (endIdx < targetIdx) {
+    return { startLine: line, endLine: line }
+  }
+
+  const combined = lines.slice(startIdx, endIdx + 1).join("\n")
+  if (IMPORT_FROM_CLAUSE_RE.test(combined) || SIDE_EFFECT_IMPORT_RE.test(combined)) {
+    return { startLine: startIdx + 1, endLine: endIdx + 1 }
+  }
+
+  return { startLine: line, endLine: line }
+}
+
+const filterTopLevelCalleeRows = (params: {
+  readonly rows: ReadonlyArray<RawCallSiteRow>
+  readonly filePath: string
+  readonly line: number
+  readonly readFileLines: (filePath: string) => ReadonlyArray<string> | null
+}): ReadonlyArray<RawCallSiteRow> => {
+  const sourceLines = params.readFileLines(params.filePath)
+  if (sourceLines === null) {
+    return params.rows.filter((row) =>
+      row.edges.some(
+        (edge) => edge.line !== undefined && edge.line !== null && edge.line === params.line,
+      ),
+    )
+  }
+
+  const span = findImportStatementSpan(sourceLines, params.line)
+  const lineText = sourceLines[params.line - 1] ?? ""
+  const lineIdentifiers = extractIdentifierTokens(lineText)
+
+  const inSpanRows: Array<RawCallSiteRow> = []
+  const linelessRows: Array<RawCallSiteRow> = []
+
+  for (const row of params.rows) {
+    const edgeLines = row.edges
+      .map((edge) => edge.line)
+      .filter((line): line is number => line !== undefined && line !== null)
+    if (edgeLines.length === 0) {
+      linelessRows.push(row)
+    } else if (edgeLines.some((line) => line >= span.startLine && line <= span.endLine)) {
+      inSpanRows.push(row)
+    }
+  }
+
+  const inSpanNamed = inSpanRows.filter((row) => lineIdentifiers.has(row.node.name))
+  const linelessNamed = linelessRows.filter((row) => lineIdentifiers.has(row.node.name))
+  if (inSpanNamed.length > 0 || linelessNamed.length > 0) {
+    return [...inSpanNamed, ...linelessNamed]
+  }
+
+  if (inSpanRows.length > 0) {
+    return inSpanRows
+  }
+
+  if (linelessRows.length > 0) {
+    const spanText = sourceLines.slice(span.startLine - 1, span.endLine).join("\n")
+    const spanIdentifiers = extractIdentifierTokens(spanText)
+    return linelessRows.filter((row) => spanIdentifiers.has(row.node.name))
+  }
+
+  return []
+}
+
 export const mapCalleeRows = (params: {
   readonly rows: ReadonlyArray<RawCallSiteRow>
   readonly selfId: string
@@ -1953,13 +2089,19 @@ export const hydrateLocationContext = (params: {
         scopeToLine,
       })
     } else if (params.calleeRows.length > 0) {
-      callees = mapCalleeRows({
+      const matchedRows = filterTopLevelCalleeRows({
         rows: params.calleeRows,
+        filePath: params.filePath,
+        line: params.line,
+        readFileLines: params.readFileLines,
+      })
+      callees = mapCalleeRows({
+        rows: matchedRows,
         selfId: "",
         limit: params.calleeLimit,
         includeSignatures: params.wantCalleeSignatures,
         includeDocstrings: params.wantCalleeDocstrings,
-        scopeToLine: params.line,
+        scopeToLine: null,
       })
     }
   }

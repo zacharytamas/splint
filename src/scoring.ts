@@ -428,6 +428,19 @@ export const buildSplintReport = (params: {
       includeTestCallers: params.includeTestCallers,
     })
 
+    const visibleProdFileImporters = fileImporters.filter(
+      (imp) => !isTestFilePath(imp.filePath),
+    ).length
+    const visibleTestFileImporters = fileImporters.length - visibleProdFileImporters
+    const totalFileImporters =
+      acc.totalFileImporters > 0 || visibleProdFileImporters > 0
+        ? Math.max(acc.totalFileImporters, visibleProdFileImporters)
+        : undefined
+    const totalTestFileImporters =
+      acc.totalTestFileImporters > 0 || visibleTestFileImporters > 0
+        ? Math.max(acc.totalTestFileImporters, visibleTestFileImporters)
+        : undefined
+
     return {
       filePath: acc.filePath,
       symbolName: acc.symbolName,
@@ -465,12 +478,8 @@ export const buildSplintReport = (params: {
       rationaleNotes: rationaleNotes.length > 0 ? rationaleNotes : undefined,
       importCycles: importCycles.length > 0 ? importCycles : undefined,
       fileImporters: fileImporters.length > 0 ? fileImporters : undefined,
-      totalFileImporters:
-        acc.totalFileImporters > 0 || fileImporters.length > 0
-          ? Math.max(acc.totalFileImporters, fileImporters.length)
-          : undefined,
-      totalTestFileImporters:
-        acc.totalTestFileImporters > 0 ? acc.totalTestFileImporters : undefined,
+      totalFileImporters,
+      totalTestFileImporters,
     }
   })
 

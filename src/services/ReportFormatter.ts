@@ -13,6 +13,7 @@ import {
   countBlockingDiagnostics,
   countReportSeverities,
   isBlockingSeverity,
+  isTestFilePath,
   SAME_FILE_CALLER_WEIGHT,
 } from "../scoring.js"
 
@@ -444,7 +445,8 @@ const renderPacketMarkdown = (
   }
 
   const fileImporters = packet.fileImporters ?? []
-  const totalFileImporters = packet.totalFileImporters ?? fileImporters.length
+  const prodFileImportersShown = fileImporters.filter((imp) => !isTestFilePath(imp.filePath)).length
+  const totalFileImporters = packet.totalFileImporters ?? prodFileImportersShown
   const totalTestFileImporters = packet.totalTestFileImporters ?? 0
   if (fileImporters.length > 0 || totalTestFileImporters > 0) {
     const testSuffix =
@@ -463,9 +465,9 @@ const renderPacketMarkdown = (
           lines.push(...renderFencedCode(imp.snippet, "ts", "  "))
         }
       }
-      if (totalFileImporters > fileImporters.length) {
+      if (totalFileImporters > prodFileImportersShown) {
         lines.push(
-          `- *Showing ${fileImporters.length} of ${totalFileImporters} production importers.*`,
+          `- *Showing ${prodFileImportersShown} of ${totalFileImporters} production importers.*`,
         )
       }
     }
