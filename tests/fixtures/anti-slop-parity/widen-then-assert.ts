@@ -395,3 +395,14 @@ export function paramDefaultShadowInInnerFn(value: string): void {
   void inner
   void obj
 }
+
+export function computedMethodKeyUsesOuterScope(value: string) {
+  const u: unknown = value
+  class C {
+    [u as string]() {}
+  }
+  void C
+  return {
+    [u as string]() {},
+  }
+}

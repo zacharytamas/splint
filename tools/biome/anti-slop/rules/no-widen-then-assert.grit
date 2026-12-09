@@ -166,14 +166,10 @@ or {
         },
         not $var_decl <: within or {
           JsFunctionBody(),
-          JsFunctionDeclaration(),
-          JsFunctionExpression(),
+          JsParameters(),
+          JsFormalParameter(),
+          JsConstructorParameters(),
           JsArrowFunctionExpression(),
-          JsMethodClassMember(),
-          JsMethodObjectMember(),
-          JsConstructorClassMember(),
-          JsSetterClassMember(),
-          JsSetterObjectMember(),
           JsStaticInitializationBlockClassMember(),
           TsModuleBlock()
         } as $nested_var_boundary where {
@@ -185,14 +181,10 @@ or {
   } as $scope,
   not $assert <: within or {
     JsFunctionBody(),
-    JsFunctionDeclaration(),
-    JsFunctionExpression(),
-    JsArrowFunctionExpression(),
-    JsMethodClassMember(),
-    JsMethodObjectMember(),
-    JsConstructorClassMember(),
-    JsSetterClassMember(),
-    JsSetterObjectMember()
+    JsParameters(),
+    JsFormalParameter(),
+    JsConstructorParameters(),
+    JsArrowFunctionExpression()
   } as $inner_fn where {
     $inner_fn <: within $scope,
     not $inner_fn <: $scope
