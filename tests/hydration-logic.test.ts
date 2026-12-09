@@ -2148,6 +2148,47 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
           starNsCtx.callees.map((c) => c.symbolName),
           ["starNamed"],
         )
+
+        // 15. A symbol that is BOTH a named export and re-exported as default (`export function both(); export default both`)
+        // remains exposed through `export *` barrels for namespace imports.
+        const dualExportFn = node({
+          id: "fn:dualExport",
+          name: "dualExport",
+          kind: "function",
+          filePath: "src/dual-mod.ts",
+          startLine: 1,
+          endLine: 1,
+          docstring: "@deprecated Use dualExportV2.",
+        })
+        const dualNsFiles = new Map<string, ReadonlyArray<string>>([
+          ["src/consumer.ts", ['import * as ns from "./dual-barrel.js"']],
+          ["src/dual-barrel.ts", ['export * from "./dual-mod.js"']],
+          [
+            "src/dual-mod.ts",
+            ["export function dualExport(): void {}", "export default dualExport"],
+          ],
+        ])
+        const dualNsCtx = hydrateLocationContext({
+          filePath: "src/consumer.ts",
+          line: 1,
+          wantCallers: false,
+          wantCallerSnippets: false,
+          wantCallees: true,
+          wantCalleeSignatures: true,
+          wantCalleeDocstrings: true,
+          wantNearbyTypes: false,
+          fileNodes: [],
+          callerRows: [],
+          calleeRows: [{ node: dualExportFn, edges: [{ kind: "imports" }] }],
+          callerCalleesByNodeId: new Map(),
+          baseSchemaNodes: [],
+          importedFiles: new Set(),
+          readFileLines: (fp) => dualNsFiles.get(fp) ?? null,
+        })
+        assert.deepStrictEqual(
+          dualNsCtx.callees.map((c) => c.symbolName),
+          ["dualExport"],
+        )
       }),
   )
 })

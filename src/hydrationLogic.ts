@@ -1222,6 +1222,36 @@ const isDefaultExportedSymbol = (
   return false
 }
 
+const isNamedExportedSymbol = (row: RawCallSiteRow, readFileLines: FileLineReader): boolean => {
+  const lines = readFileLines(row.node.filePath)
+  if (lines === null) {
+    return false
+  }
+  const startLineText = lines[row.node.startLine - 1] ?? ""
+  if (/\bexport\s+(?!default\b)/.test(startLineText)) {
+    return true
+  }
+  const cleaned = lines
+    .join("\n")
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/\/\/.*$/gm, " ")
+  for (const match of cleaned.matchAll(LOCAL_EXPORT_LIST_RE)) {
+    const listBody = match[1]
+    if (listBody === undefined) {
+      continue
+    }
+    for (const rawEntry of listBody.split(",")) {
+      const specMatch = REEXPORT_SPECIFIER_RE.exec(rawEntry)
+      const originalName = specMatch?.[1]
+      const exportedName = specMatch?.[2] ?? originalName
+      if (originalName === row.node.name && exportedName !== "default") {
+        return true
+      }
+    }
+  }
+  return false
+}
+
 const filterLinelessRowsForStatement = (params: {
   readonly rows: ReadonlyArray<RawCallSiteRow>
   readonly importerFilePath: string
@@ -1273,7 +1303,8 @@ const filterLinelessRowsForStatement = (params: {
       }
       if (
         allowedNames.has(WILDCARD_NAMED_ONLY) &&
-        isDefaultExportedSymbol(row, params.readFileLines) !== true
+        (isDefaultExportedSymbol(row, params.readFileLines) !== true ||
+          isNamedExportedSymbol(row, params.readFileLines))
       ) {
         namedMatches.push(row)
         continue
