@@ -1,26 +1,29 @@
-# Rule & Preset Reference
+# Rule and preset reference
 
-Every built-in Splint handler preset matches **both Biome and Oxlint rule IDs** and pairs with the shareable linter configs shipped in `@zacharytamas/splint`.
+By default, Splint enables `presets.all()`, which loads all 51 built-in rule handlers across Biome and Oxlint. Built-in handlers stay dormant unless your linter emits a matching rule, so choosing presets in `biome.json` or `oxlint.config.ts` is the only preset setup you need.
 
-## Presets Overview
+If you want to narrow or reorder built-in handlers in `splint.config.ts`, pass explicit factories from `presets.*` (or `presets: []` to disable all built-in handlers).
+
+## Presets overview
 
 | Splint Handler Preset (`splint.config.ts`) | Matching Biome Config (`biome.json`)               | Matching Oxlint Config (`oxlint.config.ts`)                         | Rules Included                                  |
 | ------------------------------------------ | -------------------------------------------------- | ------------------------------------------------------------------- | ----------------------------------------------- |
-| `presets.typescriptBoundary()` _(default)_ | `@zacharytamas/splint/configs/typescript-boundary` | `oxlintConfigs.typescriptBoundary()` or `oxlintConfigs.typeAware()` | 25 TypeScript boundary handlers                 |
+| `presets.all()` _(default)_                | Combine any configs below                          | Combine any builders below                                          | All 51 built-in handlers                        |
+| `presets.typescriptBoundary()`             | `@zacharytamas/splint/configs/typescript-boundary` | `oxlintConfigs.typescriptBoundary()` or `oxlintConfigs.typeAware()` | 25 TypeScript boundary handlers                 |
 | `presets.antiSlop()`                       | `@zacharytamas/splint/configs/anti-slop`           | `oxlintConfigs.antiSlop()` (or `{ typeAware: true }`)               | `typescriptBoundary` + 6 core `anti-slop` rules |
 | `presets.antiSlopStrict()`                 | `@zacharytamas/splint/configs/anti-slop-strict`    | _(Biome GritQL only for the 9 strict rules)_                        | `antiSlop` + 9 strict syntax heuristics         |
 | `presets.architecture()` _(composable)_    | `@zacharytamas/splint/configs/architecture`        | `oxlintConfigs.architecture()` (or `{ typeAware: true }`)           | 5 cross-file module architecture handlers       |
-| `presets.react()` _(composable)_           | `@zacharytamas/splint/configs/react`               | `oxlintConfigs.react()`                                             | 6 React hooks & render-stability handlers       |
+| `presets.react()` _(composable)_           | `@zacharytamas/splint/configs/react`               | `oxlintConfigs.react()`                                             | 6 React hooks and render-stability handlers     |
 
-### Why Biome & Oxlint Import Specifiers Differ
+### Why Biome and Oxlint import specifiers differ
 
 - **Biome 2.6+** resolves `"extends": ["@zacharytamas/splint/configs/anti-slop"]` and `"plugins": ["@zacharytamas/splint/presets/anti-slop"]` natively through [`biome-manifest.json`](../biome-manifest.json) (exported as `./biome` in `package.json`). Direct JSON paths are also exported as `@zacharytamas/splint/biome/anti-slop`, `@zacharytamas/splint/biome/anti-slop-strict`, `@zacharytamas/splint/biome/architecture`, `@zacharytamas/splint/biome/react`, and `@zacharytamas/splint/biome/typescript-boundary`.
-- **Oxlint TypeScript config (`oxlint.config.ts`)** imports typed builders directly from `@zacharytamas/splint/oxlint/configs` (`oxlintConfigs.antiSlop()`, etc.) and loads the JS plugin via `@zacharytamas/splint/oxlint/plugin`.
+- **Oxlint TypeScript config (`oxlint.config.ts`)** imports typed builders directly from `@zacharytamas/splint/oxlint/configs` (`oxlintConfigs.antiSlop()`, and so on) and loads the JS plugin via `@zacharytamas/splint/oxlint/plugin`.
 - **Oxlint JSON config (`.oxlintrc.json`)** resolves `"extends"` entries as file paths relative to `.oxlintrc.json` rather than Node `package.json` `"exports"`, so JSON configs reference `./node_modules/@zacharytamas/splint/tools/oxlint/anti-slop.json` (while `jsPlugins` resolves `@zacharytamas/splint/oxlint/plugin` via Node module resolution).
 
 ---
 
-## `presets.typescriptBoundary()` (25 Handlers)
+## `presets.typescriptBoundary()` (25 handlers)
 
 | Handler ID                          | Biome Category                            | Oxlint Rule(s)                                                                          | Oxlint Type-Aware? | Weight | Evidence Fetched                                       |
 | ----------------------------------- | ----------------------------------------- | --------------------------------------------------------------------------------------- | ------------------ | -----: | ------------------------------------------------------ |
@@ -52,24 +55,24 @@ Every built-in Splint handler preset matches **both Biome and Oxlint rule IDs** 
 
 ---
 
-## `presets.antiSlop()` (+ 6 Core `anti-slop` Rules)
+## `presets.antiSlop()` (+ 6 core `anti-slop` rules)
 
-Implemented with **full Biome GritQL ↔ Oxlint JS plugin parity**:
+Implemented with **full Biome GritQL and Oxlint JS plugin parity**:
 
 | Handler ID                             | Biome Plugin Name                                 | Oxlint Rule ID                         | Weight | Evidence Fetched                                       | What It Catches                                                                                         |
 | -------------------------------------- | ------------------------------------------------- | -------------------------------------- | -----: | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
 | `anti-slop/no-chained-type-assertions` | `@zacharytamas/splint/no-chained-type-assertions` | `anti-slop/no-chained-type-assertions` |      3 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles | Double casts (`x as unknown as T`) that erase type incompatibility                                      |
-| `anti-slop/no-unknown-returns`         | `@zacharytamas/splint/no-unknown-returns`         | `anti-slop/no-unknown-returns`         |      3 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles | Exported functions/methods returning `unknown` or `Promise<unknown>`                                    |
+| `anti-slop/no-unknown-returns`         | `@zacharytamas/splint/no-unknown-returns`         | `anti-slop/no-unknown-returns`         |      3 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles | Exported functions and methods returning `unknown` or `Promise<unknown>`                                |
 | `anti-slop/no-json-parse-assertion`    | `@zacharytamas/splint/no-json-parse-assertion`    | `anti-slop/no-json-parse-assertion`    |      3 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles | Direct `JSON.parse(...) as T` casts without runtime validation                                          |
 | `anti-slop/no-try-catch-in-effect-gen` | `@zacharytamas/splint/no-try-catch-in-effect-gen` | `anti-slop/no-try-catch-in-effect-gen` |      3 | Enclosing, Callers, Callees                            | Raw `try/catch` inside `Effect.gen` / `Effect.fn` (exempting `Effect.try` / `Effect.tryPromise` thunks) |
 | `anti-slop/no-module-mocking`          | `@zacharytamas/splint/no-module-mocking`          | `anti-slop/no-module-mocking`          |      1 | Enclosing, Callers, Callees                            | `vi.mock` / `jest.mock` module monkey-patching instead of DI/service layers                             |
 | `anti-slop/no-widen-then-assert`       | `@zacharytamas/splint/no-widen-then-assert`       | `anti-slop/no-widen-then-assert`       |      3 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles | Widening a local binding (`const u: unknown = x`) only to assert it later (`u as T`)                    |
 
-> **Note on `anti-slop/no-widen-then-assert`:** This rule intentionally tracks widened local bindings within the same function/module scope (without crossing closure boundaries) so Biome GritQL and Oxlint stay in exact parity. Under type-aware linters (`ts/no-unsafe-type-assertion`), it complements unsafe-assertion checking by catching `any` widenings (`const u: any = x; u as T`) and enforcing the invariant in syntax-only Oxlint configs.
+> **Note on `anti-slop/no-widen-then-assert`:** This rule intentionally tracks widened local bindings within the same function or module scope (without crossing closure boundaries) so Biome GritQL and Oxlint stay in exact parity. Under type-aware linters (`ts/no-unsafe-type-assertion`), it complements unsafe-assertion checking by catching `any` widenings (`const u: any = x; u as T`) and enforcing the invariant in syntax-only Oxlint configs.
 
 ---
 
-## `presets.antiSlopStrict()` (+ 9 Strict Biome GritQL Rules)
+## `presets.antiSlopStrict()` (+ 9 strict Biome GritQL rules)
 
 Optional stricter syntax heuristics for codebases that want maximum boundary discipline:
 
@@ -87,9 +90,9 @@ Optional stricter syntax heuristics for codebases that want maximum boundary dis
 
 ---
 
-## `presets.architecture()` (5 Cross-File Architecture Handlers)
+## `presets.architecture()` (5 cross-file architecture handlers)
 
-Composable alongside `presets.typescriptBoundary()` or `presets.antiSlop()` (`presets: [presets.antiSlop(), presets.architecture()]`):
+Included automatically in `presets.all()`, or composable alongside `presets.typescriptBoundary()` and `presets.antiSlop()`:
 
 | Handler ID                  | Biome Category                                   | Oxlint Rule(s)                                            | Oxlint Type-Aware? | Weight | Evidence Fetched                                           |
 | --------------------------- | ------------------------------------------------ | --------------------------------------------------------- | ------------------ | -----: | ---------------------------------------------------------- |
@@ -99,13 +102,13 @@ Composable alongside `presets.typescriptBoundary()` or `presets.antiSlop()` (`pr
 | `arch/no-private-imports`   | `lint/correctness/noPrivateImports`              | —                                                         | —                  |      2 | Enclosing, Callees (with docblocks)                        |
 | `arch/cognitive-complexity` | `lint/complexity/noExcessiveCognitiveComplexity` | _(matches `sonarjs/cognitive-complexity` when installed)_ | No                 |      2 | Enclosing, Callers, Callees                                |
 
-> **Note on `arch/no-deprecated`:** Under Biome (`lint/suspicious/noDeprecatedImports`), diagnostics sit on top-level `import` statements where no enclosing function exists, so the `Callers` list is empty while outbound `Callees` surface the imported symbol's `@deprecated` docblock. Under Oxlint (`typescript/no-deprecated`), call-site diagnostics inside functions populate both `Callers` and `Callees`.
+> **Note on `arch/no-deprecated`:** Under Biome (`lint/suspicious/noDeprecatedImports`), diagnostics sit on top-level `import` statements where no enclosing function exists, so the `Callers` list is empty while outbound `Callees` show the imported symbol's `@deprecated` docblock. Under Oxlint (`typescript/no-deprecated`), call-site diagnostics inside functions populate both `Callers` and `Callees`.
 
 ---
 
-## `presets.react()` (6 React Hooks & Render-Stability Handlers)
+## `presets.react()` (6 React hooks and render-stability handlers)
 
-Composable alongside `presets.typescriptBoundary()`, `presets.antiSlop()`, and `presets.architecture()` (`presets: [presets.antiSlop(), presets.architecture(), presets.react()]`):
+Included automatically in `presets.all()`, or composable alongside other presets:
 
 | Handler ID                           | Biome Category                                  | Oxlint Rule(s)                                                   | Oxlint Type-Aware? | Weight | Evidence Fetched                |
 | ------------------------------------ | ----------------------------------------------- | ---------------------------------------------------------------- | ------------------ | -----: | ------------------------------- |
