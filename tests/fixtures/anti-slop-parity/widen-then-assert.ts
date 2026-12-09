@@ -416,3 +416,22 @@ export function hoistedFunctionShadowBeforeDecl(value: string): () => void {
     return fn
   }
 }
+
+export function switchDiscriminantUsesOuterScope(value: string): Foo {
+  const u: unknown = value
+  switch (u as string) {
+    case "x":
+      break
+    default: {
+      const u = { id: "inner" }
+      return u as Foo
+    }
+  }
+  switch (u as string) {
+    case "y":
+      break
+    default:
+      const u = { id: "bare" }
+      return u as Foo
+  }
+}

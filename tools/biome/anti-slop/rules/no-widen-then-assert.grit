@@ -193,12 +193,6 @@ or {
     JsBlockStatement(
       statements=some block_shadow_stmt($ident)
     ),
-    JsSwitchStatement(
-      cases=some or {
-        JsCaseClause(consequent=some block_shadow_stmt($ident)),
-        JsDefaultClause(consequent=some block_shadow_stmt($ident))
-      }
-    ),
     JsStaticInitializationBlockClassMember(
       statements=some block_shadow_stmt($ident)
     ),
@@ -231,6 +225,17 @@ or {
   } as $inner_block where {
     $inner_block <: within $scope,
     not $inner_block <: $scope
+  },
+  not $assert <: within JsSwitchStatement(
+    discriminant=$sw_disc,
+    cases=some or {
+      JsCaseClause(consequent=some block_shadow_stmt($ident)),
+      JsDefaultClause(consequent=some block_shadow_stmt($ident))
+    }
+  ) as $inner_switch where {
+    $inner_switch <: within $scope,
+    not $inner_switch <: $scope,
+    not $assert <: within $sw_disc
   },
   not $assert <: within JsCatchClause(
     declaration=JsCatchDeclaration(binding=$catch_binding) where {

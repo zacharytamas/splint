@@ -212,6 +212,7 @@ export interface RuleVisitor {
   readonly "ForOfStatement:exit"?: (node: AstNode) => void
   readonly SwitchStatement?: (node: AstNode) => void
   readonly "SwitchStatement:exit"?: (node: AstNode) => void
+  readonly SwitchCase?: (node: AstNode) => void
   readonly StaticBlock?: (node: AstNode) => void
   readonly "StaticBlock:exit"?: (node: AstNode) => void
   readonly TSModuleBlock?: (node: AstNode) => void

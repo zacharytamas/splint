@@ -631,6 +631,8 @@ export const noWidenThenAssertRule: LintRuleModule = {
   },
   create: (context) => {
     const scopes: Array<LexicalScope> = []
+    const switchStack: Array<AstNode> = []
+    const registeredSwitches = new WeakSet<AstNode>()
     const pushScope = (isFunctionBoundary: boolean, isVarBoundary = isFunctionBoundary): void => {
       scopes.push({ isFunctionBoundary, isVarBoundary, bindings: new Map() })
     }
@@ -794,8 +796,16 @@ export const noWidenThenAssertRule: LintRuleModule = {
       "BlockStatement:exit": popScope,
       SwitchStatement: (node) => {
         pushScope(false)
-        if (Predicate.hasProperty(node, "cases") && Array.isArray(node.cases)) {
-          for (const switchCase of node.cases) {
+        switchStack.push(node)
+      },
+      SwitchCase: () => {
+        const sw = switchStack[switchStack.length - 1]
+        if (sw === undefined || registeredSwitches.has(sw)) {
+          return
+        }
+        registeredSwitches.add(sw)
+        if (Predicate.hasProperty(sw, "cases") && Array.isArray(sw.cases)) {
+          for (const switchCase of sw.cases) {
             if (
               isAstNode(switchCase) &&
               Predicate.hasProperty(switchCase, "consequent") &&
@@ -808,7 +818,10 @@ export const noWidenThenAssertRule: LintRuleModule = {
           }
         }
       },
-      "SwitchStatement:exit": popScope,
+      "SwitchStatement:exit": () => {
+        switchStack.pop()
+        popScope()
+      },
       StaticBlock: (node) => {
         pushScope(false, true)
         preRegisterBody(node)
