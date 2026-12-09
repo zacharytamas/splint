@@ -1453,7 +1453,7 @@ describe("end-to-end splint analysis", () => {
           yield* fs.writeFileString(
             path.join(dir, "src", "cycleB.ts"),
             [
-              'import type { PingKind } from "./cycleA.js"',
+              'import { type PingKind } from "./cycleA.js"',
               'import { pingA } from "./cycleA.js"',
               "export function pingB(): PingKind { return pingA() }",
             ].join("\n"),

@@ -132,8 +132,32 @@ function formatImportStatementText(raw) {
     : collapsed
 }
 
-function isTypeOnlyImportStatement(statement) {
-  return statement !== null && /^(?:import|export)\s+type\b/.test(statement)
+function isTypeOnlyImportStatement(rawStatement) {
+  if (!rawStatement) {
+    return false
+  }
+  const collapsed = rawStatement.replace(/\s+/g, " ").trim()
+  if (/^(?:import|export)\s+type\b/.test(collapsed)) {
+    return true
+  }
+  const namedMatch = /^(?:import|export)\s*\{([^}]*)\}\s*from\b/.exec(collapsed)
+  if (namedMatch !== null) {
+    const specifiers = namedMatch[1]
+      .split(",")
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0)
+    if (
+      specifiers.length > 0 &&
+      specifiers.every((spec) =>
+        /^type\s+(?:[A-Za-z_$][A-Za-z0-9_$]*\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*|(?!as\b)[A-Za-z_$][A-Za-z0-9_$]*)$/.test(
+          spec,
+        ),
+      )
+    ) {
+      return true
+    }
+  }
+  return false
 }
 
 function extractMemberNameFromLine(lineText) {
@@ -920,16 +944,17 @@ async function main() {
                 const coveringImportNode = sourceNodes.find(
                   (n) => n.kind === "import" && n.startLine <= line && line <= n.endLine,
                 )
-                const statement =
+                const rawStatement =
                   coveringImportNode?.signature != null
-                    ? formatImportStatementText(coveringImportNode.signature)
-                    : formatImportStatementText(readWorkerFileLine(sourceFilePath, line))
+                    ? coveringImportNode.signature
+                    : readWorkerFileLine(sourceFilePath, line)
+                const statement = formatImportStatementText(rawStatement)
                 const stmtLine = coveringImportNode?.startLine ?? line
                 if (chosenLine === null) {
                   chosenLine = stmtLine
                   chosenStatement = statement
                 }
-                if (!isTypeOnlyImportStatement(statement)) {
+                if (!isTypeOnlyImportStatement(rawStatement)) {
                   chosenLine = stmtLine
                   chosenStatement = statement
                   break
