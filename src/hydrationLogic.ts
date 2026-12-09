@@ -1056,7 +1056,11 @@ const resolveRelativeImportTargetBindings = (params: {
         const specMatch = REEXPORT_SPECIFIER_RE.exec(rawEntry)
         const originalName = specMatch?.[1]
         if (originalName !== undefined) {
-          explicitExports.add(specMatch?.[2] ?? originalName)
+          const exportedName = specMatch?.[2] ?? originalName
+          explicitExports.add(exportedName)
+          if (current.binding === "*" || exportedName === current.binding) {
+            addAllowedBinding(allowedBindingsByStem, current.stem, originalName)
+          }
         }
       }
     }

@@ -2006,6 +2006,47 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
           ["src/new.ts"],
         )
         assert.strictEqual(precedenceCtx.callees[0]?.docstring, "@deprecated Use v2 from new.ts.")
+
+        // 12. Local export alias (`export { legacyImpl as legacy }`) maps the imported name back
+        // to the original declaration name in the same module.
+        const localAliasImpl = node({
+          id: "fn:localLegacyImpl",
+          name: "legacyImpl",
+          kind: "function",
+          filePath: "src/local-alias.ts",
+          startLine: 1,
+          endLine: 3,
+          docstring: "@deprecated Use modernImpl.",
+        })
+        const localAliasFiles = new Map<string, ReadonlyArray<string>>([
+          ["src/consumer.ts", ['import { legacy } from "./local-alias.js"']],
+          [
+            "src/local-alias.ts",
+            ["function legacyImpl(): void {}", "export { legacyImpl as legacy }"],
+          ],
+        ])
+        const localAliasCtx = hydrateLocationContext({
+          filePath: "src/consumer.ts",
+          line: 1,
+          wantCallers: false,
+          wantCallerSnippets: false,
+          wantCallees: true,
+          wantCalleeSignatures: true,
+          wantCalleeDocstrings: true,
+          wantNearbyTypes: false,
+          fileNodes: [],
+          callerRows: [],
+          calleeRows: [{ node: localAliasImpl, edges: [{ kind: "imports" }] }],
+          callerCalleesByNodeId: new Map(),
+          baseSchemaNodes: [],
+          importedFiles: new Set(),
+          readFileLines: (fp) => localAliasFiles.get(fp) ?? null,
+        })
+        assert.deepStrictEqual(
+          localAliasCtx.callees.map((c) => c.symbolName),
+          ["legacyImpl"],
+        )
+        assert.strictEqual(localAliasCtx.callees[0]?.docstring, "@deprecated Use modernImpl.")
       }),
   )
 })
