@@ -483,3 +483,68 @@ export function hoistedVarShadowInStaticBlock(value: string): void {
   }
   void C
 }
+
+export function parenWideningAndTargetParity(
+  value: string,
+  rec: Record<string, unknown>,
+): { readonly a: Foo; readonly b: Foo; readonly c: Foo } {
+  const u: (unknown) = value
+  const a = ((u)) as Foo
+  const w = ((value as (unknown)))
+  const b = w as Foo
+  const r: Record<string, (unknown)> = rec
+  const c = r as Foo
+  // Non-narrowing parenthesized targets — must NOT flag
+  void (u as (unknown))
+  void (r as (Record<((string)), ((unknown))>))
+  void (r as (object))
+  return { a, b, c }
+}
+
+export function nestedBareVarRedeclarationPreservesWidening(raw: string): Foo {
+  var u: unknown = raw
+  {
+    var u
+    return u as Foo
+  }
+}
+
+export function forVarShadowInStaticBlock(value: string, items: Array<Foo>): void {
+  const u: unknown = value
+  void u
+  class C {
+    static {
+      for (var u of items) {
+        void (u as Foo)
+      }
+    }
+  }
+  void C
+}
+
+const nsForVarOuter: unknown = "outer"
+void nsForVarOuter
+namespace ForVarShadowNs {
+  for (var nsForVarOuter of [{ id: "1" }]) {
+    void (nsForVarOuter as Foo)
+  }
+}
+void ForVarShadowNs
+
+const paramDefaultOuter: Foo = { id: "1" }
+export function paramDefaultNotWidenedByBodyVar(v = paramDefaultOuter as Foo) {
+  var paramDefaultOuter: unknown = 123
+  return [v, paramDefaultOuter]
+}
+
+const dottedNsOuter: unknown = "outer"
+namespace DottedParent.dottedNsOuter {
+  export const x = 1
+}
+export const dottedNsCast = dottedNsOuter as Foo
+void DottedParent
+
+export class ForwardClassFieldRef {
+  p = forwardClassFieldWide as Foo
+}
+const forwardClassFieldWide: unknown = "outer"

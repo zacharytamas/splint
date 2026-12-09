@@ -321,10 +321,10 @@ const TYPESCRIPT_BOUNDARY_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
     match: ["lint/suspicious/noTsIgnore", "typescript/ban-ts-comment"],
     weight: HIGH_WEIGHT,
     plan: (diag) => ({
-      title: "Do not suppress TypeScript errors with `@ts-ignore` or vague `@ts-expect-error`",
+      title: "Do not suppress TypeScript errors with `@ts-ignore` / `@ts-nocheck` comments",
       intent:
-        "Type-suppression comments hide real type mismatches across call boundaries and allow stale assumptions to rot silently.",
-      avoid: `Do not launder \`@ts-ignore\` into \`@ts-expect-error\` with a token/vague description, cast with \`as any\` / \`as unknown as T\`, or silence with ${resolveLinterMetadata(diag.activeLinters ?? [diag.linter]).inlineIgnoreComment}.`,
+        "Type-suppression comments (`@ts-ignore`, `@ts-nocheck`, or unexplained `@ts-expect-error`) hide real type mismatches across call boundaries and allow stale assumptions to rot silently.",
+      avoid: `Do not replace \`@ts-ignore\` with an unexplained \`@ts-expect-error\`, cast with \`as any\` / \`as unknown as T\`, or silence with ${resolveLinterMetadata(diag.activeLinters ?? [diag.linter]).inlineIgnoreComment}.`,
       preferred:
         "Fix the underlying type mismatch, narrow or decode the value at the boundary, or update upstream contract types so TypeScript proves soundness without comment suppression.",
       remediationHint:
@@ -373,11 +373,11 @@ const TYPESCRIPT_BOUNDARY_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
     plan: () => ({
       title: "Keep caught promise rejections typed as `unknown` and narrow explicitly",
       intent:
-        "Annotating `.catch((err: any) => ...)` disables typechecking across the entire rejection handler and hides unexpected thrown shapes.",
+        "Unannotated `.catch((err) => ...)` and `.catch((err: any) => ...)` callbacks receive an `any` rejection value, disabling typechecking across the entire handler and hiding unexpected thrown shapes.",
       avoid:
-        "Do not type the catch callback parameter as `any` or immediately cast `err as Error`.",
+        "Do not leave the catch callback parameter unannotated/`any` or immediately cast `err as Error`.",
       preferred:
-        "Keep the caught rejection typed as `unknown` and narrow/decode it explicitly with `err instanceof Error`, `Predicate` guards, or a domain schema.",
+        "Annotate the caught rejection as `(err: unknown)` and narrow/decode it explicitly with `err instanceof Error`, `Predicate` guards, or a domain schema.",
       remediationHint:
         "Type the catch callback parameter as `unknown` and narrow or decode it before reading properties.",
       evidence: CALLER_CALLEE_EVIDENCE,
@@ -417,23 +417,18 @@ const TYPESCRIPT_BOUNDARY_HANDLERS: ReadonlyArray<DiagnosticHandler> = [
   }),
   defineHandler({
     id: "ts/no-useless-catch",
-    match: [
-      "lint/complexity/noUselessCatch",
-      "eslint/no-useless-catch",
-      "sonarjs/no-ignored-exceptions",
-      "landmines/no-silent-catch",
-    ],
+    match: ["lint/complexity/noUselessCatch", "eslint/no-useless-catch"],
     weight: ELEVATED_WEIGHT,
     plan: () => ({
-      title: "Handle exceptions meaningfully or remove empty/rethrow-only `catch` blocks",
+      title: "Remove rethrow-only `catch` blocks or handle/wrap errors with context",
       intent:
-        "Catch blocks that silently swallow exceptions or immediately `throw err` add noise or erase failures without improving recovery or diagnostics.",
+        "A `catch (err) { throw err }` block adds indirection without recovering, logging structured context, or enriching the error.",
       avoid:
-        "Do not leave empty `catch {}` blocks, log-and-swallow fallbacks, or catch-and-rethrow wrappers that add no handling or context.",
+        "Do not replace a useless rethrow with an empty `catch {}` block or a log-and-swallow fallback.",
       preferred:
-        "Either remove the unnecessary `try/catch` wrapper or handle the failure with meaningful recovery, typed error mapping, or contextual rethrow (`{ cause: err }`).",
+        "Remove the redundant `try/catch` wrapper so the original error propagates untouched, or handle the failure with genuine recovery or contextual rethrow (`{ cause: err }`).",
       remediationHint:
-        "Remove the useless `try/catch` wrapper, or recover/rethrow with structured context (`{ cause }`).",
+        "Remove the redundant rethrow-only `try/catch`, or recover/rethrow with structured context (`{ cause }`).",
       evidence: CALLER_CALLEE_EVIDENCE,
     }),
   }),

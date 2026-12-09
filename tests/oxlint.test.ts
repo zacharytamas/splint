@@ -494,8 +494,6 @@ describe("Oxlint support and multi-linter orchestration", () => {
           ["eslint/no-await-in-loop", "oxlint", "ts/no-await-in-loop", 1],
           ["lint/complexity/noUselessCatch", "biome", "ts/no-useless-catch", 2],
           ["eslint/no-useless-catch", "oxlint", "ts/no-useless-catch", 2],
-          ["sonarjs/no-ignored-exceptions", "oxlint", "ts/no-useless-catch", 2],
-          ["landmines/no-silent-catch", "oxlint", "ts/no-useless-catch", 2],
         ]
         for (const [category, linter, expectedId, expectedWeight] of expectedBoundaryMatches) {
           const planned = planDiagnostic(oxlintDiagInput({ category, linter }), handlers)

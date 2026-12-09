@@ -176,49 +176,42 @@ export interface ProgramNode extends AstNode {
   readonly body: ReadonlyArray<AstNode>
 }
 
-export interface RuleContext {
-  readonly report: (descriptor: { readonly node: AstNode; readonly message: string }) => void
+export interface ScopeDefinitionLike {
+  readonly type: string
+  readonly node: AstNode
+  readonly parent?: AstNode | null | undefined
 }
 
-export interface NamedDeclarationNode extends AstNode {
-  readonly id?: AstNode | null | undefined
+export interface ScopeVariableLike {
+  readonly name: string
+  readonly scope: ScopeLike
+  readonly defs: ReadonlyArray<ScopeDefinitionLike>
+}
+
+export interface ScopeReferenceLike {
+  readonly identifier: AstNode
+  readonly from: ScopeLike
+  readonly resolved: ScopeVariableLike | null
+}
+
+export interface ScopeLike {
+  readonly type: string
+  readonly upper: ScopeLike | null
+  readonly block?: AstNode | null | undefined
+  readonly references: ReadonlyArray<ScopeReferenceLike>
+}
+
+export interface SourceCodeLike {
+  readonly getScope: (node: AstNode) => ScopeLike
+}
+
+export interface RuleContext {
+  readonly report: (descriptor: { readonly node: AstNode; readonly message: string }) => void
+  readonly sourceCode?: SourceCodeLike | undefined
 }
 
 export interface RuleVisitor {
   readonly Program?: (node: ProgramNode) => void
-  readonly "Program:exit"?: (node: ProgramNode) => void
-  readonly FunctionDeclaration?: (node: FunctionLikeNode) => void
-  readonly "FunctionDeclaration:exit"?: (node: FunctionLikeNode) => void
-  readonly FunctionExpression?: (node: FunctionLikeNode) => void
-  readonly "FunctionExpression:exit"?: (node: FunctionLikeNode) => void
-  readonly ArrowFunctionExpression?: (node: FunctionLikeNode) => void
-  readonly "ArrowFunctionExpression:exit"?: (node: FunctionLikeNode) => void
-  readonly ClassDeclaration?: (node: ClassLikeNode) => void
-  readonly ClassExpression?: (node: ClassLikeNode) => void
-  readonly "ClassExpression:exit"?: (node: ClassLikeNode) => void
-  readonly TSEnumDeclaration?: (node: NamedDeclarationNode) => void
-  readonly "TSEnumDeclaration:exit"?: (node: NamedDeclarationNode) => void
-  readonly TSModuleDeclaration?: (node: NamedDeclarationNode) => void
-  readonly TSImportEqualsDeclaration?: (node: NamedDeclarationNode) => void
-  readonly TSDeclareFunction?: (node: NamedDeclarationNode) => void
-  readonly BlockStatement?: (node: AstNode) => void
-  readonly "BlockStatement:exit"?: (node: AstNode) => void
-  readonly CatchClause?: (node: CatchClauseNode) => void
-  readonly "CatchClause:exit"?: (node: CatchClauseNode) => void
-  readonly ForStatement?: (node: AstNode) => void
-  readonly "ForStatement:exit"?: (node: AstNode) => void
-  readonly ForInStatement?: (node: AstNode) => void
-  readonly "ForInStatement:exit"?: (node: AstNode) => void
-  readonly ForOfStatement?: (node: AstNode) => void
-  readonly "ForOfStatement:exit"?: (node: AstNode) => void
-  readonly SwitchStatement?: (node: AstNode) => void
-  readonly "SwitchStatement:exit"?: (node: AstNode) => void
-  readonly SwitchCase?: (node: AstNode) => void
-  readonly StaticBlock?: (node: AstNode) => void
-  readonly "StaticBlock:exit"?: (node: AstNode) => void
-  readonly TSModuleBlock?: (node: AstNode) => void
-  readonly "TSModuleBlock:exit"?: (node: AstNode) => void
-  readonly VariableDeclaration?: (node: VariableDeclarationNode) => void
   readonly TSAsExpression?: (node: TSAsExpressionNode) => void
   readonly TSTypeAssertion?: (node: TSTypeAssertionNode) => void
   readonly CallExpression?: (node: CallExpressionNode) => void
@@ -442,6 +435,15 @@ export const isProperty = (node: AstNode | null | undefined): node is PropertyNo
   Predicate.hasProperty(node, "value") &&
   isAstNode(node.value)
 
+export const isVariableDeclarator = (
+  node: AstNode | null | undefined,
+): node is VariableDeclaratorNode =>
+  node !== null &&
+  node !== undefined &&
+  node.type === "VariableDeclarator" &&
+  Predicate.hasProperty(node, "id") &&
+  isAstNode(node.id)
+
 export const isVariableDeclaration = (
   node: AstNode | null | undefined,
 ): node is VariableDeclarationNode =>
@@ -450,6 +452,26 @@ export const isVariableDeclaration = (
   node.type === "VariableDeclaration" &&
   Predicate.hasProperty(node, "declarations") &&
   Array.isArray(node.declarations)
+
+export const getTypeArguments = (ref: AstNode): ReadonlyArray<AstNode> => {
+  if (!isTSTypeReference(ref)) {
+    return []
+  }
+  const inst = ref.typeArguments ?? ref.typeParameters
+  if (inst === null || inst === undefined || !Array.isArray(inst.params)) {
+    return []
+  }
+  return inst.params
+}
+
+export const isConstTypeAnnotation = (typeNode: AstNode): boolean => {
+  const unwrapped = unwrapTypeParens(typeNode)
+  return (
+    isTSTypeReference(unwrapped) &&
+    isIdentifier(unwrapped.typeName) &&
+    unwrapped.typeName.name === "const"
+  )
+}
 
 export const isExportNamedDeclaration = (
   node: AstNode | null | undefined,

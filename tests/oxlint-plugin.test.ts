@@ -5,7 +5,6 @@ import { type DiagnosticInput, planDiagnostic, resolveHandlers } from "../src/ha
 import type {
   AstNode,
   CallExpressionNode,
-  CatchClauseNode,
   ChainExpressionNode,
   ClassLikeNode,
   ExportNamedDeclarationNode,
@@ -19,13 +18,17 @@ import type {
   PropertyDefinitionNode,
   PropertyNode,
   RuleContext,
+  ScopeLike,
+  ScopeVariableLike,
   TryStatementNode,
   TSAsExpressionNode,
   TSQualifiedNameNode,
   TSSatisfiesExpressionNode,
   TSTypeAnnotationNode,
   TSTypeAssertionNode,
+  TSTypeReferenceNode,
   VariableDeclarationNode,
+  VariableDeclaratorNode,
 } from "../src/oxlint/ast.js"
 import { OXLINT_ANTI_SLOP_PLUGIN_SPECIFIER, oxlintConfigs } from "../src/oxlint/configs.js"
 import {
@@ -37,6 +40,10 @@ import {
   noUnknownReturnsRule,
   noWidenThenAssertRule,
 } from "../src/oxlint/plugin.js"
+import {
+  classifyBroadType,
+  isNonNarrowingBroadAssertion,
+} from "../src/oxlint/rules/noWidenThenAssert.js"
 import { presets } from "../src/presets/antiSlop.js"
 import { parseOxlintReportJson } from "../src/services/OxlintService.js"
 import { PACKAGE_ROOT_DIR } from "../src/services/ProcessRunner.js"
@@ -426,106 +433,207 @@ describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
       }),
   )
 
-  it.effect(
-    "flags widened bindings followed by narrower assertions while skipping params, shadows, and ambient declares",
-    () =>
-      Effect.sync(() => {
-        const { context, messages } = createCollector()
-        const visitor = noWidenThenAssertRule.create(context)
-        const fooType = typeRef(id("Foo"))
-        const objectType: AstNode = { type: "TSObjectKeyword" }
-        const anyType: AstNode = { type: "TSAnyKeyword" }
-        const typedDecl = (
-          name: string,
-          ann: AstNode | null,
-          init: AstNode | null,
-          declare?: boolean,
-        ): VariableDeclarationNode => {
-          const declaratorId: IdentifierNode =
-            ann !== null ? { type: "Identifier", name, typeAnnotation: returnType(ann) } : id(name)
-          return {
-            type: "VariableDeclaration",
-            declare,
-            declarations: [
-              {
-                type: "VariableDeclarator",
-                id: declaratorId,
-                init,
-              },
-            ],
-          }
+  it.effect("classifies broad types and resolves widened assertions via sourceCode.getScope", () =>
+    Effect.sync(() => {
+      const fooType = typeRef(id("Foo"))
+      const objectType: AstNode = { type: "TSObjectKeyword" }
+      const anyType: AstNode = { type: "TSAnyKeyword" }
+      const stringType: AstNode = { type: "TSStringKeyword" }
+      const parenType = (inner: AstNode): AstNode & { readonly typeAnnotation: AstNode } => ({
+        type: "TSParenthesizedType",
+        typeAnnotation: inner,
+      })
+      const recordType = (key: AstNode, val: AstNode): TSTypeReferenceNode => ({
+        type: "TSTypeReference",
+        typeName: id("Record"),
+        typeArguments: { type: "TSTypeParameterInstantiation", params: [key, val] },
+      })
+      const readonlyType = (inner: AstNode): TSTypeReferenceNode => ({
+        type: "TSTypeReference",
+        typeName: id("Readonly"),
+        typeArguments: { type: "TSTypeParameterInstantiation", params: [inner] },
+      })
+
+      // Broad type classification (including nested parentheses)
+      const recStrUnk = classifyBroadType(
+        parenType(recordType(parenType(stringType), parenType(unknownType))),
+      )
+      const roRecPropKeyUnk = classifyBroadType(
+        readonlyType(parenType(recordType(typeRef(id("PropertyKey")), unknownType))),
+      )
+      const objDesc = classifyBroadType(parenType(objectType))
+      assert.deepStrictEqual(recStrUnk, {
+        kind: "record",
+        readonly: false,
+        keyKind: "string",
+        valueKind: "unknown",
+      })
+      assert.deepStrictEqual(roRecPropKeyUnk, {
+        kind: "record",
+        readonly: true,
+        keyKind: "PropertyKey",
+        valueKind: "unknown",
+      })
+      assert.isNull(classifyBroadType(fooType))
+      assert.isNotNull(recStrUnk)
+      assert.isNotNull(roRecPropKeyUnk)
+      assert.isNotNull(objDesc)
+      if (recStrUnk !== null && roRecPropKeyUnk !== null && objDesc !== null) {
+        assert.isTrue(isNonNarrowingBroadAssertion(recStrUnk, roRecPropKeyUnk))
+        assert.isTrue(isNonNarrowingBroadAssertion(recStrUnk, objDesc))
+        assert.isFalse(isNonNarrowingBroadAssertion(roRecPropKeyUnk, recStrUnk))
+        assert.isFalse(isNonNarrowingBroadAssertion({ kind: "unknown" }, objDesc))
+      }
+
+      // Scope-backed rule checks (same-scope flag, closure skip, ambient skip, non-narrowing skip)
+      const messages: Array<string> = []
+      const scopeByNode = new Map<AstNode, ScopeLike>()
+      const visitor = noWidenThenAssertRule.create({
+        sourceCode: {
+          getScope: (node) => {
+            const found = scopeByNode.get(node)
+            if (found === undefined) {
+              throw new Error("Missing mock scope for node")
+            }
+            return found
+          },
+        },
+        report: ({ message }) => {
+          messages.push(message)
+        },
+      })
+
+      const makeDeclarator = (
+        name: string,
+        ann: AstNode | null,
+        init: AstNode | null,
+      ): VariableDeclaratorNode => {
+        const declaratorId: IdentifierNode =
+          ann !== null ? { type: "Identifier", name, typeAnnotation: returnType(ann) } : id(name)
+        return {
+          type: "VariableDeclarator",
+          id: declaratorId,
+          init,
         }
+      }
 
-        const programNode: ProgramNode = { type: "Program", body: [] }
-        const blockNode: AstNode = { type: "BlockStatement" }
-        const forOfNode: AstNode = { type: "ForOfStatement" }
-        const fnA = fnDecl("fnA", returnType(fooType))
-        const fnB = fnDecl("fnB", returnType(fooType))
-        const arrowInner = arrowFn(returnType(fooType))
-        const catchClauseShadow: CatchClauseNode = { type: "CatchClause", param: id("u") }
+      const fnBody: AstNode = { type: "BlockStatement" }
+      const fnNode: AstNode & { readonly body: AstNode } = {
+        type: "FunctionDeclaration",
+        body: fnBody,
+      }
+      const fnScope: ScopeLike = {
+        type: "function",
+        block: fnNode,
+        upper: null,
+        references: [],
+      }
 
-        visitor.Program?.(programNode)
+      const makeVar = (
+        name: string,
+        declarator: VariableDeclaratorNode,
+        opts?: { readonly declare?: boolean; readonly defType?: string },
+      ): ScopeVariableLike => {
+        const parentDecl: VariableDeclarationNode = {
+          type: "VariableDeclaration",
+          declarations: [declarator],
+          declare: opts?.declare,
+        }
+        return {
+          name,
+          scope: fnScope,
+          defs: [
+            {
+              type: opts?.defType ?? "Variable",
+              node: declarator,
+              parent: parentDecl,
+            },
+          ],
+        }
+      }
 
-        // 1. Module-scope widened const -> FLAG
-        visitor.VariableDeclaration?.(typedDecl("topWide", unknownType, id("raw")))
-        visitor.TSAsExpression?.(asExpr(id("topWide"), fooType))
+      const checkWithRef = (
+        castNode: TSAsExpressionNode | TSTypeAssertionNode,
+        ident: IdentifierNode,
+        fromScope: ScopeLike,
+        resolved: ScopeVariableLike | null,
+      ): void => {
+        const scopeWithRef: ScopeLike = {
+          ...fromScope,
+          references: [{ identifier: ident, from: fromScope, resolved }],
+        }
+        scopeByNode.set(castNode, scopeWithRef)
+        if (castNode.type === "TSAsExpression") {
+          visitor.TSAsExpression?.(castNode)
+        } else {
+          visitor.TSTypeAssertion?.(castNode)
+        }
+      }
 
-        // 2. Ambient `declare const` -> SKIP
-        visitor.VariableDeclaration?.(typedDecl("ambientWide", unknownType, null, true))
-        visitor.TSAsExpression?.(asExpr(id("ambientWide"), fooType))
+      const wideVar = makeVar("u", makeDeclarator("u", unknownType, id("raw")))
+      const initWideVar = makeVar(
+        "w",
+        makeDeclarator("w", null, paren(asExpr(id("raw"), unknownType))),
+      )
+      const ambientVar = makeVar("amb", makeDeclarator("amb", unknownType, null), {
+        declare: true,
+      })
+      const paramVar = makeVar("p", makeDeclarator("p", unknownType, null), {
+        defType: "Parameter",
+      })
+      const objVar = makeVar("obj", makeDeclarator("obj", objectType, id("raw")))
+      const anyVar = makeVar("a", makeDeclarator("a", anyType, id("raw")))
 
-        // 3. Function with `const u: unknown = x; return u as Foo`, `let u = x as unknown`, and `<Foo>u` -> FLAG 3
-        visitor.FunctionDeclaration?.(fnA)
-        visitor.VariableDeclaration?.(typedDecl("u", unknownType, id("x")))
-        visitor.TSAsExpression?.(asExpr(id("u"), fooType))
-        visitor.TSTypeAssertion?.(angleCast(fooType, id("u")))
-        visitor.VariableDeclaration?.(typedDecl("w", null, asExpr(id("x"), unknownType)))
-        visitor.TSAsExpression?.(asExpr(id("w"), fooType))
-        // `as unknown` and `as const` and same broad `object` -> SKIP
-        visitor.TSAsExpression?.(asExpr(id("u"), unknownType))
-        visitor.TSAsExpression?.(asExpr(id("u"), typeRef(id("const"))))
-        visitor.VariableDeclaration?.(typedDecl("obj", objectType, id("x")))
-        visitor.TSAsExpression?.(asExpr(id("obj"), objectType))
-        // Inner block shadow with non-widened binding -> SKIP
-        visitor.BlockStatement?.(blockNode)
-        visitor.VariableDeclaration?.(typedDecl("u", null, id("concrete")))
-        visitor.TSAsExpression?.(asExpr(id("u"), fooType))
-        visitor["BlockStatement:exit"]?.(blockNode)
-        // Catch parameter shadow -> SKIP
-        visitor.CatchClause?.(catchClauseShadow)
-        visitor.TSAsExpression?.(asExpr(id("u"), fooType))
-        visitor["CatchClause:exit"]?.(catchClauseShadow)
-        // For-of binding shadow -> SKIP
-        visitor.ForOfStatement?.(forOfNode)
-        visitor.VariableDeclaration?.(typedDecl("u", null, null))
-        visitor.TSAsExpression?.(asExpr(id("u"), fooType))
-        visitor["ForOfStatement:exit"]?.(forOfNode)
-        // Inner arrow function does NOT inherit outer widened binding -> SKIP
-        visitor.ArrowFunctionExpression?.(arrowInner)
-        visitor.TSAsExpression?.(asExpr(id("u"), fooType))
-        visitor["ArrowFunctionExpression:exit"]?.(arrowInner)
-        // Outer function `u` still flagged inside nested block when NOT shadowed -> FLAG
-        visitor.BlockStatement?.(blockNode)
-        visitor.TSAsExpression?.(asExpr(id("u"), fooType))
-        visitor["BlockStatement:exit"]?.(blockNode)
-        visitor["FunctionDeclaration:exit"]?.(fnA)
+      // 1. Same-scope `u as Foo` -> FLAG
+      const id1 = id("u")
+      checkWithRef(asExpr(id1, fooType), id1, fnScope, wideVar)
+      // 2. Same-scope `<Foo>u` -> FLAG
+      const id2 = id("u")
+      checkWithRef(angleCast(fooType, id2), id2, fnScope, wideVar)
+      // 3. Init-widened `((x as unknown))` then `w as Foo` -> FLAG
+      const id3 = id("w")
+      checkWithRef(asExpr(id3, fooType), id3, fnScope, initWideVar)
+      // 4. Parenthesized `((a)) as Foo` -> FLAG
+      const id4 = id("a")
+      checkWithRef(asExpr(paren(paren(id4)), fooType), id4, fnScope, anyVar)
+      // 5. `u as unknown`, `u as const`, `obj as (object)` -> SKIP
+      const id5 = id("u")
+      checkWithRef(asExpr(id5, parenType(unknownType)), id5, fnScope, wideVar)
+      const id6 = id("u")
+      checkWithRef(asExpr(id6, typeRef(id("const"))), id6, fnScope, wideVar)
+      const id7 = id("obj")
+      checkWithRef(asExpr(id7, parenType(objectType)), id7, fnScope, objVar)
+      // 6. Ambient declare & parameter def -> SKIP
+      const id8 = id("amb")
+      checkWithRef(asExpr(id8, fooType), id8, fnScope, ambientVar)
+      const id9 = id("p")
+      checkWithRef(asExpr(id9, fooType), id9, fnScope, paramVar)
+      // 7. Inner closure crossing function boundary -> SKIP
+      const innerFnScope: ScopeLike = {
+        type: "function",
+        block: { type: "ArrowFunctionExpression" },
+        upper: fnScope,
+        references: [],
+      }
+      const id10 = id("u")
+      checkWithRef(asExpr(id10, fooType), id10, innerFnScope, wideVar)
+      // 8. Nested block inside same function -> FLAG
+      const blockScope: ScopeLike = {
+        type: "block",
+        block: { type: "BlockStatement" },
+        upper: fnScope,
+        references: [],
+      }
+      const id11 = id("u")
+      checkWithRef(asExpr(id11, fooType), id11, blockScope, wideVar)
 
-        // 4. Separate function referencing parameter `topWide` (shadowing module binding? param not tracked, wait: new function boundary stops lookup) -> SKIP
-        visitor.FunctionDeclaration?.(fnB)
-        visitor.TSAsExpression?.(asExpr(id("u"), fooType))
-        visitor.VariableDeclaration?.(typedDecl("anyVal", anyType, id("raw")))
-        visitor.TSAsExpression?.(asExpr(paren(id("anyVal")), fooType))
-        visitor["FunctionDeclaration:exit"]?.(fnB)
-
-        visitor["Program:exit"]?.(programNode)
-
-        assert.strictEqual(messages.length, 6)
-        assert.isTrue(
-          messages.every((m) =>
-            m.includes("Avoid widening a binding and then asserting it to a narrower type"),
-          ),
-        )
-      }),
+      assert.strictEqual(messages.length, 5)
+      assert.isTrue(
+        messages.every((m) =>
+          m.includes("Avoid widening a binding and then asserting it to a narrower type"),
+        ),
+      )
+    }),
   )
 
   it.effect("keeps tools/oxlint/*.json presets in exact parity with oxlintConfigs helpers", () =>

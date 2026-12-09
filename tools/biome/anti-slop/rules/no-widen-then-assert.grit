@@ -1,5 +1,27 @@
 language js(typescript)
 
+pattern unparen_expr($inner) {
+  or {
+    JsParenthesizedExpression(expression=JsParenthesizedExpression(expression=JsParenthesizedExpression(expression=$inner))),
+    JsParenthesizedExpression(expression=JsParenthesizedExpression(expression=$inner)),
+    JsParenthesizedExpression(expression=$inner),
+    $inner
+  } where {
+    not $inner <: JsParenthesizedExpression()
+  }
+}
+
+pattern unparen_type($inner) {
+  or {
+    TsParenthesizedType(ty=TsParenthesizedType(ty=TsParenthesizedType(ty=$inner))),
+    TsParenthesizedType(ty=TsParenthesizedType(ty=$inner)),
+    TsParenthesizedType(ty=$inner),
+    $inner
+  } where {
+    not $inner <: TsParenthesizedType()
+  }
+}
+
 pattern property_key_type() {
   TsReferenceType(name=JsReferenceIdentifier() as $pk) where {
     $pk <: r"^PropertyKey$"
@@ -16,23 +38,55 @@ pattern broad_record_key() {
   }
 }
 
+pattern record_type($k, $v) {
+  TsReferenceType(
+    name=JsReferenceIdentifier() as $rec_name,
+    type_arguments=TsTypeArguments(ts_type_argument_list=[unparen_type($k), unparen_type($v)])
+  ) where {
+    $rec_name <: r"^Record$"
+  }
+}
+
+pattern readonly_record_type($k, $v) {
+  TsReferenceType(
+    name=JsReferenceIdentifier() as $ro_name,
+    type_arguments=TsTypeArguments(ts_type_argument_list=[unparen_type(record_type($k, $v))])
+  ) where {
+    $ro_name <: r"^Readonly$"
+  }
+}
+
+pattern function_boundary() {
+  or {
+    JsFunctionBody(),
+    JsParameters(),
+    JsFormalParameter(),
+    JsConstructorParameters(),
+    JsArrowFunctionExpression()
+  }
+}
+
+pattern var_boundary() {
+  or {
+    function_boundary(),
+    JsStaticInitializationBlockClassMember(),
+    TsModuleBlock()
+  }
+}
+
 pattern wide_declarator($ident, $target) {
   or {
     JsVariableDeclarator(
       id=JsIdentifierBinding() as $binding,
-      variable_annotation=TsTypeAnnotation(ty=$wide)
+      variable_annotation=TsTypeAnnotation(ty=unparen_type($wide))
     ),
     JsVariableDeclarator(
       id=JsIdentifierBinding() as $binding,
       initializer=JsInitializerClause(
-        expression=or {
-          TsAsExpression(ty=$wide),
-          TsTypeAssertionExpression(ty=$wide),
-          JsParenthesizedExpression(expression=or {
-            TsAsExpression(ty=$wide),
-            TsTypeAssertionExpression(ty=$wide)
-          })
-        }
+        expression=unparen_expr(or {
+          TsAsExpression(ty=unparen_type($wide)),
+          TsTypeAssertionExpression(ty=unparen_type($wide))
+        })
       )
     ) as $init_decl where {
       not $init_decl <: JsVariableDeclarator(variable_annotation=TsTypeAnnotation())
@@ -47,10 +101,10 @@ pattern wide_declarator($ident, $target) {
       },
       and {
         $wide <: or {
-          `Record<$wk, unknown>`,
-          `Record<$wk, any>`,
-          `Readonly<Record<$wk, unknown>>`,
-          `Readonly<Record<$wk, any>>`
+          record_type($wk, `unknown`),
+          record_type($wk, `any`),
+          readonly_record_type($wk, `unknown`),
+          readonly_record_type($wk, `any`)
         },
         $wk <: broad_record_key()
       }
@@ -64,10 +118,10 @@ pattern wide_declarator($ident, $target) {
       }
     },
     not and {
-      $wide <: `Record<$wk2, $wv2>`,
+      $wide <: record_type($wk2, $wv2),
       $target <: or {
-        `Record<$tk2, $tv2>`,
-        `Readonly<Record<$tk2, $tv2>>`
+        record_type($tk2, $tv2),
+        readonly_record_type($tk2, $tv2)
       },
       or {
         $tk2 <: $wk2,
@@ -85,8 +139,8 @@ pattern wide_declarator($ident, $target) {
       }
     },
     not and {
-      $wide <: `Readonly<Record<$wk3, $wv3>>`,
-      $target <: `Readonly<Record<$tk3, $tv3>>`,
+      $wide <: readonly_record_type($wk3, $wv3),
+      $target <: readonly_record_type($tk3, $tv3),
       or {
         $tk3 <: $wk3,
         $tk3 <: or {
@@ -114,10 +168,23 @@ pattern shadows_ident($ident) {
   }
 }
 
-pattern block_shadow_stmt($ident) {
+pattern var_binding_decl($ident) {
+  or {
+    JsVariableDeclaration(declarators=some shadows_ident($ident)) as $vbd where {
+      $vbd <: r"^\s*var\b[\s\S]*"
+    },
+    JsForVariableDeclaration(declarator=shadows_ident($ident)) as $fvbd where {
+      $fvbd <: r"^\s*var\b[\s\S]*"
+    }
+  }
+}
+
+pattern lexical_shadow_stmt($ident) {
   or {
     JsVariableStatement(
-      declaration=JsVariableDeclaration(declarators=some shadows_ident($ident))
+      declaration=JsVariableDeclaration(declarators=some shadows_ident($ident)) as $lvd where {
+        not $lvd <: r"^\s*var\b[\s\S]*"
+      }
     ),
     JsFunctionDeclaration(id=JsIdentifierBinding() as $fn_shadow) where {
       $fn_shadow <: $ident
@@ -159,18 +226,12 @@ pattern block_shadow_stmt($ident) {
 
 or {
   TsAsExpression(
-    expression=or {
-      JsIdentifierExpression() as $ident,
-      JsParenthesizedExpression(expression=JsIdentifierExpression() as $ident)
-    },
-    ty=$target
+    expression=unparen_expr(JsIdentifierExpression() as $ident),
+    ty=unparen_type($target)
   ),
   TsTypeAssertionExpression(
-    expression=or {
-      JsIdentifierExpression() as $ident,
-      JsParenthesizedExpression(expression=JsIdentifierExpression() as $ident)
-    },
-    ty=$target
+    expression=unparen_expr(JsIdentifierExpression() as $ident),
+    ty=unparen_type($target)
   )
 } as $assert where {
   not $target <: or {
@@ -235,55 +296,30 @@ or {
           TsDeclareStatement(),
           TsExportDeclareClause()
         },
-        not $var_decl <: within or {
-          JsFunctionBody(),
-          JsParameters(),
-          JsFormalParameter(),
-          JsConstructorParameters(),
-          JsArrowFunctionExpression(),
-          JsStaticInitializationBlockClassMember(),
-          TsModuleBlock()
-        } as $nested_var_boundary where {
+        not $var_decl <: within var_boundary() as $nested_var_boundary where {
           $nested_var_boundary <: within $var_scope,
           not $nested_var_boundary <: $var_scope
         }
       }
     }
   } as $scope,
-  not $assert <: within or {
-    JsFunctionBody(),
-    JsParameters(),
-    JsFormalParameter(),
-    JsConstructorParameters(),
-    JsArrowFunctionExpression()
-  } as $inner_fn where {
+  not $assert <: within function_boundary() as $inner_fn where {
     $inner_fn <: within $scope,
     not $inner_fn <: $scope
   },
   not $assert <: within or {
     JsBlockStatement(
-      statements=some block_shadow_stmt($ident)
+      statements=some lexical_shadow_stmt($ident)
     ),
     JsStaticInitializationBlockClassMember(
-      statements=some block_shadow_stmt($ident)
+      statements=some lexical_shadow_stmt($ident)
     ),
     or {
       JsStaticInitializationBlockClassMember(),
       TsModuleBlock()
     } as $inner_var_shadow_scope where {
-      $inner_var_shadow_scope <: contains JsVariableDeclaration(
-        declarators=some shadows_ident($ident)
-      ) as $inner_var_shadow where {
-        $inner_var_shadow <: r"^\s*var\b[\s\S]*",
-        not $inner_var_shadow <: within or {
-          JsFunctionBody(),
-          JsParameters(),
-          JsFormalParameter(),
-          JsConstructorParameters(),
-          JsArrowFunctionExpression(),
-          JsStaticInitializationBlockClassMember(),
-          TsModuleBlock()
-        } as $nested_inner_var_boundary where {
+      $inner_var_shadow_scope <: contains var_binding_decl($ident) as $inner_var_shadow where {
+        not $inner_var_shadow <: within var_boundary() as $nested_inner_var_boundary where {
           $nested_inner_var_boundary <: within $inner_var_shadow_scope,
           not $nested_inner_var_boundary <: $inner_var_shadow_scope
         }
@@ -291,7 +327,7 @@ or {
     },
     TsModuleBlock(
       items=some or {
-        block_shadow_stmt($ident),
+        lexical_shadow_stmt($ident),
         JsExport(
           export_clause=or {
             JsVariableDeclarationClause(
@@ -302,10 +338,10 @@ or {
                 JsVariableDeclarationClause(
                   declaration=JsVariableDeclaration(declarators=some shadows_ident($ident))
                 ),
-                block_shadow_stmt($ident)
+                lexical_shadow_stmt($ident)
               }
             ),
-            block_shadow_stmt($ident)
+            lexical_shadow_stmt($ident)
           }
         )
       }
@@ -327,8 +363,8 @@ or {
   not $assert <: within JsSwitchStatement(
     discriminant=$sw_disc,
     cases=some or {
-      JsCaseClause(consequent=some block_shadow_stmt($ident)),
-      JsDefaultClause(consequent=some block_shadow_stmt($ident))
+      JsCaseClause(consequent=some lexical_shadow_stmt($ident)),
+      JsDefaultClause(consequent=some lexical_shadow_stmt($ident))
     }
   ) as $inner_switch where {
     $inner_switch <: within $scope,
@@ -346,9 +382,15 @@ or {
     $inner_catch <: within $scope
   },
   not $assert <: within or {
-    JsForOfStatement(initializer=JsForVariableDeclaration(declarator=shadows_ident($ident))),
-    JsForInStatement(initializer=JsForVariableDeclaration(declarator=shadows_ident($ident))),
-    JsForStatement(initializer=JsVariableDeclaration(declarators=some shadows_ident($ident)))
+    JsForOfStatement(initializer=JsForVariableDeclaration(declarator=shadows_ident($ident)) as $for_of_init where {
+      not $for_of_init <: r"^\s*var\b[\s\S]*"
+    }),
+    JsForInStatement(initializer=JsForVariableDeclaration(declarator=shadows_ident($ident)) as $for_in_init where {
+      not $for_in_init <: r"^\s*var\b[\s\S]*"
+    }),
+    JsForStatement(initializer=JsVariableDeclaration(declarators=some shadows_ident($ident)) as $for_init where {
+      not $for_init <: r"^\s*var\b[\s\S]*"
+    })
   } as $inner_for where {
     $inner_for <: within $scope,
     not $inner_for <: $scope
