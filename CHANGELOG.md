@@ -3,6 +3,18 @@
 All notable changes to `@zacharytamas/splint` are documented in this file.
 Releases and changelog entries are managed automatically with [Changesets](https://github.com/changesets/changesets).
 
+## 0.4.0
+
+### Minor Changes
+
+- [#24](https://github.com/zacharytamas/splint/pull/24) [`43b362e`](https://github.com/zacharytamas/splint/commit/43b362e5e16cfdb6ff94eee9b4a1caa198d6d213) - Classify 1-hop caller edges by resolver confidence (`exact`, `inferred`, `heuristic`) and surface unlinked dynamic call sites via `cg.getUnlinkedReferencesNamed(...)` in repair packets so agents see lower-confidence edges and hidden dynamic receivers before changing signatures.
+
+- [#22](https://github.com/zacharytamas/splint/pull/22) [`04e6d74`](https://github.com/zacharytamas/splint/commit/04e6d7454735bce454c8fba79142e8ae48f423eb) - Add `evidence.importCycles({ limit? })` backed by a batched `cg.findCircularDependencies()` query and wire it into `BOUNDARY_EVIDENCE` so boundary-rule packets include circular imports involving the diagnostic's file.
+
+- [#25](https://github.com/zacharytamas/splint/pull/25) [`ff84262`](https://github.com/zacharytamas/splint/commit/ff84262a8b966f2ad5c3c690d13edf6dcb7babf9) - Extract inline rationale comments (`WHY:`, `NOTE:`, `IMPORTANT:`, `RATIONALE:`, `HACK:`, `INVARIANT:`) and `ADR-NNNN` / `RFC-NNNN` citations from comment lines around each flagged symbol and its file header, rendering a `### Design Rationale & References` section on repair packets when present.
+
+- [#23](https://github.com/zacharytamas/splint/pull/23) [`44e1b5f`](https://github.com/zacharytamas/splint/commit/44e1b5fd68ecb70e6124b95e1cc98d563bcc9d39) - Surface 2-hop transitive production callers via `cg.getImpactRadius(symbolId, 2)` on `evidence.callers()` (default enabled, opt out with `includeTransitive: false`). Leaderboards append `(+M 2-hop)` when transitive callers exist and repair packets list up to 5 transitive callers with their bridging 1-hop symbol without altering the 1-hop blast-radius score formula.
+
 ## 0.3.0
 
 ### Minor Changes

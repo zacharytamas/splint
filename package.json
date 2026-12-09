@@ -1,6 +1,6 @@
 {
   "name": "@zacharytamas/splint",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Rule-aware linter diagnostic hydration CLI (Biome & Oxlint) backed by CodeGraph for coding agents",
   "license": "MIT",
   "author": "zacharytamas",
