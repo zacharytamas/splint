@@ -180,6 +180,10 @@ export interface RuleContext {
   readonly report: (descriptor: { readonly node: AstNode; readonly message: string }) => void
 }
 
+export interface NamedDeclarationNode extends AstNode {
+  readonly id?: AstNode | null | undefined
+}
+
 export interface RuleVisitor {
   readonly Program?: (node: ProgramNode) => void
   readonly "Program:exit"?: (node: ProgramNode) => void
@@ -192,6 +196,9 @@ export interface RuleVisitor {
   readonly ClassDeclaration?: (node: ClassLikeNode) => void
   readonly ClassExpression?: (node: ClassLikeNode) => void
   readonly "ClassExpression:exit"?: (node: ClassLikeNode) => void
+  readonly TSEnumDeclaration?: (node: NamedDeclarationNode) => void
+  readonly TSModuleDeclaration?: (node: NamedDeclarationNode) => void
+  readonly TSImportEqualsDeclaration?: (node: NamedDeclarationNode) => void
   readonly BlockStatement?: (node: AstNode) => void
   readonly "BlockStatement:exit"?: (node: AstNode) => void
   readonly CatchClause?: (node: CatchClauseNode) => void

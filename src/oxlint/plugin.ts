@@ -719,6 +719,21 @@ export const noWidenThenAssertRule: LintRuleModule = {
         }
       },
       "ClassExpression:exit": popScope,
+      TSEnumDeclaration: (node) => {
+        if (isIdentifier(node.id)) {
+          setBinding(node.id.name, null)
+        }
+      },
+      TSModuleDeclaration: (node) => {
+        if (isIdentifier(node.id)) {
+          setBinding(node.id.name, null)
+        }
+      },
+      TSImportEqualsDeclaration: (node) => {
+        if (isIdentifier(node.id)) {
+          setBinding(node.id.name, null)
+        }
+      },
       BlockStatement: () => pushScope(false),
       "BlockStatement:exit": popScope,
       SwitchStatement: () => pushScope(false),

@@ -337,3 +337,35 @@ export function namedClassExprShadowDoesNotCorruptOuter(value: string): Foo {
   void C
   return u as Foo
 }
+
+export function enumDeclShadow(x: string): Foo {
+  const u: unknown = x
+  void u
+  {
+    enum u {
+      A = 1,
+    }
+    return u as unknown as Foo
+  }
+}
+
+export function enumDeclShadowDirect(x: string): Foo {
+  const u: unknown = x
+  void u
+  {
+    enum u {
+      A = 1,
+    }
+    return u as Foo
+  }
+}
+
+const nsShadowWide: unknown = "outer"
+void nsShadowWide
+namespace OuterNsShadow {
+  namespace nsShadowWide {
+    export const id = "a"
+  }
+  export const shadowedNs = nsShadowWide as Foo
+}
+void OuterNsShadow

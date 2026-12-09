@@ -55,6 +55,15 @@ pattern block_shadow_stmt($ident) {
     },
     JsClassDeclaration(id=JsIdentifierBinding() as $cls_shadow) where {
       $cls_shadow <: $ident
+    },
+    TsEnumDeclaration(id=JsIdentifierBinding() as $enum_shadow) where {
+      $enum_shadow <: $ident
+    },
+    TsModuleDeclaration(name=TsIdentifierBinding() as $ns_shadow) where {
+      $ns_shadow <: $ident
+    },
+    TsImportEqualsDeclaration(id=JsIdentifierBinding() as $imp_eq_shadow) where {
+      $imp_eq_shadow <: $ident
     }
   }
 }
@@ -167,9 +176,12 @@ or {
       items=some or {
         block_shadow_stmt($ident),
         JsExport(
-          export_clause=JsVariableDeclarationClause(
-            declaration=JsVariableDeclaration(declarators=some shadows_ident($ident))
-          )
+          export_clause=or {
+            JsVariableDeclarationClause(
+              declaration=JsVariableDeclaration(declarators=some shadows_ident($ident))
+            ),
+            block_shadow_stmt($ident)
+          }
         )
       }
     ),
