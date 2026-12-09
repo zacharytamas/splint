@@ -994,6 +994,10 @@ const addAllowedBinding = (map: Map<string, Set<string>>, stem: string, binding:
   }
 }
 
+const LOCAL_NAMED_EXPORT_DECL_RE =
+  /\bexport\s+(?:declare\s+)?(?:async\s+)?(?:function|class|const|let|var|enum|interface|type|namespace)\s+([A-Za-z_$][A-Za-z0-9_$]*)\b/g
+const LOCAL_EXPORT_LIST_RE = /\bexport\s+(?:type\s+)?\{([^}]*)\}(?!\s*from\b)/g
+
 const resolveRelativeImportTargetBindings = (params: {
   readonly importerFilePath: string
   readonly specifier: string
@@ -1035,6 +1039,29 @@ const resolveRelativeImportTargetBindings = (params: {
       .replace(/\/\*[\s\S]*?\*\//g, " ")
       .replace(/\/\/.*$/gm, " ")
     const baseDir = dirnamePosix(resolved.filePath)
+
+    const explicitExports = new Set<string>()
+    for (const match of cleaned.matchAll(LOCAL_NAMED_EXPORT_DECL_RE)) {
+      const name = match[1]
+      if (name !== undefined) {
+        explicitExports.add(name)
+      }
+    }
+    for (const match of cleaned.matchAll(LOCAL_EXPORT_LIST_RE)) {
+      const listBody = match[1]
+      if (listBody === undefined) {
+        continue
+      }
+      for (const rawEntry of listBody.split(",")) {
+        const specMatch = REEXPORT_SPECIFIER_RE.exec(rawEntry)
+        const originalName = specMatch?.[1]
+        if (originalName !== undefined) {
+          explicitExports.add(specMatch?.[2] ?? originalName)
+        }
+      }
+    }
+
+    const starReexportStems: Array<string> = []
     for (const match of cleaned.matchAll(REEXPORT_CLAUSE_RE)) {
       const clause = match[1]
       const starAlias = match[2]
@@ -1046,11 +1073,12 @@ const resolveRelativeImportTargetBindings = (params: {
       const nextStem = stripScriptExtension(normalizeRelativeJoin(baseDir, nextSpec))
       if (clause.startsWith("*")) {
         if (starAlias !== undefined) {
+          explicitExports.add(starAlias)
           if (current.binding === starAlias) {
             enqueue(nextStem, "*", current.depth + 1)
           }
-        } else if (current.binding !== "default") {
-          enqueue(nextStem, current.binding, current.depth + 1)
+        } else {
+          starReexportStems.push(nextStem)
         }
         continue
       }
@@ -1064,9 +1092,19 @@ const resolveRelativeImportTargetBindings = (params: {
           continue
         }
         const exportedName = specMatch?.[2] ?? originalName
+        explicitExports.add(exportedName)
         if (current.binding === "*" || exportedName === current.binding) {
           enqueue(nextStem, originalName, current.depth + 1)
         }
+      }
+    }
+
+    if (
+      current.binding !== "default" &&
+      (current.binding === "*" || !explicitExports.has(current.binding))
+    ) {
+      for (const nextStem of starReexportStems) {
+        enqueue(nextStem, current.binding, current.depth + 1)
       }
     }
   }

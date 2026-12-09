@@ -1951,6 +1951,61 @@ describe("graph intelligence: confidence, 2-hop callers, unlinked refs, rational
           nsCtx.callees.map((c) => c.symbolName),
           ["oldApi"],
         )
+
+        // 11. Explicit named re-export in a barrel takes precedence over `export *` re-exports.
+        const starOldLegacy = node({
+          id: "fn:oldLegacy",
+          name: "legacy",
+          kind: "function",
+          filePath: "src/old.ts",
+          startLine: 1,
+          endLine: 3,
+          docstring: "@deprecated Old module.",
+        })
+        const explicitNewLegacy = node({
+          id: "fn:newLegacy",
+          name: "legacy",
+          kind: "function",
+          filePath: "src/new.ts",
+          startLine: 1,
+          endLine: 3,
+          docstring: "@deprecated Use v2 from new.ts.",
+        })
+        const precedenceFiles = new Map<string, ReadonlyArray<string>>([
+          [
+            "src/consumer.ts",
+            [
+              'import { legacy } from "./index.js"',
+              'import { legacy as oldLegacy } from "./old.js"',
+            ],
+          ],
+          ["src/index.ts", ['export * from "./old.js"', 'export { legacy } from "./new.js"']],
+        ])
+        const precedenceCtx = hydrateLocationContext({
+          filePath: "src/consumer.ts",
+          line: 1,
+          wantCallers: false,
+          wantCallerSnippets: false,
+          wantCallees: true,
+          wantCalleeSignatures: true,
+          wantCalleeDocstrings: true,
+          wantNearbyTypes: false,
+          fileNodes: [],
+          callerRows: [],
+          calleeRows: [
+            { node: starOldLegacy, edges: [{ kind: "imports" }] },
+            { node: explicitNewLegacy, edges: [{ kind: "imports" }] },
+          ],
+          callerCalleesByNodeId: new Map(),
+          baseSchemaNodes: [],
+          importedFiles: new Set(),
+          readFileLines: (fp) => precedenceFiles.get(fp) ?? null,
+        })
+        assert.deepStrictEqual(
+          precedenceCtx.callees.map((c) => c.filePath),
+          ["src/new.ts"],
+        )
+        assert.strictEqual(precedenceCtx.callees[0]?.docstring, "@deprecated Use v2 from new.ts.")
       }),
   )
 })
