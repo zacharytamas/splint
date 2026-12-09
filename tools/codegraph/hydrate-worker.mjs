@@ -132,34 +132,8 @@ function formatImportStatementText(raw) {
     : collapsed
 }
 
-function isNamespaceImportBinding(importNode, line, column, readWorkerFileLine, sourceFilePath) {
-  if (!Number.isInteger(line) || !Number.isInteger(column) || column <= 0) {
-    return false
-  }
-  const lineText = readWorkerFileLine(sourceFilePath, line) ?? ""
-  const linePrefix = lineText.slice(0, column)
-  if (/\*\s+as\s+$/.test(linePrefix)) {
-    return true
-  }
-  if (importNode !== undefined) {
-    let prefix = ""
-    for (let ln = importNode.startLine; ln < line; ln += 1) {
-      prefix += `${readWorkerFileLine(sourceFilePath, ln) ?? ""}\n`
-    }
-    prefix += linePrefix
-    const openBrace = prefix.lastIndexOf("{")
-    const closeBrace = prefix.lastIndexOf("}")
-    if (openBrace > closeBrace) {
-      return true
-    }
-  } else {
-    const openBrace = linePrefix.lastIndexOf("{")
-    const closeBrace = linePrefix.lastIndexOf("}")
-    if (openBrace > closeBrace) {
-      return true
-    }
-  }
-  return false
+function isTypeOnlyImportStatement(statement) {
+  return statement !== null && /^(?:import|export)\s+type\b/.test(statement)
 }
 
 function extractMemberNameFromLine(lineText) {
@@ -711,6 +685,34 @@ async function main() {
 
         if (fileNodesWantingImportCallees.size > 0) {
           const importReader = createImportReader !== null ? createImportReader(targetDir) : null
+          const importMappingsCache = new Map()
+          const getImportMappings = (filePath) => {
+            if (importMappingsCache.has(filePath)) {
+              return importMappingsCache.get(filePath)
+            }
+            let mappings = []
+            if (importReader !== null && detectLanguage) {
+              const lang = detectLanguage(filePath)
+              if (lang) {
+                mappings = importReader.mappings(filePath, lang)
+              }
+            }
+            importMappingsCache.set(filePath, mappings)
+            return mappings
+          }
+          const isDefaultImportEdge = (sourceFilePath, coveringImportNode, edge) => {
+            const refName = edge.metadata?.refName != null ? String(edge.metadata.refName) : null
+            if (refName === null) {
+              return false
+            }
+            const specifier = coveringImportNode?.name ?? null
+            return getImportMappings(sourceFilePath).some(
+              (m) =>
+                m.isDefault === true &&
+                m.localName === refName &&
+                (specifier === null || m.source === specifier),
+            )
+          }
           const defaultExportCache = new Map()
           const resolveDefaultExportNode = (targetFileNode) => {
             if (defaultExportCache.has(targetFileNode.filePath)) {
@@ -813,15 +815,7 @@ async function main() {
                 if (statementsWithBindingEdges.has(stmtKey)) {
                   continue
                 }
-              } else if (
-                !isNamespaceImportBinding(
-                  covering,
-                  edge.line,
-                  edge.column,
-                  readWorkerFileLine,
-                  sourceInfo.filePath,
-                )
-              ) {
+              } else if (isDefaultImportEdge(sourceInfo.filePath, covering, edge)) {
                 effectiveTarget = resolveDefaultExportNode(targetNode)
               }
             }
@@ -864,7 +858,7 @@ async function main() {
           const sourceIds = Array.from(new Set(incomingImportEdges.map((e) => e.source)))
           const sourceNodesById = sourceIds.length > 0 ? cg.getNodesByIds(sourceIds) : new Map()
           const importerPairsByTarget = new Map()
-          const lineByTargetAndSource = new Map()
+          const linesByTargetAndSource = new Map()
           const allImporterSourcePaths = new Set()
 
           for (const edge of incomingImportEdges) {
@@ -885,10 +879,12 @@ async function main() {
             allImporterSourcePaths.add(sourceNode.filePath)
             if (Number.isInteger(edge.line)) {
               const pairKey = `${targetPath}\u0000${sourceNode.filePath}`
-              const prev = lineByTargetAndSource.get(pairKey)
-              if (prev === undefined || edge.line < prev) {
-                lineByTargetAndSource.set(pairKey, edge.line)
+              let lines = linesByTargetAndSource.get(pairKey)
+              if (lines === undefined) {
+                lines = new Set()
+                linesByTargetAndSource.set(pairKey, lines)
               }
+              lines.add(edge.line)
             }
           }
 
@@ -913,27 +909,36 @@ async function main() {
           for (const targetFilePath of filesWantingImporters) {
             const sources = Array.from(importerPairsByTarget.get(targetFilePath) ?? []).sort()
             const importers = sources.map((sourceFilePath) => {
-              const importLine =
-                lineByTargetAndSource.get(`${targetFilePath}\u0000${sourceFilePath}`) ?? null
+              const candidateLines = Array.from(
+                linesByTargetAndSource.get(`${targetFilePath}\u0000${sourceFilePath}`) ?? [],
+              ).sort((a, b) => a - b)
               const sourceNodes =
                 nodesByFile.get(sourceFilePath) ?? extraNodesByFile.get(sourceFilePath) ?? []
-              const coveringImportNode =
-                importLine !== null
-                  ? sourceNodes.find(
-                      (n) =>
-                        n.kind === "import" && n.startLine <= importLine && importLine <= n.endLine,
-                    )
-                  : undefined
-              const importStatement =
-                coveringImportNode?.signature != null
-                  ? formatImportStatementText(coveringImportNode.signature)
-                  : importLine !== null
-                    ? formatImportStatementText(readWorkerFileLine(sourceFilePath, importLine))
-                    : null
+              let chosenLine = null
+              let chosenStatement = null
+              for (const line of candidateLines) {
+                const coveringImportNode = sourceNodes.find(
+                  (n) => n.kind === "import" && n.startLine <= line && line <= n.endLine,
+                )
+                const statement =
+                  coveringImportNode?.signature != null
+                    ? formatImportStatementText(coveringImportNode.signature)
+                    : formatImportStatementText(readWorkerFileLine(sourceFilePath, line))
+                const stmtLine = coveringImportNode?.startLine ?? line
+                if (chosenLine === null) {
+                  chosenLine = stmtLine
+                  chosenStatement = statement
+                }
+                if (!isTypeOnlyImportStatement(statement)) {
+                  chosenLine = stmtLine
+                  chosenStatement = statement
+                  break
+                }
+              }
               return {
                 filePath: sourceFilePath,
-                importLine,
-                importStatement,
+                importLine: chosenLine,
+                importStatement: chosenStatement,
               }
             })
             fileImportersByFile.push({ filePath: targetFilePath, importers })

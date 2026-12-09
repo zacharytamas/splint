@@ -1443,11 +1443,20 @@ describe("end-to-end splint analysis", () => {
           )
           yield* fs.writeFileString(
             path.join(dir, "src", "cycleA.ts"),
-            'import * as cycleB from "./cycleB.js"\nexport function pingA(): string { return cycleB.pingB() }\n',
+            [
+              "import *",
+              '  as cycleB from "./cycleB.js"',
+              "export type PingKind = string",
+              "export function pingA(): PingKind { return cycleB.pingB() }",
+            ].join("\n"),
           )
           yield* fs.writeFileString(
             path.join(dir, "src", "cycleB.ts"),
-            'import { pingA } from "./cycleA.js"\nexport function pingB(): string { return pingA() }\n',
+            [
+              'import type { PingKind } from "./cycleA.js"',
+              'import { pingA } from "./cycleA.js"',
+              "export function pingB(): PingKind { return pingA() }",
+            ].join("\n"),
           )
 
           const jsonRes = yield* runCliWithStdin(["check", dir, "--format", "json", "--exit-zero"])
@@ -1470,17 +1479,18 @@ describe("end-to-end splint analysis", () => {
           assert.strictEqual(barrelPacket.fileImporters?.totalProd, 1)
           assert.strictEqual(barrelPacket.fileImporters?.totalTest, 1)
 
-          // 2. Import cycle (`src/cycleA.ts`) gets Circular Imports + File Importers + namespace import callee (`cycleB.ts`)
+          // 2. Import cycle (`src/cycleA.ts`) gets Circular Imports + File Importers (preferring runtime import over earlier `import type`) + split namespace callee (`cycleB.ts`)
           const cyclePacket = report.packets.find(
             (p) => p.filePath === "src/cycleA.ts" && p.rules.includes("arch/no-import-cycles"),
           )
           assert.isDefined(cyclePacket)
           assert.isTrue((cyclePacket.importCycles?.length ?? 0) > 0)
-          assert.isTrue(
-            (cyclePacket.fileImporters?.importers ?? []).some(
-              (imp) => imp.filePath === "src/cycleB.ts",
-            ),
+          const cycleBImporter = (cyclePacket.fileImporters?.importers ?? []).find(
+            (imp) => imp.filePath === "src/cycleB.ts",
           )
+          assert.isDefined(cycleBImporter)
+          assert.strictEqual(cycleBImporter.importLine, 2)
+          assert.isTrue((cycleBImporter.importStatement ?? "").includes("import { pingA }"))
           assert.isTrue(
             cyclePacket.callees.some((c) => c.filePath === "src/cycleB.ts" && c.kind === "file"),
           )
