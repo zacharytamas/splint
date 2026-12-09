@@ -18,7 +18,8 @@
     "./rules/no-unknown-type-aliases.grit",
     "./rules/no-unsafe-dictionary-type.grit",
     "./rules/no-json-parse-assertion.grit",
-    "./rules/no-try-catch-in-effect-gen.grit"
+    "./rules/no-try-catch-in-effect-gen.grit",
+    "./rules/no-widen-then-assert.grit"
   ],
   "formatter": {
     "enabled": false
@@ -29,19 +30,25 @@
       "preset": "none",
       "complexity": {
         "noBannedTypes": "error",
+        "noUselessCatch": "error",
         "noUselessTypeConstraint": "error"
       },
       "nursery": {
         "noMisleadingReturnType": "error",
         "noUnsafeTypeAssertion": "error"
       },
+      "performance": {
+        "noAwaitInLoops": "error"
+      },
       "style": {
         "noNonNullAssertion": "error",
         "useAsConstAssertion": "error",
+        "useErrorCause": "error",
         "useReduceTypeParameter": "error"
       },
       "suspicious": {
-        "noExplicitAny": "error"
+        "noExplicitAny": "error",
+        "noTsIgnore": "error"
       }
     }
   }

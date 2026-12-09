@@ -6,8 +6,8 @@ Every built-in Splint handler preset matches **both Biome and Oxlint rule IDs** 
 
 | Splint Handler Preset (`splint.config.ts`) | Matching Biome Config (`biome.json`)               | Matching Oxlint Config (`oxlint.config.ts`)                         | Rules Included                                  |
 | ------------------------------------------ | -------------------------------------------------- | ------------------------------------------------------------------- | ----------------------------------------------- |
-| `presets.typescriptBoundary()` _(default)_ | `@zacharytamas/splint/configs/typescript-boundary` | `oxlintConfigs.typescriptBoundary()` or `oxlintConfigs.typeAware()` | 18 TypeScript boundary handlers                 |
-| `presets.antiSlop()`                       | `@zacharytamas/splint/configs/anti-slop`           | `oxlintConfigs.antiSlop()` (or `{ typeAware: true }`)               | `typescriptBoundary` + 5 core `anti-slop` rules |
+| `presets.typescriptBoundary()` _(default)_ | `@zacharytamas/splint/configs/typescript-boundary` | `oxlintConfigs.typescriptBoundary()` or `oxlintConfigs.typeAware()` | 25 TypeScript boundary handlers                 |
+| `presets.antiSlop()`                       | `@zacharytamas/splint/configs/anti-slop`           | `oxlintConfigs.antiSlop()` (or `{ typeAware: true }`)               | `typescriptBoundary` + 6 core `anti-slop` rules |
 | `presets.antiSlopStrict()`                 | `@zacharytamas/splint/configs/anti-slop-strict`    | _(Biome GritQL only for the 9 strict rules)_                        | `antiSlop` + 9 strict syntax heuristics         |
 
 ### Why Biome & Oxlint Import Specifiers Differ
@@ -18,32 +18,39 @@ Every built-in Splint handler preset matches **both Biome and Oxlint rule IDs** 
 
 ---
 
-## `presets.typescriptBoundary()` (18 Handlers)
+## `presets.typescriptBoundary()` (25 Handlers)
 
-| Handler ID                          | Biome Category                            | Oxlint Rule(s)                                                                          | Oxlint Type-Aware? | Weight | Evidence Fetched                                       |
-| ----------------------------------- | ----------------------------------------- | --------------------------------------------------------------------------------------- | ------------------ | -----: | ------------------------------------------------------ |
-| `ts/no-unsafe-type-assertion`       | `lint/nursery/noUnsafeTypeAssertion`      | `typescript/no-unsafe-type-assertion`                                                   | Yes                |      3 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles |
-| `ts/no-explicit-any`                | `lint/suspicious/noExplicitAny`           | `typescript/no-explicit-any`                                                            | No                 |      3 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles |
-| `ts/no-non-null-assertion`          | `lint/style/noNonNullAssertion`           | `typescript/no-non-null-assertion`                                                      | No                 |      3 | Enclosing, Callers, Callees                            |
-| `ts/no-misleading-return-type`      | `lint/nursery/noMisleadingReturnType`     | —                                                                                       | —                  |      3 | Enclosing, Callers, Callees                            |
-| `ts/no-banned-types`                | `lint/complexity/noBannedTypes`           | `typescript/no-empty-object-type`, `no-wrapper-object-types`, `no-unsafe-function-type` | No                 |      1 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles |
-| `ts/no-useless-type-constraint`     | `lint/complexity/noUselessTypeConstraint` | `typescript/no-unnecessary-type-constraint`                                             | No                 |      1 | Enclosing                                              |
-| `ts/prefer-as-const`                | `lint/style/useAsConstAssertion`          | `typescript/prefer-as-const`                                                            | No                 |      1 | Enclosing                                              |
-| `ts/prefer-reduce-type-parameter`   | `lint/style/useReduceTypeParameter`       | `typescript/prefer-reduce-type-parameter`                                               | Yes                |      1 | Enclosing                                              |
-| `ts/no-unsafe-return`               | —                                         | `typescript/no-unsafe-return`                                                           | Yes                |      3 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles |
-| `ts/no-unsafe-assignment`           | —                                         | `typescript/no-unsafe-assignment`                                                       | Yes                |      3 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles |
-| `ts/no-unsafe-argument`             | —                                         | `typescript/no-unsafe-argument`                                                         | Yes                |      3 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles |
-| `ts/no-unsafe-call`                 | —                                         | `typescript/no-unsafe-call`                                                             | Yes                |      3 | Enclosing, Callers, Callees                            |
-| `ts/no-unsafe-member-access`        | —                                         | `typescript/no-unsafe-member-access`                                                    | Yes                |      3 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles |
-| `ts/no-floating-promises`           | —                                         | `typescript/no-floating-promises`                                                       | Yes                |      3 | Enclosing, Callers, Callees                            |
-| `ts/no-misused-promises`            | —                                         | `typescript/no-misused-promises`                                                        | Yes                |      3 | Enclosing, Callers, Callees                            |
-| `ts/explicit-module-boundary-types` | —                                         | `typescript/explicit-module-boundary-types`                                             | No                 |      2 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles |
-| `ts/switch-exhaustiveness-check`    | —                                         | `typescript/switch-exhaustiveness-check`                                                | Yes                |      2 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles |
-| `ts/only-throw-error`               | —                                         | `typescript/only-throw-error`, `typescript/prefer-promise-reject-errors`                | Yes                |      2 | Enclosing, Callers, Callees                            |
+| Handler ID                          | Biome Category                            | Oxlint Rule(s)                                                                                          | Oxlint Type-Aware? | Weight | Evidence Fetched                                       |
+| ----------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------- | ------------------ | -----: | ------------------------------------------------------ |
+| `ts/no-unsafe-type-assertion`       | `lint/nursery/noUnsafeTypeAssertion`      | `typescript/no-unsafe-type-assertion`                                                                   | Yes                |      3 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles |
+| `ts/no-explicit-any`                | `lint/suspicious/noExplicitAny`           | `typescript/no-explicit-any`                                                                            | No                 |      3 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles |
+| `ts/no-non-null-assertion`          | `lint/style/noNonNullAssertion`           | `typescript/no-non-null-assertion`                                                                      | No                 |      3 | Enclosing, Callers, Callees                            |
+| `ts/no-misleading-return-type`      | `lint/nursery/noMisleadingReturnType`     | —                                                                                                       | —                  |      3 | Enclosing, Callers, Callees                            |
+| `ts/no-banned-types`                | `lint/complexity/noBannedTypes`           | `typescript/no-empty-object-type`, `no-wrapper-object-types`, `no-unsafe-function-type`                 | No                 |      1 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles |
+| `ts/no-useless-type-constraint`     | `lint/complexity/noUselessTypeConstraint` | `typescript/no-unnecessary-type-constraint`                                                             | No                 |      1 | Enclosing                                              |
+| `ts/prefer-as-const`                | `lint/style/useAsConstAssertion`          | `typescript/prefer-as-const`                                                                            | No                 |      1 | Enclosing                                              |
+| `ts/prefer-reduce-type-parameter`   | `lint/style/useReduceTypeParameter`       | `typescript/prefer-reduce-type-parameter`                                                               | Yes                |      1 | Enclosing                                              |
+| `ts/no-unsafe-return`               | —                                         | `typescript/no-unsafe-return`                                                                           | Yes                |      3 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles |
+| `ts/no-unsafe-assignment`           | —                                         | `typescript/no-unsafe-assignment`                                                                       | Yes                |      3 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles |
+| `ts/no-unsafe-argument`             | —                                         | `typescript/no-unsafe-argument`                                                                         | Yes                |      3 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles |
+| `ts/no-unsafe-call`                 | —                                         | `typescript/no-unsafe-call`                                                                             | Yes                |      3 | Enclosing, Callers, Callees                            |
+| `ts/no-unsafe-member-access`        | —                                         | `typescript/no-unsafe-member-access`                                                                    | Yes                |      3 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles |
+| `ts/no-floating-promises`           | —                                         | `typescript/no-floating-promises`                                                                       | Yes                |      3 | Enclosing, Callers, Callees                            |
+| `ts/no-misused-promises`            | —                                         | `typescript/no-misused-promises`                                                                        | Yes                |      3 | Enclosing, Callers, Callees                            |
+| `ts/explicit-module-boundary-types` | —                                         | `typescript/explicit-module-boundary-types`                                                             | No                 |      2 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles |
+| `ts/switch-exhaustiveness-check`    | —                                         | `typescript/switch-exhaustiveness-check`                                                                | Yes                |      2 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles |
+| `ts/only-throw-error`               | —                                         | `typescript/only-throw-error`, `typescript/prefer-promise-reject-errors`                                | Yes                |      2 | Enclosing, Callers, Callees                            |
+| `ts/ban-ts-comment`                 | `lint/suspicious/noTsIgnore`              | `typescript/ban-ts-comment`                                                                             | No                 |      3 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles |
+| `ts/no-unnecessary-type-parameters` | —                                         | `typescript/no-unnecessary-type-parameters`                                                             | Yes                |      3 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles |
+| `ts/no-base-to-string`              | —                                         | `typescript/no-base-to-string`, `typescript/restrict-template-expressions`                              | Yes                |      2 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles |
+| `ts/use-unknown-in-catch`           | —                                         | `typescript/use-unknown-in-catch-callback-variable`                                                     | Yes                |      2 | Enclosing, Callers, Callees                            |
+| `ts/use-error-cause`                | `lint/style/useErrorCause`                | `eslint/preserve-caught-error`                                                                          | No                 |      2 | Enclosing, Callers, Callees                            |
+| `ts/no-await-in-loop`               | `lint/performance/noAwaitInLoops`         | `eslint/no-await-in-loop`                                                                               | No                 |      1 | Enclosing, Callers, Callees                            |
+| `ts/no-useless-catch`               | `lint/complexity/noUselessCatch`          | `eslint/no-useless-catch` _(also matches `sonarjs/no-ignored-exceptions`, `landmines/no-silent-catch`)_ | No                 |      2 | Enclosing, Callers, Callees                            |
 
 ---
 
-## `presets.antiSlop()` (+ 5 Core `anti-slop` Rules)
+## `presets.antiSlop()` (+ 6 Core `anti-slop` Rules)
 
 Implemented with **full Biome GritQL ↔ Oxlint JS plugin parity**:
 
@@ -54,6 +61,7 @@ Implemented with **full Biome GritQL ↔ Oxlint JS plugin parity**:
 | `anti-slop/no-json-parse-assertion`    | `@zacharytamas/splint/no-json-parse-assertion`    | `anti-slop/no-json-parse-assertion`    |      3 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles | Direct `JSON.parse(...) as T` casts without runtime validation                                          |
 | `anti-slop/no-try-catch-in-effect-gen` | `@zacharytamas/splint/no-try-catch-in-effect-gen` | `anti-slop/no-try-catch-in-effect-gen` |      3 | Enclosing, Callers, Callees                            | Raw `try/catch` inside `Effect.gen` / `Effect.fn` (exempting `Effect.try` / `Effect.tryPromise` thunks) |
 | `anti-slop/no-module-mocking`          | `@zacharytamas/splint/no-module-mocking`          | `anti-slop/no-module-mocking`          |      1 | Enclosing, Callers, Callees                            | `vi.mock` / `jest.mock` module monkey-patching instead of DI/service layers                             |
+| `anti-slop/no-widen-then-assert`       | `@zacharytamas/splint/no-widen-then-assert`       | `anti-slop/no-widen-then-assert`       |      3 | Enclosing, Callers, Callees, NearbyTypes, ImportCycles | Widening a local binding (`const u: unknown = x`) only to assert it later (`u as T`)                    |
 
 ---
 

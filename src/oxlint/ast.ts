@@ -7,6 +7,7 @@ export interface AstNode {
 export interface IdentifierNode extends AstNode {
   readonly type: "Identifier"
   readonly name: string
+  readonly typeAnnotation?: TSTypeAnnotationNode | null | undefined
 }
 
 export interface PrivateIdentifierNode extends AstNode {
@@ -60,6 +61,16 @@ export interface TSSatisfiesExpressionNode extends AstNode {
 export interface TSTypeAnnotationNode extends AstNode {
   readonly type: "TSTypeAnnotation"
   readonly typeAnnotation: AstNode
+}
+
+export interface TSParenthesizedTypeNode extends AstNode {
+  readonly type: "TSParenthesizedType"
+  readonly typeAnnotation: AstNode
+}
+
+export interface CatchClauseNode extends AstNode {
+  readonly type: "CatchClause"
+  readonly param?: AstNode | null | undefined
 }
 
 export interface TSTypeParameterInstantiationNode extends AstNode {
@@ -139,6 +150,7 @@ export interface VariableDeclaratorNode extends AstNode {
 export interface VariableDeclarationNode extends AstNode {
   readonly type: "VariableDeclaration"
   readonly declarations: ReadonlyArray<VariableDeclaratorNode>
+  readonly declare?: boolean | undefined
 }
 
 export interface ExportSpecifierNode extends AstNode {
@@ -169,6 +181,24 @@ export interface RuleContext {
 
 export interface RuleVisitor {
   readonly Program?: (node: ProgramNode) => void
+  readonly "Program:exit"?: (node: ProgramNode) => void
+  readonly FunctionDeclaration?: (node: FunctionLikeNode) => void
+  readonly "FunctionDeclaration:exit"?: (node: FunctionLikeNode) => void
+  readonly FunctionExpression?: (node: FunctionLikeNode) => void
+  readonly "FunctionExpression:exit"?: (node: FunctionLikeNode) => void
+  readonly ArrowFunctionExpression?: (node: FunctionLikeNode) => void
+  readonly "ArrowFunctionExpression:exit"?: (node: FunctionLikeNode) => void
+  readonly BlockStatement?: (node: AstNode) => void
+  readonly "BlockStatement:exit"?: (node: AstNode) => void
+  readonly CatchClause?: (node: CatchClauseNode) => void
+  readonly "CatchClause:exit"?: (node: CatchClauseNode) => void
+  readonly ForStatement?: (node: AstNode) => void
+  readonly "ForStatement:exit"?: (node: AstNode) => void
+  readonly ForInStatement?: (node: AstNode) => void
+  readonly "ForInStatement:exit"?: (node: AstNode) => void
+  readonly ForOfStatement?: (node: AstNode) => void
+  readonly "ForOfStatement:exit"?: (node: AstNode) => void
+  readonly VariableDeclaration?: (node: VariableDeclarationNode) => void
   readonly TSAsExpression?: (node: TSAsExpressionNode) => void
   readonly TSTypeAssertion?: (node: TSTypeAssertionNode) => void
   readonly CallExpression?: (node: CallExpressionNode) => void
@@ -318,6 +348,23 @@ export const isTSTypeAnnotation = (
   node.type === "TSTypeAnnotation" &&
   Predicate.hasProperty(node, "typeAnnotation") &&
   isAstNode(node.typeAnnotation)
+
+export const isTSParenthesizedType = (
+  node: AstNode | null | undefined,
+): node is TSParenthesizedTypeNode =>
+  node !== null &&
+  node !== undefined &&
+  node.type === "TSParenthesizedType" &&
+  Predicate.hasProperty(node, "typeAnnotation") &&
+  isAstNode(node.typeAnnotation)
+
+export const unwrapTypeParens = (node: AstNode): AstNode => {
+  let current = node
+  while (isTSParenthesizedType(current)) {
+    current = current.typeAnnotation
+  }
+  return current
+}
 
 export const isFunctionLike = (node: AstNode | null | undefined): node is FunctionLikeNode =>
   node !== null &&

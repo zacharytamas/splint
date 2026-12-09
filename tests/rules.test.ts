@@ -197,4 +197,84 @@ describe("GritQL anti-slop rules", () => {
       }),
     ).pipe(Effect.provide(LiveBiomeLayer)),
   )
+
+  it.live(
+    "flags widen-then-assert bindings and new Biome native boundary rules via defaultAntiSlopConfigPath",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const path = yield* Path.Path
+          const biome = yield* BiomeService
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "splint-rule-widen-native-" })
+          const srcDir = path.join(dir, "src")
+          yield* fs.makeDirectory(srcDir, { recursive: true })
+          yield* makeTempBiomeConfig(dir)
+
+          yield* fs.writeFileString(
+            path.join(srcDir, "cases.ts"),
+            [
+              "interface Foo { readonly id: string }", // 1
+              "export function constWide(v: string): Foo {", // 2
+              "  const u: unknown = v", // 3
+              "  return u as Foo", // 4 FLAG widen-then-assert
+              "}", // 5
+              "export function letWide(v: string): Foo {", // 6
+              "  let u: unknown = v", // 7
+              "  return u as Foo", // 8 FLAG widen-then-assert
+              "}", // 9
+              "export function initWide(v: string): Foo {", // 10
+              "  const u = v as unknown", // 11
+              "  return u as Foo", // 12 FLAG widen-then-assert
+              "}", // 13
+              "export function paramAllowed(u: unknown): Foo {", // 14
+              "  return u as Foo", // 15 SKIP widen-then-assert
+              "}", // 16
+              "export function validatedNarrow(raw: string): string {", // 17
+              "  const u: unknown = JSON.parse(raw)", // 18
+              '  return typeof u === "string" ? u : ""', // 19 SKIP widen-then-assert
+              "}", // 20
+              "// @ts-ignore", // 21 FLAG noTsIgnore
+              'export const ignoredNum: number = "bad"', // 22
+              "export async function loopAwait(items: ReadonlyArray<string>): Promise<void> {", // 23
+              "  for (const item of items) {", // 24
+              "    await Promise.resolve(item)", // 25 FLAG noAwaitInLoops
+              "  }", // 26
+              "}", // 27
+              "export function uselessCatch(fn: () => string): string {", // 28
+              "  try {", // 29
+              "    return fn()", // 30
+              "  } catch (err) {", // 31
+              "    throw err", // 32 FLAG noUselessCatch
+              "  }", // 33
+              "}", // 34
+              "export function missingCause(fn: () => string): string {", // 35
+              "  try {", // 36
+              "    return fn()", // 37
+              "  } catch (_err) {", // 38
+              '    throw new Error("failed")', // 39 FLAG useErrorCause
+              "  }", // 40
+              "}", // 41
+            ].join("\n"),
+          )
+
+          const diagnostics = yield* biome.check(dir)
+          const widenLines = diagnostics
+            .filter((d) =>
+              d.message.includes(
+                "Avoid widening a binding and then asserting it to a narrower type",
+              ),
+            )
+            .map((d) => d.line)
+            .sort((a, b) => a - b)
+          assert.deepStrictEqual(widenLines, [4, 8, 12])
+
+          const categories = new Set(diagnostics.map((d) => d.category))
+          assert.isTrue(categories.has("lint/suspicious/noTsIgnore"))
+          assert.isTrue(categories.has("lint/performance/noAwaitInLoops"))
+          assert.isTrue(categories.has("lint/complexity/noUselessCatch"))
+          assert.isTrue(categories.has("lint/style/useErrorCause"))
+        }),
+      ).pipe(Effect.provide(LiveBiomeLayer)),
+  )
 })

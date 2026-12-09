@@ -27,7 +27,7 @@ const decodeOxlintAntiSlopConfig = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OxlintAntiSlopConfigSchema),
 )
 
-type ParityRule = "no-try-catch-in-effect-gen" | "no-unknown-returns"
+type ParityRule = "no-try-catch-in-effect-gen" | "no-unknown-returns" | "no-widen-then-assert"
 
 type ParityHit = {
   readonly file: string
@@ -35,7 +35,11 @@ type ParityHit = {
   readonly line: number
 }
 
-const FIXTURE_FILES = ["try-catch-effect.ts", "unknown-returns-fields.ts"] as const
+const FIXTURE_FILES = [
+  "try-catch-effect.ts",
+  "unknown-returns-fields.ts",
+  "widen-then-assert.ts",
+] as const
 
 const EXPECTED_HITS: ReadonlyArray<ParityHit> = [
   // Historical gap #7 / unnamed Effect.fn (#8): raw try/catch must flag; Effect.try thunk must not.
@@ -45,6 +49,20 @@ const EXPECTED_HITS: ReadonlyArray<ParityHit> = [
   // Historical gap #6: public field + method flag; private/protected/# skip.
   { file: "unknown-returns-fields.ts", rule: "no-unknown-returns", line: 2 },
   { file: "unknown-returns-fields.ts", rule: "no-unknown-returns", line: 6 },
+  // Widened local bindings later narrowed via assertion must flag; params/shadows/validated narrowing skip.
+  { file: "widen-then-assert.ts", rule: "no-widen-then-assert", line: 5 },
+  { file: "widen-then-assert.ts", rule: "no-widen-then-assert", line: 10 },
+  { file: "widen-then-assert.ts", rule: "no-widen-then-assert", line: 15 },
+  { file: "widen-then-assert.ts", rule: "no-widen-then-assert", line: 20 },
+  { file: "widen-then-assert.ts", rule: "no-widen-then-assert", line: 26 },
+  { file: "widen-then-assert.ts", rule: "no-widen-then-assert", line: 33 },
+  { file: "widen-then-assert.ts", rule: "no-widen-then-assert", line: 37 },
+  { file: "widen-then-assert.ts", rule: "no-widen-then-assert", line: 40 },
+  { file: "widen-then-assert.ts", rule: "no-widen-then-assert", line: 44 },
+  { file: "widen-then-assert.ts", rule: "no-widen-then-assert", line: 49 },
+  { file: "widen-then-assert.ts", rule: "no-widen-then-assert", line: 55 },
+  { file: "widen-then-assert.ts", rule: "no-widen-then-assert", line: 62 },
+  { file: "widen-then-assert.ts", rule: "no-widen-then-assert", line: 72 },
 ]
 
 const sortHits = (hits: ReadonlyArray<ParityHit>): ReadonlyArray<ParityHit> =>
@@ -67,6 +85,9 @@ const ruleFromBiomeMessage = (message: string): ParityRule | null => {
   if (message.includes("exposes `unknown` to its caller")) {
     return "no-unknown-returns"
   }
+  if (message.includes("Avoid widening a binding and then asserting it to a narrower type")) {
+    return "no-widen-then-assert"
+  }
   return null
 }
 
@@ -77,6 +98,9 @@ const ruleFromOxlintCode = (code: string | null | undefined): ParityRule | null 
   }
   if (normalized === "anti-slop/no-unknown-returns") {
     return "no-unknown-returns"
+  }
+  if (normalized === "anti-slop/no-widen-then-assert") {
+    return "no-widen-then-assert"
   }
   return null
 }
@@ -107,6 +131,7 @@ const stageParityWorkspace = Effect.fn("antiSlopParity.stageWorkspace")(function
         plugins: [
           path.join(gritRulesDir, "no-try-catch-in-effect-gen.grit"),
           path.join(gritRulesDir, "no-unknown-returns.grit"),
+          path.join(gritRulesDir, "no-widen-then-assert.grit"),
         ],
         formatter: { enabled: false },
         linter: { enabled: true, rules: { preset: "none" } },
@@ -125,6 +150,7 @@ const stageParityWorkspace = Effect.fn("antiSlopParity.stageWorkspace")(function
         rules: {
           "anti-slop/no-try-catch-in-effect-gen": "error",
           "anti-slop/no-unknown-returns": "error",
+          "anti-slop/no-widen-then-assert": "error",
         },
       },
       null,

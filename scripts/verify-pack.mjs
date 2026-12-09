@@ -366,7 +366,7 @@ const main = () => {
         'assert.equal(typeof root.presets?.antiSlop, "function")',
         'assert.equal(antiSlopPlugin.meta.name, "anti-slop")',
         "assert.equal(pluginDefault, antiSlopPlugin)",
-        "assert.ok(Object.keys(antiSlopPlugin.rules).length >= 5)",
+        "assert.ok(Object.keys(antiSlopPlugin.rules).length >= 6)",
         "const cfg = oxlintConfigs.antiSlop({ typeAware: true })",
         "assert.equal(cfg.options?.typeAware, true)",
         "assert.equal(biomeManifest.version, 1)",

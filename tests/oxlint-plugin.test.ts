@@ -5,6 +5,7 @@ import { type DiagnosticInput, planDiagnostic, resolveHandlers } from "../src/ha
 import type {
   AstNode,
   CallExpressionNode,
+  CatchClauseNode,
   ChainExpressionNode,
   ClassLikeNode,
   ExportNamedDeclarationNode,
@@ -34,6 +35,7 @@ import {
   noModuleMockingRule,
   noTryCatchInEffectGenRule,
   noUnknownReturnsRule,
+  noWidenThenAssertRule,
 } from "../src/oxlint/plugin.js"
 import { presets } from "../src/presets/antiSlop.js"
 import { parseOxlintReportJson } from "../src/services/OxlintService.js"
@@ -202,7 +204,7 @@ const classDecl = (name: string, members: ReadonlyArray<AstNode>): ClassLikeNode
 })
 
 describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
-  it.effect("exports the 5 core anti-slop rules under the anti-slop plugin namespace", () =>
+  it.effect("exports the 6 core anti-slop rules under the anti-slop plugin namespace", () =>
     Effect.sync(() => {
       assert.strictEqual(antiSlopPlugin.meta.name, "anti-slop")
       assert.deepStrictEqual(Object.keys(antiSlopPlugin.rules).sort(), [
@@ -211,6 +213,7 @@ describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
         "no-module-mocking",
         "no-try-catch-in-effect-gen",
         "no-unknown-returns",
+        "no-widen-then-assert",
       ])
     }),
   )
@@ -423,6 +426,108 @@ describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
       }),
   )
 
+  it.effect(
+    "flags widened bindings followed by narrower assertions while skipping params, shadows, and ambient declares",
+    () =>
+      Effect.sync(() => {
+        const { context, messages } = createCollector()
+        const visitor = noWidenThenAssertRule.create(context)
+        const fooType = typeRef(id("Foo"))
+        const objectType: AstNode = { type: "TSObjectKeyword" }
+        const anyType: AstNode = { type: "TSAnyKeyword" }
+        const typedDecl = (
+          name: string,
+          ann: AstNode | null,
+          init: AstNode | null,
+          declare?: boolean,
+        ): VariableDeclarationNode => {
+          const declaratorId: IdentifierNode =
+            ann !== null ? { type: "Identifier", name, typeAnnotation: returnType(ann) } : id(name)
+          return {
+            type: "VariableDeclaration",
+            declare,
+            declarations: [
+              {
+                type: "VariableDeclarator",
+                id: declaratorId,
+                init,
+              },
+            ],
+          }
+        }
+
+        const programNode: ProgramNode = { type: "Program", body: [] }
+        const blockNode: AstNode = { type: "BlockStatement" }
+        const forOfNode: AstNode = { type: "ForOfStatement" }
+        const fnA = fnDecl("fnA", returnType(fooType))
+        const fnB = fnDecl("fnB", returnType(fooType))
+        const arrowInner = arrowFn(returnType(fooType))
+        const catchClauseShadow: CatchClauseNode = { type: "CatchClause", param: id("u") }
+
+        visitor.Program?.(programNode)
+
+        // 1. Module-scope widened const -> FLAG
+        visitor.VariableDeclaration?.(typedDecl("topWide", unknownType, id("raw")))
+        visitor.TSAsExpression?.(asExpr(id("topWide"), fooType))
+
+        // 2. Ambient `declare const` -> SKIP
+        visitor.VariableDeclaration?.(typedDecl("ambientWide", unknownType, null, true))
+        visitor.TSAsExpression?.(asExpr(id("ambientWide"), fooType))
+
+        // 3. Function with `const u: unknown = x; return u as Foo`, `let u = x as unknown`, and `<Foo>u` -> FLAG 3
+        visitor.FunctionDeclaration?.(fnA)
+        visitor.VariableDeclaration?.(typedDecl("u", unknownType, id("x")))
+        visitor.TSAsExpression?.(asExpr(id("u"), fooType))
+        visitor.TSTypeAssertion?.(angleCast(fooType, id("u")))
+        visitor.VariableDeclaration?.(typedDecl("w", null, asExpr(id("x"), unknownType)))
+        visitor.TSAsExpression?.(asExpr(id("w"), fooType))
+        // `as unknown` and `as const` and same broad `object` -> SKIP
+        visitor.TSAsExpression?.(asExpr(id("u"), unknownType))
+        visitor.TSAsExpression?.(asExpr(id("u"), typeRef(id("const"))))
+        visitor.VariableDeclaration?.(typedDecl("obj", objectType, id("x")))
+        visitor.TSAsExpression?.(asExpr(id("obj"), objectType))
+        // Inner block shadow with non-widened binding -> SKIP
+        visitor.BlockStatement?.(blockNode)
+        visitor.VariableDeclaration?.(typedDecl("u", null, id("concrete")))
+        visitor.TSAsExpression?.(asExpr(id("u"), fooType))
+        visitor["BlockStatement:exit"]?.(blockNode)
+        // Catch parameter shadow -> SKIP
+        visitor.CatchClause?.(catchClauseShadow)
+        visitor.TSAsExpression?.(asExpr(id("u"), fooType))
+        visitor["CatchClause:exit"]?.(catchClauseShadow)
+        // For-of binding shadow -> SKIP
+        visitor.ForOfStatement?.(forOfNode)
+        visitor.VariableDeclaration?.(typedDecl("u", null, null))
+        visitor.TSAsExpression?.(asExpr(id("u"), fooType))
+        visitor["ForOfStatement:exit"]?.(forOfNode)
+        // Inner arrow function does NOT inherit outer widened binding -> SKIP
+        visitor.ArrowFunctionExpression?.(arrowInner)
+        visitor.TSAsExpression?.(asExpr(id("u"), fooType))
+        visitor["ArrowFunctionExpression:exit"]?.(arrowInner)
+        // Outer function `u` still flagged inside nested block when NOT shadowed -> FLAG
+        visitor.BlockStatement?.(blockNode)
+        visitor.TSAsExpression?.(asExpr(id("u"), fooType))
+        visitor["BlockStatement:exit"]?.(blockNode)
+        visitor["FunctionDeclaration:exit"]?.(fnA)
+
+        // 4. Separate function referencing parameter `topWide` (shadowing module binding? param not tracked, wait: new function boundary stops lookup) -> SKIP
+        visitor.FunctionDeclaration?.(fnB)
+        visitor.TSAsExpression?.(asExpr(id("u"), fooType))
+        visitor.VariableDeclaration?.(typedDecl("anyVal", anyType, id("raw")))
+        visitor.TSAsExpression?.(asExpr(paren(id("anyVal")), fooType))
+        visitor["FunctionDeclaration:exit"]?.(fnB)
+
+        visitor["Program:exit"]?.(programNode)
+
+        assert.strictEqual(messages.length, 6)
+        assert.isTrue(
+          messages.every((m) =>
+            m.includes("Avoid widening a binding and then asserting it to a narrower type"),
+          ),
+        )
+      }),
+  )
+
   it.effect("keeps tools/oxlint/*.json presets in exact parity with oxlintConfigs helpers", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
@@ -442,7 +547,22 @@ describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
       assert.deepStrictEqual(boundaryJson, oxlintConfigs.typescriptBoundary())
       assert.deepStrictEqual(typeAwareJson, oxlintConfigs.typeAware())
       assert.deepStrictEqual(antiSlopJson, oxlintConfigs.antiSlop())
+      assert.deepStrictEqual(boundaryJson.plugins, ["eslint", "typescript"])
       assert.deepStrictEqual(antiSlopJson.jsPlugins, [OXLINT_ANTI_SLOP_PLUGIN_SPECIFIER])
+
+      assert.strictEqual(boundaryJson.rules["typescript/ban-ts-comment"], "error")
+      assert.strictEqual(boundaryJson.rules["eslint/preserve-caught-error"], "error")
+      assert.strictEqual(boundaryJson.rules["eslint/no-await-in-loop"], "error")
+      assert.strictEqual(boundaryJson.rules["eslint/no-useless-catch"], "error")
+
+      assert.strictEqual(typeAwareJson.rules["typescript/no-unnecessary-type-parameters"], "error")
+      assert.strictEqual(typeAwareJson.rules["typescript/no-base-to-string"], "error")
+      assert.strictEqual(typeAwareJson.rules["typescript/restrict-template-expressions"], "error")
+      assert.strictEqual(
+        typeAwareJson.rules["typescript/use-unknown-in-catch-callback-variable"],
+        "error",
+      )
+      assert.strictEqual(antiSlopJson.rules["anti-slop/no-widen-then-assert"], "error")
 
       // Verify compile-time assignability to Oxlint's mutable, literal-constrained `OxlintConfig` contract
       interface OxlintDefineConfigContract {
@@ -508,13 +628,21 @@ describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
               filename: "src/cases.ts",
               labels: [{ span: { offset: 708, length: 47, line: 18, column: 3 } }],
             },
+            {
+              message:
+                "Avoid widening a binding and then asserting it to a narrower type. Keep the concrete type from initialization through use, or decode untrusted input once with a runtime schema.",
+              code: "anti-slop(no-widen-then-assert)",
+              severity: "error",
+              filename: "src/cases.ts",
+              labels: [{ span: { offset: 820, length: 8, line: 24, column: 10 } }],
+            },
           ],
           number_of_files: 1,
           number_of_rules: 106,
         })
 
         const parsed = yield* parseOxlintReportJson(realPluginJson, "/repo")
-        assert.strictEqual(parsed.length, 5)
+        assert.strictEqual(parsed.length, 6)
 
         const handlers = resolveHandlers({ presets: [presets.antiSlop()] })
         const matchedIds: Array<string> = []
@@ -551,6 +679,7 @@ describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
           "anti-slop/no-module-mocking",
           "anti-slop/no-try-catch-in-effect-gen",
           "anti-slop/no-unknown-returns",
+          "anti-slop/no-widen-then-assert",
         ])
       }).pipe(Effect.provide(NodeServices.layer)),
   )

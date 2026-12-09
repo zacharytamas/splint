@@ -28,12 +28,18 @@ import {
   unwrapExportValueWrappers,
   unwrapParens,
   unwrapParensAndChain,
+  unwrapTypeParens,
+  type VariableDeclaratorNode,
 } from "./ast.js"
 
-const isConstTypeAnnotation = (typeNode: AstNode): boolean =>
-  isTSTypeReference(typeNode) &&
-  isIdentifier(typeNode.typeName) &&
-  typeNode.typeName.name === "const"
+const isConstTypeAnnotation = (typeNode: AstNode): boolean => {
+  const unwrapped = unwrapTypeParens(typeNode)
+  return (
+    isTSTypeReference(unwrapped) &&
+    isIdentifier(unwrapped.typeName) &&
+    unwrapped.typeName.name === "const"
+  )
+}
 
 const isUnknownTypeAnnotation = (typeNode: AstNode): boolean => typeNode.type === "TSUnknownKeyword"
 
@@ -427,6 +433,186 @@ export const noUnknownReturnsRule: LintRuleModule = {
   }),
 }
 
+type BroadTypeKind =
+  | "unknown"
+  | "any"
+  | "object"
+  | "record-unknown"
+  | "record-any"
+  | "readonly-record-unknown"
+  | "readonly-record-any"
+
+const classifyBroadType = (typeNode: AstNode): BroadTypeKind | null => {
+  const unwrapped = unwrapTypeParens(typeNode)
+  if (unwrapped.type === "TSUnknownKeyword") {
+    return "unknown"
+  }
+  if (unwrapped.type === "TSAnyKeyword") {
+    return "any"
+  }
+  if (unwrapped.type === "TSObjectKeyword") {
+    return "object"
+  }
+  if (isTSTypeReference(unwrapped) && isIdentifier(unwrapped.typeName)) {
+    const typeArgs = getTypeArguments(unwrapped)
+    if (unwrapped.typeName.name === "Record" && typeArgs.length === 2) {
+      const valArg = typeArgs[1]
+      if (valArg !== undefined) {
+        const val = unwrapTypeParens(valArg)
+        if (val.type === "TSUnknownKeyword") {
+          return "record-unknown"
+        }
+        if (val.type === "TSAnyKeyword") {
+          return "record-any"
+        }
+      }
+    }
+    if (unwrapped.typeName.name === "Readonly" && typeArgs.length === 1) {
+      const innerArg = typeArgs[0]
+      if (innerArg !== undefined) {
+        const inner = classifyBroadType(innerArg)
+        if (inner === "record-unknown") {
+          return "readonly-record-unknown"
+        }
+        if (inner === "record-any") {
+          return "readonly-record-any"
+        }
+      }
+    }
+  }
+  return null
+}
+
+const getDeclaratorBroadKind = (decl: VariableDeclaratorNode): BroadTypeKind | null => {
+  if (!isIdentifier(decl.id)) {
+    return null
+  }
+  if (isTSTypeAnnotation(decl.id.typeAnnotation)) {
+    const kind = classifyBroadType(decl.id.typeAnnotation.typeAnnotation)
+    if (kind !== null) {
+      return kind
+    }
+  }
+  if (decl.init !== null && isAstNode(decl.init)) {
+    const init = unwrapParens(decl.init)
+    if (isTypeCastExpression(init)) {
+      return classifyBroadType(init.typeAnnotation)
+    }
+  }
+  return null
+}
+
+const WIDEN_THEN_ASSERT_MESSAGE =
+  "Avoid widening a binding and then asserting it to a narrower type. Keep the concrete type from initialization through use, or decode untrusted input once with a runtime schema."
+
+interface LexicalScope {
+  readonly isFunctionBoundary: boolean
+  readonly bindings: Map<string, BroadTypeKind | null>
+}
+
+export const noWidenThenAssertRule: LintRuleModule = {
+  meta: {
+    type: "problem",
+    docs: {
+      description:
+        "Disallow widening a binding (`const u: unknown = expr`) and later asserting it to a narrower type (`u as T`).",
+    },
+    schema: [],
+  },
+  create: (context) => {
+    const scopes: Array<LexicalScope> = []
+    const pushScope = (isFunctionBoundary: boolean): void => {
+      scopes.push({ isFunctionBoundary, bindings: new Map() })
+    }
+    const popScope = (): void => {
+      scopes.pop()
+    }
+    const setBinding = (name: string, kind: BroadTypeKind | null): void => {
+      const current = scopes[scopes.length - 1]
+      if (current !== undefined) {
+        current.bindings.set(name, kind)
+      }
+    }
+    const lookupWidened = (name: string): BroadTypeKind | null => {
+      for (let i = scopes.length - 1; i >= 0; i -= 1) {
+        const scope = scopes[i]
+        if (scope === undefined) {
+          continue
+        }
+        if (scope.bindings.has(name)) {
+          return scope.bindings.get(name) ?? null
+        }
+        if (scope.isFunctionBoundary) {
+          break
+        }
+      }
+      return null
+    }
+    const checkAssertion = (node: TypeCastExpressionNode): void => {
+      const expr = unwrapParens(node.expression)
+      if (!isIdentifier(expr)) {
+        return
+      }
+      if (isConstTypeAnnotation(node.typeAnnotation)) {
+        return
+      }
+      const targetKind = classifyBroadType(node.typeAnnotation)
+      if (targetKind === "unknown" || targetKind === "any") {
+        return
+      }
+      const wideKind = lookupWidened(expr.name)
+      if (wideKind === null) {
+        return
+      }
+      if (targetKind !== null && targetKind === wideKind) {
+        return
+      }
+      context.report({
+        node,
+        message: WIDEN_THEN_ASSERT_MESSAGE,
+      })
+    }
+
+    return {
+      Program: () => pushScope(true),
+      "Program:exit": popScope,
+      FunctionDeclaration: () => pushScope(true),
+      "FunctionDeclaration:exit": popScope,
+      FunctionExpression: () => pushScope(true),
+      "FunctionExpression:exit": popScope,
+      ArrowFunctionExpression: () => pushScope(true),
+      "ArrowFunctionExpression:exit": popScope,
+      BlockStatement: () => pushScope(false),
+      "BlockStatement:exit": popScope,
+      CatchClause: (node) => {
+        pushScope(false)
+        if (isAstNode(node.param) && isIdentifier(node.param)) {
+          setBinding(node.param.name, null)
+        }
+      },
+      "CatchClause:exit": popScope,
+      ForStatement: () => pushScope(false),
+      "ForStatement:exit": popScope,
+      ForInStatement: () => pushScope(false),
+      "ForInStatement:exit": popScope,
+      ForOfStatement: () => pushScope(false),
+      "ForOfStatement:exit": popScope,
+      VariableDeclaration: (node) => {
+        if (node.declare === true) {
+          return
+        }
+        for (const decl of node.declarations) {
+          if (isIdentifier(decl.id)) {
+            setBinding(decl.id.name, getDeclaratorBroadKind(decl))
+          }
+        }
+      },
+      TSAsExpression: checkAssertion,
+      TSTypeAssertion: checkAssertion,
+    }
+  },
+}
+
 export const antiSlopPlugin: LintPluginModule = {
   meta: {
     name: "anti-slop",
@@ -437,6 +623,7 @@ export const antiSlopPlugin: LintPluginModule = {
     "no-module-mocking": noModuleMockingRule,
     "no-try-catch-in-effect-gen": noTryCatchInEffectGenRule,
     "no-unknown-returns": noUnknownReturnsRule,
+    "no-widen-then-assert": noWidenThenAssertRule,
   },
 }
 

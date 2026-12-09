@@ -5,19 +5,25 @@
     "rules": {
       "complexity": {
         "noBannedTypes": "error",
+        "noUselessCatch": "error",
         "noUselessTypeConstraint": "error"
       },
       "nursery": {
         "noMisleadingReturnType": "error",
         "noUnsafeTypeAssertion": "error"
       },
+      "performance": {
+        "noAwaitInLoops": "error"
+      },
       "style": {
         "noNonNullAssertion": "error",
         "useAsConstAssertion": "error",
+        "useErrorCause": "error",
         "useReduceTypeParameter": "error"
       },
       "suspicious": {
-        "noExplicitAny": "error"
+        "noExplicitAny": "error",
+        "noTsIgnore": "error"
       }
     }
   }
