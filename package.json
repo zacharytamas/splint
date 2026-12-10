@@ -1,6 +1,6 @@
 {
   "name": "@zacharytamas/splint",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Automatically tell coding agents how to heal your code. Turns Biome & Oxlint errors into repair packets.",
   "license": "MIT",
   "author": "zacharytamas",
