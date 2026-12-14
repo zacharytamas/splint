@@ -11,14 +11,23 @@ pattern unparen_expr($inner) {
   }
 }
 
-pattern type_cast($ty, $expression) {
+pattern type_cast_node($ty, $expression) {
   or {
-    TsAsExpression(expression=unparen_expr($expression), ty=$ty),
-    TsTypeAssertionExpression(expression=unparen_expr($expression), ty=$ty)
+    TsAsExpression(expression=$expression, ty=$ty),
+    TsTypeAssertionExpression(expression=$expression, ty=$ty)
   }
 }
 
-type_cast($outer, type_cast($inner, $value)) as $chain where {
+or {
+  TsAsExpression(
+    expression=unparen_expr(type_cast_node($inner, $value)),
+    ty=$outer
+  ),
+  TsTypeAssertionExpression(
+    expression=unparen_expr(type_cast_node($inner, $value)),
+    ty=$outer
+  )
+} where {
   not $inner <: r"^const$",
   not $outer <: r"^const$",
   register_diagnostic(

@@ -39,7 +39,8 @@ describe("GritQL anti-slop rules", () => {
             "export const angle = (v: unknown) => <number><unknown>v", // 3 FLAG (TSTypeAssertion)
             "export const mixedAsOuter = (v: unknown) => (<unknown>v) as number", // 4 FLAG
             "export const mixedAngleOuter = (v: unknown) => <number>(v as unknown)", // 5 FLAG
-            'export const constSafe = () => ("ok" as const) as string', // 6 SKIP
+            "export const deepParens = (v: unknown) => ((((v)))) as unknown as number", // 6 FLAG
+            'export const constSafe = () => ("ok" as const) as string', // 7 SKIP
           ].join("\n"),
         )
 
@@ -49,7 +50,7 @@ describe("GritQL anti-slop rules", () => {
           .map((d) => d.line)
           .sort((a, b) => a - b)
 
-        assert.deepStrictEqual(chainedLines, [1, 2, 3, 4, 5])
+        assert.deepStrictEqual(chainedLines, [1, 2, 3, 4, 5, 6])
       }),
     ).pipe(Effect.provide(LiveBiomeLayer)),
   )
