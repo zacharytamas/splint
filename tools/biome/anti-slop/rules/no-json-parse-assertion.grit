@@ -1,9 +1,30 @@
 language js(typescript)
 
+pattern unparen_expr($inner) {
+  or {
+    JsParenthesizedExpression(expression=JsParenthesizedExpression(expression=JsParenthesizedExpression(expression=$inner))),
+    JsParenthesizedExpression(expression=JsParenthesizedExpression(expression=$inner)),
+    JsParenthesizedExpression(expression=$inner),
+    $inner
+  } where {
+    not $inner <: JsParenthesizedExpression()
+  }
+}
+
 or {
-  `JSON.parse($input) as $target`,
-  `(JSON.parse($input)) as $target`
+  TsAsExpression(
+    expression=unparen_expr(`JSON.parse($input)`),
+    ty=$target
+  ),
+  TsTypeAssertionExpression(
+    expression=unparen_expr(`JSON.parse($input)`),
+    ty=$target
+  )
 } as $assertion where {
   not $target <: r"^(?:const|unknown)$",
-  register_diagnostic(span=$assertion, message="Avoid asserting `JSON.parse(...)` directly. Decode JSON payloads with Effect `Schema.decodeUnknownEffect` and `Schema.fromJsonString` so malformed input becomes a typed error.", severity="error")
+  register_diagnostic(
+    span=$assertion,
+    message="Avoid asserting `JSON.parse(...)` directly. Decode JSON payloads with Effect `Schema.decodeUnknownEffect` and `Schema.fromJsonString` so malformed input becomes a typed error.",
+    severity="error"
+  )
 }
