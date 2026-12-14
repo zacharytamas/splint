@@ -68,6 +68,7 @@ const OXLINT_ALIAS_RULES = new Set([
 
 /** Handler oxlint matches that are intentionally not enabled in any shareable oxlintConfigs.* builder. */
 const OXLINT_HANDLER_MATCH_NOT_SHIPPED = new Set(["typescript/explicit-module-boundary-types"])
+
 const BiomePresetSchema = Schema.Struct({
   plugins: Schema.optional(Schema.Array(Schema.String)),
   linter: Schema.optional(
@@ -163,6 +164,61 @@ const sharedHandlers = (
     })
     .filter((handler) => handler.biome.length > 0 && handler.oxlint.length > 0)
 
+const assertBiomeOnlyHandlersEnabled = (
+  handlers: ReadonlyArray<DiagnosticHandler>,
+  biomeRules: ReadonlySet<string>,
+  label: string,
+): void => {
+  for (const handler of handlers) {
+    if (!BIOME_ONLY_HANDLER_IDS.has(handler.id)) {
+      continue
+    }
+    for (const biomeRule of stringMatches(handler.match).filter(isBiomeCategory)) {
+      assert.isTrue(
+        biomeRules.has(biomeRule),
+        `${label} biome-only ${handler.id} missing Biome rule ${biomeRule}`,
+      )
+    }
+  }
+}
+
+const assertOxlintOnlyHandlersEnabled = (
+  handlers: ReadonlyArray<DiagnosticHandler>,
+  oxlintBase: ReadonlySet<string>,
+  oxlintTypeAware: ReadonlySet<string>,
+  label: string,
+): void => {
+  for (const handler of handlers) {
+    if (!OXLINT_ONLY_HANDLER_IDS.has(handler.id)) {
+      continue
+    }
+    const matches = stringMatches(handler.match)
+    assert.isTrue(
+      matches.every((id) => !isBiomeCategory(id)),
+      `${label} ${handler.id} is allowlisted Oxlint-only but has Biome matches`,
+    )
+    for (const oxlintRule of matches) {
+      if (OXLINT_ALIAS_RULES.has(oxlintRule) || OXLINT_HANDLER_MATCH_NOT_SHIPPED.has(oxlintRule)) {
+        continue
+      }
+      const enabled =
+        oxlintBase.has(oxlintRule) ||
+        (OXLINT_TYPE_AWARE_ONLY_RULES.has(oxlintRule) && oxlintTypeAware.has(oxlintRule))
+      assert.isTrue(enabled, `${label} oxlint-only ${handler.id} missing Oxlint rule ${oxlintRule}`)
+    }
+  }
+}
+
+const assertConfigRulesClaimed = (
+  handlers: ReadonlyArray<DiagnosticHandler>,
+  rules: ReadonlySet<string>,
+  label: string,
+): void => {
+  for (const rule of rules) {
+    assert.isTrue(handlerClaims(handlers, rule), `${label} rule ${rule} has no handler match`)
+  }
+}
+
 describe("Biome ↔ Oxlint preset parity matrix", () => {
   it.effect("keeps architecture shared handlers enabled on both linters", () =>
     Effect.gen(function* () {
@@ -179,15 +235,12 @@ describe("Biome ↔ Oxlint preset parity matrix", () => {
       const oxlintTypeAware = new Set(
         Object.keys(oxlintConfigs.architecture({ typeAware: true }).rules),
       )
+      const handlers = presets.architecture().handlers
 
       for (const handler of sharedHandlers(presets.architecture())) {
         if (BIOME_ONLY_HANDLER_IDS.has(handler.id)) {
-          for (const biomeRule of handler.biome) {
-            assert.isTrue(biome.has(biomeRule), `${handler.id} missing Biome rule ${biomeRule}`)
-          }
           continue
         }
-
         for (const biomeRule of handler.biome) {
           assert.isTrue(biome.has(biomeRule), `${handler.id} missing Biome rule ${biomeRule}`)
         }
@@ -202,18 +255,10 @@ describe("Biome ↔ Oxlint preset parity matrix", () => {
         }
       }
 
-      for (const biomeRule of biome) {
-        assert.isTrue(
-          handlerClaims(presets.architecture().handlers, biomeRule),
-          `architecture Biome rule ${biomeRule} has no handler match`,
-        )
-      }
-      for (const oxlintRule of oxlintBase) {
-        assert.isTrue(
-          handlerClaims(presets.architecture().handlers, oxlintRule),
-          `architecture Oxlint rule ${oxlintRule} has no handler match`,
-        )
-      }
+      assertBiomeOnlyHandlersEnabled(handlers, biome, "architecture")
+      assertConfigRulesClaimed(handlers, biome, "architecture Biome")
+      assertConfigRulesClaimed(handlers, oxlintBase, "architecture Oxlint")
+      assertConfigRulesClaimed(handlers, oxlintTypeAware, "architecture Oxlint typeAware")
     }).pipe(Effect.provide(NodeServices.layer)),
   )
 
@@ -227,6 +272,7 @@ describe("Biome ↔ Oxlint preset parity matrix", () => {
         ),
       )
       const oxlintRules = new Set(Object.keys(oxlintConfigs.react().rules))
+      const handlers = presets.react().handlers
 
       for (const handler of sharedHandlers(presets.react())) {
         for (const biomeRule of handler.biome) {
@@ -243,34 +289,9 @@ describe("Biome ↔ Oxlint preset parity matrix", () => {
         }
       }
 
-      for (const handler of presets.react().handlers) {
-        if (OXLINT_ONLY_HANDLER_IDS.has(handler.id)) {
-          const matches = stringMatches(handler.match)
-          assert.isTrue(
-            matches.every((id) => !isBiomeCategory(id)),
-            `${handler.id} is allowlisted Oxlint-only but has Biome matches`,
-          )
-          for (const oxlintRule of matches) {
-            assert.isTrue(
-              oxlintRules.has(oxlintRule),
-              `${handler.id} missing Oxlint rule ${oxlintRule}`,
-            )
-          }
-        }
-      }
-
-      for (const biomeRule of biome) {
-        assert.isTrue(
-          handlerClaims(presets.react().handlers, biomeRule),
-          `react Biome rule ${biomeRule} has no handler match`,
-        )
-      }
-      for (const oxlintRule of oxlintRules) {
-        assert.isTrue(
-          handlerClaims(presets.react().handlers, oxlintRule),
-          `react Oxlint rule ${oxlintRule} has no handler match`,
-        )
-      }
+      assertOxlintOnlyHandlersEnabled(handlers, oxlintRules, oxlintRules, "react")
+      assertConfigRulesClaimed(handlers, biome, "react Biome")
+      assertConfigRulesClaimed(handlers, oxlintRules, "react Oxlint")
     }).pipe(Effect.provide(NodeServices.layer)),
   )
 
@@ -298,6 +319,10 @@ describe("Biome ↔ Oxlint preset parity matrix", () => {
       const oxlintBoundary = new Set(Object.keys(oxlintConfigs.typescriptBoundary().rules))
       const oxlintTypeAware = new Set(Object.keys(oxlintConfigs.typeAware().rules))
       const oxlintAntiSlop = new Set(Object.keys(oxlintConfigs.antiSlop().rules))
+      const handlers = presets.typescriptBoundary().handlers
+
+      // anti-slop's Biome native rules must stay a copy of typescript-boundary (plus plugins).
+      assert.deepStrictEqual(sorted(biomeAntiSlop), sorted(biomeBoundary))
 
       for (const handler of sharedHandlers(presets.typescriptBoundary())) {
         if (BIOME_ONLY_HANDLER_IDS.has(handler.id)) {
@@ -305,8 +330,8 @@ describe("Biome ↔ Oxlint preset parity matrix", () => {
         }
         for (const biomeRule of handler.biome) {
           assert.isTrue(
-            biomeBoundary.has(biomeRule) || biomeAntiSlop.has(biomeRule),
-            `${handler.id} missing Biome rule ${biomeRule}`,
+            biomeBoundary.has(biomeRule),
+            `${handler.id} missing Biome rule ${biomeRule} in typescript-boundary`,
           )
         }
         for (const oxlintRule of handler.oxlint) {
@@ -323,18 +348,16 @@ describe("Biome ↔ Oxlint preset parity matrix", () => {
         }
       }
 
-      for (const biomeRule of biomeBoundary) {
-        assert.isTrue(
-          handlerClaims(presets.typescriptBoundary().handlers, biomeRule),
-          `typescript-boundary Biome rule ${biomeRule} has no handler match`,
-        )
-      }
-      for (const oxlintRule of oxlintBoundary) {
-        assert.isTrue(
-          handlerClaims(presets.typescriptBoundary().handlers, oxlintRule),
-          `typescript-boundary Oxlint rule ${oxlintRule} has no handler match`,
-        )
-      }
+      assertBiomeOnlyHandlersEnabled(handlers, biomeBoundary, "typescript-boundary")
+      assertOxlintOnlyHandlersEnabled(
+        handlers,
+        oxlintBoundary,
+        oxlintTypeAware,
+        "typescript-boundary",
+      )
+      assertConfigRulesClaimed(handlers, biomeBoundary, "typescript-boundary Biome")
+      assertConfigRulesClaimed(handlers, oxlintBoundary, "typescript-boundary Oxlint")
+      assertConfigRulesClaimed(handlers, oxlintTypeAware, "typescript-boundary Oxlint typeAware")
 
       const coreFromManifest = sorted(manifest.plugins.presets["anti-slop"])
       const coreFromOxlint = sorted(
