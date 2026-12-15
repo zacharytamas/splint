@@ -42,10 +42,11 @@ const FIXTURE_FILES = [
 ] as const
 
 const EXPECTED_HITS: ReadonlyArray<ParityHit> = [
-  // Historical gap #7 / unnamed Effect.fn (#8): raw try/catch must flag; Effect.try thunk must not.
+  // Historical gap #7 / unnamed Effect.fn (#8) / Effect.fnUntraced: raw try/catch must flag; Effect.try thunk must not.
   { file: "try-catch-effect.ts", rule: "no-try-catch-in-effect-gen", line: 4 },
   { file: "try-catch-effect.ts", rule: "no-try-catch-in-effect-gen", line: 12 },
   { file: "try-catch-effect.ts", rule: "no-try-catch-in-effect-gen", line: 20 },
+  { file: "try-catch-effect.ts", rule: "no-try-catch-in-effect-gen", line: 28 },
   // Historical gap #6: public field + method flag; private/protected/# skip.
   { file: "unknown-returns-fields.ts", rule: "no-unknown-returns", line: 2 },
   { file: "unknown-returns-fields.ts", rule: "no-unknown-returns", line: 6 },

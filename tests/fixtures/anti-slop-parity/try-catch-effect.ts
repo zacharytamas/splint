@@ -24,6 +24,14 @@ export const inUnnamedFn = Effect.fn(function* () {
   }
 })
 
+export const inFnUntraced = Effect.fnUntraced(function* () {
+  try {
+    return 1
+  } catch {
+    return 2
+  }
+})
+
 export const nestedTryBoundary = Effect.gen(function* () {
   return yield* Effect.try(() => {
     try {

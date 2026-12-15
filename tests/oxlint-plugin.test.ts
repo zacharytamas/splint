@@ -317,10 +317,16 @@ describe("Oxlint / ESLint anti-slop JS plugin & shareable presets", () => {
         visitor.TryStatement?.(tryWithCatch)
         visitor["CallExpression:exit"]?.(unnamedFnCall)
 
+        // Inside Effect.fnUntraced(function* () {}) -> flagged
+        const fnUntracedCall = call(member(id("Effect"), id("fnUntraced")))
+        visitor.CallExpression?.(fnUntracedCall)
+        visitor.TryStatement?.(tryWithCatch)
+        visitor["CallExpression:exit"]?.(fnUntracedCall)
+
         // After exit -> ignored again
         visitor.TryStatement?.(tryWithCatch)
 
-        assert.strictEqual(messages.length, 3)
+        assert.strictEqual(messages.length, 4)
         assert.isTrue(
           messages.every((m) => m.includes("Avoid raw `try/catch` inside `Effect.gen`")),
         )
