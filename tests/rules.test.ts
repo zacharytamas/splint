@@ -20,7 +20,7 @@ const makeTempBiomeConfig = Effect.fn("rules.test.makeTempBiomeConfig")(function
 })
 
 describe("GritQL anti-slop rules", () => {
-  it.live("flags both parenthesized and unparenthesized chained type assertions", () =>
+  it.live("flags chained `as` and angle-bracket type assertions, including mixed forms", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
@@ -34,9 +34,13 @@ describe("GritQL anti-slop rules", () => {
         yield* fs.writeFileString(
           path.join(srcDir, "casts.ts"),
           [
-            "export const unparen = (v: unknown) => v as unknown as number",
-            "export const paren = (v: unknown) => (v as unknown) as number",
-            'export const constSafe = () => ("ok" as const) as string',
+            "export const unparen = (v: unknown) => v as unknown as number", // 1 FLAG
+            "export const paren = (v: unknown) => (v as unknown) as number", // 2 FLAG
+            "export const angle = (v: unknown) => <number><unknown>v", // 3 FLAG (TSTypeAssertion)
+            "export const mixedAsOuter = (v: unknown) => (<unknown>v) as number", // 4 FLAG
+            "export const mixedAngleOuter = (v: unknown) => <number>(v as unknown)", // 5 FLAG
+            "export const deepParens = (v: unknown) => ((((v)))) as unknown as number", // 6 FLAG
+            'export const constSafe = () => ("ok" as const) as string', // 7 SKIP
           ].join("\n"),
         )
 
@@ -46,7 +50,7 @@ describe("GritQL anti-slop rules", () => {
           .map((d) => d.line)
           .sort((a, b) => a - b)
 
-        assert.deepStrictEqual(chainedLines, [1, 2])
+        assert.deepStrictEqual(chainedLines, [1, 2, 3, 4, 5, 6])
       }),
     ).pipe(Effect.provide(LiveBiomeLayer)),
   )
@@ -130,7 +134,8 @@ describe("GritQL anti-slop rules", () => {
               "export const safeTryGeneric = (raw: string) => Effect.try<unknown, string>({ try: (): unknown => JSON.parse(raw), catch: String })", // 19 SKIP
               "export const safeJsonHardening = (raw: string) => JSON.parse(raw) as unknown", // 20 SKIP
               "export const unsafeJsonCast = (raw: string) => JSON.parse(raw) as { id: string }", // 21 FLAG json-parse
-              "void privateHelper", // 22
+              "export const unsafeJsonAngle = (raw: string) => <{ id: string }>JSON.parse(raw)", // 22 FLAG angle json-parse
+              "void privateHelper", // 23
             ].join("\n"),
           )
 
@@ -147,7 +152,7 @@ describe("GritQL anti-slop rules", () => {
             .map((d) => d.line)
             .sort((a, b) => a - b)
 
-          assert.deepStrictEqual(jsonParseLines, [21])
+          assert.deepStrictEqual(jsonParseLines, [21, 22])
         }),
       ).pipe(Effect.provide(LiveBiomeLayer)),
   )

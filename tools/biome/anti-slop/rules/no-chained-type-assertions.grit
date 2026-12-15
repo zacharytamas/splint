@@ -1,10 +1,38 @@
 language js(typescript)
 
+pattern unparen_expr($inner) {
+  or {
+    JsParenthesizedExpression(expression=JsParenthesizedExpression(expression=JsParenthesizedExpression(expression=$inner))),
+    JsParenthesizedExpression(expression=JsParenthesizedExpression(expression=$inner)),
+    JsParenthesizedExpression(expression=$inner),
+    $inner
+  } where {
+    not $inner <: JsParenthesizedExpression()
+  }
+}
+
+pattern type_cast_node($ty, $expression) {
+  or {
+    TsAsExpression(expression=$expression, ty=$ty),
+    TsTypeAssertionExpression(expression=$expression, ty=$ty)
+  }
+}
+
 or {
-  `($value as $inner) as $outer`,
-  `$value as $inner as $outer`
+  TsAsExpression(
+    expression=unparen_expr(type_cast_node($inner, $value)),
+    ty=$outer
+  ),
+  TsTypeAssertionExpression(
+    expression=unparen_expr(type_cast_node($inner, $value)),
+    ty=$outer
+  )
 } where {
   not $inner <: r"^const$",
   not $outer <: r"^const$",
-  register_diagnostic(span=$outer, message="This assertion chain discards type evidence. Keep the original precise type, or parse untrusted input at its boundary before narrowing it.", severity="error")
+  register_diagnostic(
+    span=$outer,
+    message="This assertion chain discards type evidence. Keep the original precise type, or parse untrusted input at its boundary before narrowing it.",
+    severity="error"
+  )
 }
