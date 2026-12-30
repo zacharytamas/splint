@@ -3,6 +3,12 @@
 All notable changes to `@zacharytamas/splint` are documented in this file.
 Releases and changelog entries are managed automatically with [Changesets](https://github.com/changesets/changesets).
 
+## 0.5.1
+
+### Patch Changes
+
+- [#36](https://github.com/zacharytamas/splint/pull/36) [`613176d`](https://github.com/zacharytamas/splint/commit/613176dc8351480846d144896509bd3f6abe31a1) - Close the Biome GritQL gap for angle-bracket type assertions (`<T>x`) in `no-chained-type-assertions` and `no-json-parse-assertion`, matching the Oxlint plugin which already visited `TSTypeAssertion`.
+
 ## 0.5.0
 
 ### Minor Changes
